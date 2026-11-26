@@ -36,7 +36,7 @@ internal sealed class SyncedLyrics
     private string title, artist;
     private string lyricFont = LatinFont;
     private Track latestTrack;
-    private bool pending, lookupPending, unavailable;
+    private bool pending, lookupPending, unavailable, playing;
     private int index = int.MinValue;
 
     internal event Action Changed;
@@ -48,8 +48,9 @@ internal sealed class SyncedLyrics
         get
         {
             if (unavailable) return "Windows 無法讀取 Spotify 播放進度";
-            if (HasLyrics) return "背景歌詞同步中";
             if (!HasTrack) return "等待 Spotify 播放";
+            if (!playing) return "播放已暫停";
+            if (HasLyrics) return "背景歌詞同步中";
             if (cache.ContainsKey(activeTrack)) return "找不到這首歌的同步歌詞";
             if (DateTime.UtcNow < retryAfter) return "歌詞服務暫時連不上";
             return "正在查詢同步歌詞…";
@@ -206,16 +207,18 @@ internal sealed class SyncedLyrics
         if (track == null) latestTrack = null;
         string key = track == null ? null : track.Key;
         int nextIndex = int.MinValue;
-        if (track != null && lyrics != null)
+        bool isPlaying = track != null && track.Playing;
+        if (isPlaying && lyrics != null)
         {
             double elapsed = (DateTimeOffset.UtcNow - track.Updated).TotalSeconds;
-            double position = track.Position + (track.Playing ? Math.Max(0, elapsed) * track.Rate : 0);
+            double position = track.Position + Math.Max(0, elapsed) * track.Rate;
             if (track.Duration > 0) position = Math.Min(position, track.Duration);
             nextIndex = DisplayIndex(lyrics, position);
         }
         bool changedTrack = activeTrack != key || Lines != lyrics;
-        if (!changedTrack && index == nextIndex) return;
+        if (!changedTrack && index == nextIndex && playing == isPlaying) return;
         activeTrack = key;
+        playing = isPlaying;
         title = track == null ? null : track.Title;
         artist = track == null ? null : track.Artist;
         if (changedTrack)
