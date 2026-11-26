@@ -1,0 +1,469 @@
+﻿using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+internal static class Native
+{
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Rect
+    {
+        internal int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BitmapHeader
+    {
+        internal uint Size;
+        internal int Width, Height;
+        internal ushort Planes, BitsPerPixel;
+        internal uint Compression, ImageSize;
+        internal int XPelsPerMeter, YPelsPerMeter;
+        internal uint ColorsUsed, ImportantColors;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Blend
+    {
+        internal byte Operation, Flags, SourceConstantAlpha, AlphaFormat;
+    }
+
+    internal delegate bool WindowCallback(IntPtr handle, IntPtr state);
+    internal delegate IntPtr MouseHookCallback(int code, IntPtr message, IntPtr data);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr GetModuleHandle(string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr SetWindowsHookEx(int type,
+        MouseHookCallback callback, IntPtr module, uint thread);
+    [DllImport("user32.dll")] internal static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
+    [DllImport("user32.dll")] internal static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll")] internal static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] internal static extern bool RegisterHotKey(IntPtr handle, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] internal static extern bool UnregisterHotKey(IntPtr handle, int id);
+    [DllImport("user32.dll")] internal static extern bool UpdateLayeredWindow(IntPtr window, IntPtr targetDC,
+        IntPtr position, ref Size size, IntPtr sourceDC, ref Point source, uint key, ref Blend blend, uint flags);
+    [DllImport("gdi32.dll")] internal static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] internal static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapHeader header,
+        uint usage, out IntPtr pixels, IntPtr section, uint offset);
+    [DllImport("gdi32.dll")] internal static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+    [DllImport("gdi32.dll")] internal static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] internal static extern bool DeleteDC(IntPtr dc);
+}
+
+internal sealed class Overlay : Form
+{
+    private readonly NotifyIcon tray;
+    private readonly Icon trayIcon;
+    private readonly Timer timer = new Timer();
+    private readonly Timer animation = new Timer();
+    private readonly Stopwatch slide = new Stopwatch();
+    private readonly SyncedLyrics syncedLyrics = new SyncedLyrics();
+    private readonly IntPtr testSource;
+    private readonly ToolStripMenuItem syncStatus;
+    private bool hasFrame;
+    private bool hotkey;
+    private readonly Native.MouseHookCallback mouseCallback;
+    private IntPtr mouseHook;
+    private bool middlePressed, adjusting, showingPlacementSample;
+    private Rectangle lyricHitArea;
+    private Bitmap shownFrame, previousFrame;
+    private object shownSyncedTrack;
+    private int shownSyncedLine = int.MinValue, slideDirection;
+    private const string SettingsKey = @"Software\SpotifyLyricsOverlay";
+    private static readonly float[] TextScales = { 0.8f, 1f, 1.25f };
+    private int textSize = 1, shadowStyle;
+
+    internal Overlay(IntPtr testSource)
+    {
+        this.testSource = testSource;
+        mouseCallback = HandleMouseHook;
+        Text = "Spotify 歌詞浮窗";
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        Font = new Font("Microsoft JhengHei UI", 10);
+        MinimumSize = new Size(300, 150);
+        ClientSize = new Size(600, 330);
+        StartPosition = FormStartPosition.Manual;
+        Rectangle work = Screen.PrimaryScreen.WorkingArea;
+        Location = new Point(work.Right - Width - 22, work.Bottom - Height - 26);
+        LoadSettings();
+
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("顯示／隱藏浮窗", null, delegate { ToggleVisibility(); });
+        menu.Items.Add("移動／調整浮窗大小", null, delegate { PlaceOverlay(); });
+        menu.Items.Add(AppearanceMenu("字級", new[] { "小", "中", "大" }, textSize, value =>
+        {
+            if (textSize == value) return;
+            textSize = value;
+            if (syncedLyrics.HasLyrics)
+            {
+                ClearFrame();
+                UpdateSyncedFrame();
+            }
+        }));
+        menu.Items.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
+        syncStatus = new ToolStripMenuItem(syncedLyrics.Status) { Enabled = false };
+        menu.Items.Add(syncStatus);
+        menu.Items.Add("為目前歌曲匯入 LRC", null, delegate { ImportLyrics(); });
+        menu.Items.Add("結束", null, delegate { Close(); });
+        using (var iconStream = typeof(Overlay).Assembly.GetManifestResourceStream("SpotifyLyricsOverlay.ico"))
+            trayIcon = new Icon(iconStream, SystemInformation.SmallIconSize);
+        tray = new NotifyIcon
+        {
+            Icon = trayIcon, Text = "Spotify 歌詞浮窗",
+            ContextMenuStrip = menu, Visible = true,
+        };
+        tray.DoubleClick += delegate { ToggleVisibility(); };
+        Shown += delegate
+        {
+            hotkey = Native.RegisterHotKey(Handle, 1, 0x4003, (uint)Keys.L);
+            const int lowLevelMouse = 14;
+            mouseHook = Native.SetWindowsHookEx(lowLevelMouse, mouseCallback, Native.GetModuleHandle(null), 0);
+            UpdateOverlay();
+        };
+        timer.Interval = 150;
+        timer.Tick += delegate { UpdateOverlay(); };
+        animation.Interval = 16;
+        animation.Tick += delegate { DrawFrame(); };
+        syncedLyrics.Changed += UpdateSyncedFrame;
+        timer.Start();
+    }
+
+    private ToolStripMenuItem AppearanceMenu(string label, string[] values, int selected, Action<int> select)
+    {
+        var menu = new ToolStripMenuItem(label);
+        for (int i = 0; i < values.Length; i++)
+        {
+            int value = i;
+            var item = new ToolStripMenuItem(values[i]) { Checked = value == selected };
+            item.Click += delegate
+            {
+                foreach (ToolStripMenuItem choice in menu.DropDownItems) choice.Checked = choice == item;
+                select(value);
+                SaveAppearance();
+                if (shownFrame != null) DrawFrame();
+            };
+            menu.DropDownItems.Add(item);
+        }
+        return menu;
+    }
+
+    private void LoadSettings()
+    {
+        if (testSource != IntPtr.Zero) return;
+        try
+        {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(SettingsKey))
+            {
+                if (key == null) return;
+                object storedSize = key.GetValue("TextSize", 1);
+                int size = storedSize is int ? (int)storedSize : 1;
+                if (size >= 0 && size < TextScales.Length) textSize = size;
+                shadowStyle = object.Equals(key.GetValue("ShadowStyle"), 1) ? 1 : 0;
+                var saved = key.GetValue("Position") as string;
+                if (saved == null) return;
+                string[] coordinates = saved.Split(',');
+                int left, top;
+                if ((coordinates.Length != 2 && coordinates.Length != 4) || !int.TryParse(coordinates[0], out left) ||
+                    !int.TryParse(coordinates[1], out top)) return;
+                var location = new Point(left, top);
+                Rectangle work = Screen.FromPoint(location).WorkingArea;
+                Size restoredSize = Size;
+                int width, height;
+                if (coordinates.Length == 4 && int.TryParse(coordinates[2], out width) && int.TryParse(coordinates[3], out height))
+                {
+                    restoredSize = new Size(
+                        Math.Max(MinimumSize.Width, Math.Min(width, work.Width)),
+                        Math.Max(MinimumSize.Height, Math.Min(height, work.Height)));
+                }
+                Bounds = new Rectangle(ClampLocation(location, restoredSize, work), restoredSize);
+            }
+        }
+        catch (UnauthorizedAccessException) { }
+        catch (System.Security.SecurityException) { }
+        catch (System.IO.IOException) { }
+    }
+
+    private void SaveAppearance()
+    {
+        if (testSource != IntPtr.Zero) return;
+        try
+        {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey))
+            {
+                if (key == null) return;
+                key.SetValue("TextSize", textSize);
+                key.SetValue("ShadowStyle", shadowStyle);
+            }
+        }
+        catch (UnauthorizedAccessException) { }
+        catch (System.Security.SecurityException) { }
+        catch (System.IO.IOException) { }
+    }
+
+    internal static Point ClampLocation(Point location, Size windowSize, Rectangle work)
+    {
+        return new Point(
+            Math.Max(work.Left, Math.Min(location.X, work.Right - windowSize.Width)),
+            Math.Max(work.Top, Math.Min(location.Y, work.Bottom - windowSize.Height)));
+    }
+
+    private void SavePosition()
+    {
+        if (testSource != IntPtr.Zero) return;
+        try
+        {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey))
+                if (key != null) key.SetValue("Position", string.Join(",", Left, Top, Width, Height));
+        }
+        catch (UnauthorizedAccessException) { }
+        catch (System.Security.SecurityException) { }
+        catch (System.IO.IOException) { }
+    }
+
+    private IntPtr HandleMouseHook(int code, IntPtr message, IntPtr data)
+    {
+        if (code >= 0)
+        {
+            const int middleDown = 0x0207, middleUp = 0x0208;
+            if (message.ToInt64() == middleDown && Visible && !adjusting && !lyricHitArea.IsEmpty)
+            {
+                // A low-level mouse message starts with its screen coordinates.
+                var cursor = new Point(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4));
+                if (lyricHitArea.Contains(cursor))
+                {
+                    middlePressed = true;
+                    return new IntPtr(1);
+                }
+            }
+            if (message.ToInt64() == middleUp && middlePressed)
+            {
+                middlePressed = false;
+                if (Visible && IsHandleCreated && !IsDisposed)
+                    BeginInvoke(new Action(delegate { if (Visible) PlaceOverlay(); }));
+                return new IntPtr(1);
+            }
+        }
+        return Native.CallNextHookEx(mouseHook, code, message, data);
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            const int layered = 0x80000, clickThrough = 0x20, noActivate = 0x08000000;
+            CreateParams parameters = base.CreateParams;
+            parameters.ExStyle |= layered | clickThrough | noActivate;
+            return parameters;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs args)
+    {
+        base.OnHandleCreated(args);
+        LyricsFrame.Present(Handle, ClientSize, null);
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == 0x0312 && message.WParam.ToInt32() == 1) ToggleVisibility();
+        base.WndProc(ref message);
+    }
+
+    private void ToggleVisibility()
+    {
+        if (Visible) Hide();
+        else { ClearFrame(); Show(); UpdateOverlay(); }
+    }
+
+    private void UpdateOverlay()
+    {
+        if (!Visible || IsDisposed || adjusting) return;
+        if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
+        UpdateSyncedFrame();
+    }
+
+    private void ImportLyrics()
+    {
+        if (!syncedLyrics.HasTrack)
+        {
+            MessageBox.Show("請先在 Spotify 播放要匯入歌詞的歌曲。", "匯入歌詞", MessageBoxButtons.OK);
+            return;
+        }
+        string track = syncedLyrics.TrackKey;
+        using (var dialog = new OpenFileDialog { Title = "選擇這首歌的時間戳歌詞", Filter = "LRC 歌詞 (*.lrc)|*.lrc" })
+        {
+            if (dialog.ShowDialog() != DialogResult.OK) return;
+            if (!syncedLyrics.Import(track, dialog.FileName))
+                MessageBox.Show("無法讀取這個 LRC，或播放中的歌曲已切換。請選擇含時間戳的歌詞檔。", "匯入歌詞",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+    }
+
+    private void ClearFrame()
+    {
+        animation.Stop();
+        slide.Reset();
+        if (shownFrame != null) shownFrame.Dispose();
+        if (previousFrame != null) previousFrame.Dispose();
+        shownFrame = previousFrame = null;
+        lyricHitArea = Rectangle.Empty;
+        shownSyncedLine = int.MinValue;
+        if (!hasFrame) return;
+        if (LyricsFrame.Present(Handle, ClientSize, null)) hasFrame = false;
+    }
+
+    private void UpdateSyncedFrame()
+    {
+        if (IsDisposed) return;
+        syncStatus.Text = syncedLyrics.Status;
+        if (IsDisposed || !Visible || adjusting) return;
+        if (shownSyncedTrack != syncedLyrics.Lines)
+        {
+            ClearFrame();
+            shownSyncedTrack = syncedLyrics.Lines;
+        }
+        if (!syncedLyrics.HasLyrics || syncedLyrics.LineIndex == shownSyncedLine) return;
+        bool movingBetweenLyrics = shownSyncedLine >= 0 && syncedLyrics.LineIndex >= 0;
+        long difference = (long)syncedLyrics.LineIndex - shownSyncedLine;
+        shownSyncedLine = syncedLyrics.LineIndex;
+        Bitmap frame = syncedLyrics.Render(ClientSize, TextScales[textSize]);
+        if (frame == null)
+        {
+            ClearFrame();
+            shownSyncedLine = syncedLyrics.LineIndex;
+        }
+        else ShowFrame(frame, movingBetweenLyrics && Math.Abs(difference) == 1 ? Math.Sign(difference) : 0);
+    }
+
+    private void ShowFrame(Bitmap frame, int direction, bool keepMotion = false)
+    {
+        if (keepMotion && direction == 0 && previousFrame != null)
+        {
+            shownFrame.Dispose();
+            shownFrame = frame;
+            return;
+        }
+        if (previousFrame != null) previousFrame.Dispose();
+        previousFrame = direction == 0 ? null : shownFrame;
+        if (direction == 0 && shownFrame != null) shownFrame.Dispose();
+        shownFrame = frame;
+        slideDirection = direction;
+        if (previousFrame != null)
+        {
+            slide.Restart();
+            animation.Start();
+        }
+        DrawFrame();
+    }
+
+    private void DrawFrame()
+    {
+        float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / 260);
+        if (progress >= 1 || previousFrame == null)
+        {
+            animation.Stop();
+            slide.Reset();
+            if (previousFrame != null) previousFrame.Dispose();
+            previousFrame = null;
+        }
+        if (!Visible) return;
+        float scale = TextScales[textSize];
+        bool synced = syncedLyrics.HasLyrics || showingPlacementSample;
+        if (!LyricsFrame.Present(Handle, ClientSize, shownFrame, previousFrame, progress, slideDirection,
+            scale, shadowStyle == 1, synced)) return;
+        hasFrame = shownFrame != null;
+        if (!hasFrame)
+        {
+            lyricHitArea = Rectangle.Empty;
+            return;
+        }
+        Rectangle hit = LyricsFrame.Fit(ClientSize, shownFrame, scale, synced);
+        if (previousFrame != null)
+            hit = Rectangle.Union(hit, LyricsFrame.Fit(ClientSize, previousFrame, scale, synced));
+        hit.Inflate(6, 6);
+        lyricHitArea = RectangleToScreen(hit);
+    }
+
+    private void PlaceOverlay()
+    {
+        if (adjusting || IsDisposed) return;
+        Rectangle original = Bounds;
+        bool wasVisible = Visible;
+        adjusting = true;
+        bool applied = false;
+        try
+        {
+            showingPlacementSample = shownFrame == null || !wasVisible;
+            if (!wasVisible) Show();
+            using (var guide = new PlacementGuide(original, MinimumSize, Font))
+            {
+                guide.LocationChanged += delegate { PreviewPlacement(guide.Bounds, false); };
+                guide.SizeChanged += delegate { PreviewPlacement(guide.Bounds, true); };
+                PreviewPlacement(original, true);
+                applied = guide.ShowDialog(this) == DialogResult.OK;
+                if (applied) Bounds = guide.Bounds;
+            }
+        }
+        finally
+        {
+            if (!applied) Bounds = original;
+            else SavePosition();
+            if (showingPlacementSample || !applied) ClearFrame();
+            showingPlacementSample = false;
+            adjusting = false;
+            if (wasVisible) UpdateOverlay();
+            else Hide();
+        }
+    }
+
+    private void PreviewPlacement(Rectangle bounds, bool renderText)
+    {
+        Bounds = bounds;
+        if (renderText)
+        {
+            float scale = TextScales[textSize];
+            Bitmap frame = showingPlacementSample ? SyncedLyrics.RenderPreview(ClientSize, scale) :
+                (syncedLyrics.HasLyrics ? syncedLyrics.Render(ClientSize, scale) : null);
+            if (frame != null)
+            {
+                ShowFrame(frame, 0);
+                return;
+            }
+        }
+        DrawFrame();
+    }
+
+
+    protected override void OnFormClosed(FormClosedEventArgs args)
+    {
+        timer.Stop();
+        timer.Dispose();
+        if (mouseHook != IntPtr.Zero) Native.UnhookWindowsHookEx(mouseHook);
+        ClearFrame();
+        animation.Dispose();
+        if (hotkey) Native.UnregisterHotKey(Handle, 1);
+        tray.Visible = false;
+        tray.Dispose();
+        trayIcon.Dispose();
+        base.OnFormClosed(args);
+    }
+}
+
+internal static class Program
+{
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        try { Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+        catch (EntryPointNotFoundException) { }
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        IntPtr source = IntPtr.Zero;
+        using (var overlay = new Overlay(source)) Application.Run(overlay);
+    }
+}

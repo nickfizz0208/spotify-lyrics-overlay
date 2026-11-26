@@ -1,0 +1,511 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using Windows.Foundation;
+using Windows.Media.Control;
+using Size = System.Drawing.Size;
+
+internal sealed class SyncedLyrics
+{
+    private static readonly Regex TimeTag = new Regex(@"\[(\d{1,4}):([0-5]?\d)(?:\.(\d{1,3}))?\]", RegexOptions.Compiled);
+    private static readonly Regex OffsetTag = new Regex(@"\[offset:\s*([+-]?\d+)\]", RegexOptions.IgnoreCase);
+    private static readonly Regex ArtistSeparator = new Regex(@",\s*|;\s*|\s+(?:feat\.?|ft\.?)\s+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex MetadataPunctuation = new Regex(@"[^\p{L}\p{M}\p{N}]+");
+    private const string LatinFont = "Segoe UI";
+    private static readonly string JapaneseFont = ResolveFont("Yu Gothic UI Semibold", "Yu Gothic UI");
+    private static readonly string ChineseFont = ResolveFont("Noto Sans TC Medium", "Microsoft JhengHei UI");
+    private readonly Dictionary<string, List<Line>> cache = new Dictionary<string, List<Line>>();
+    private GlobalSystemMediaTransportControlsSessionManager manager;
+    private DateTime nextRead, retryAfter;
+    private string activeTrack;
+    private string title, artist;
+    private string lyricFont = LatinFont;
+    private Track latestTrack;
+    private bool pending, lookupPending, unavailable;
+    private int index = int.MinValue;
+
+    internal event Action Changed;
+    internal bool HasLyrics { get { return Lines != null; } }
+    internal bool HasTrack { get { return activeTrack != null; } }
+    internal string TrackKey { get { return activeTrack; } }
+    internal string Status
+    {
+        get
+        {
+            if (unavailable) return "Windows 無法讀取 Spotify 播放進度";
+            if (HasLyrics) return "背景歌詞同步中";
+            if (!HasTrack) return "等待 Spotify 播放";
+            if (cache.ContainsKey(activeTrack)) return "找不到這首歌的同步歌詞";
+            if (DateTime.UtcNow < retryAfter) return "歌詞服務暫時連不上";
+            return "正在查詢同步歌詞…";
+        }
+    }
+    internal List<Line> Lines { get; private set; }
+    internal int LineIndex { get { return index; } }
+
+    internal sealed class Line
+    {
+        internal double Seconds;
+        internal string Text;
+    }
+
+    private sealed class Track
+    {
+        internal string Title, Artist, Album;
+        internal double Position, Duration;
+        internal DateTimeOffset Updated;
+        internal bool Playing;
+        internal double Rate;
+        internal string Key { get { return Title + "\n" + Artist + "\n" + Album + "\n" + Math.Round(Duration); } }
+    }
+
+    internal async void Refresh()
+    {
+        DateTime now = DateTime.UtcNow;
+        if (pending || unavailable || now < nextRead) return;
+        nextRead = now.AddMilliseconds(300);
+        pending = true;
+        try
+        {
+            Track track = await Task.Run((Func<Track>)ReadSpotify);
+            latestTrack = track;
+            if (track == null)
+            {
+                SetTrack(null, null);
+                return;
+            }
+
+            List<Line> lyrics;
+            if (!cache.TryGetValue(track.Key, out lyrics))
+            {
+                SetTrack(track, null);
+                if (!lookupPending && DateTime.UtcNow >= retryAfter) Lookup(track);
+                return;
+            }
+
+            SetTrack(track, lyrics);
+        }
+        catch (TimeoutException) { nextRead = DateTime.UtcNow.AddSeconds(2); }
+        catch (UnauthorizedAccessException) { unavailable = true; SetTrack(null, null); }
+        catch (TypeLoadException) { unavailable = true; SetTrack(null, null); }
+        catch (ExternalException) { manager = null; nextRead = DateTime.UtcNow.AddSeconds(2); SetTrack(null, null); }
+        catch (ArgumentException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
+        catch (InvalidOperationException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
+        finally { pending = false; }
+    }
+
+    private async void Lookup(Track track)
+    {
+        lookupPending = true;
+        try
+        {
+            List<Line> lyrics = await Task.Run(() => ReadLocal(track.Key) ?? Download(track));
+            if (cache.ContainsKey(track.Key)) return;
+            Remember(track.Key, lyrics);
+            if (latestTrack != null && latestTrack.Key == track.Key) SetTrack(latestTrack, lyrics);
+        }
+        catch (WebException error)
+        {
+            retryAfter = DateTime.UtcNow.AddSeconds(30);
+            using (var response = error.Response as HttpWebResponse)
+            {
+                string header = response == null ? null : response.Headers["Retry-After"];
+                int seconds;
+                DateTimeOffset until;
+                if (int.TryParse(header, out seconds)) retryAfter = DateTime.UtcNow.AddSeconds(Math.Max(30, seconds));
+                else if (DateTimeOffset.TryParse(header, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out until)
+                    && until.UtcDateTime > retryAfter) retryAfter = until.UtcDateTime;
+            }
+        }
+        catch (ArgumentException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
+        catch (InvalidOperationException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
+        catch (IOException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
+        finally { lookupPending = false; Notify(); }
+    }
+
+    private void Remember(string key, List<Line> lyrics)
+    {
+        if (cache.Count >= 64 && !cache.ContainsKey(key)) cache.Clear();
+        cache[key] = lyrics;
+    }
+
+    internal bool Import(string key, string path)
+    {
+        if (key == null || activeTrack != key || latestTrack == null || latestTrack.Key != key) return false;
+        try
+        {
+            string contents = ReadLrcFile(path);
+            List<Line> lyrics = contents == null ? null : Parse(contents);
+            if (lyrics == null) return false;
+            string target = LocalPath(key);
+            Directory.CreateDirectory(Path.GetDirectoryName(target));
+            string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temporary, contents, Encoding.UTF8);
+                if (File.Exists(target)) File.Replace(temporary, target, null);
+                else File.Move(temporary, target);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            Remember(key, lyrics);
+            SetTrack(latestTrack, lyrics);
+            return true;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    private static List<Line> ReadLocal(string key)
+    {
+        try
+        {
+            string path = LocalPath(key);
+            string contents = File.Exists(path) ? ReadLrcFile(path) : null;
+            return contents == null ? null : Parse(contents);
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    private static string ReadLrcFile(string path)
+    {
+        using (var file = File.OpenRead(path))
+        {
+            if (file.Length > 512 * 1024) return null;
+            using (var reader = new StreamReader(file, Encoding.UTF8, true)) return reader.ReadToEnd();
+        }
+    }
+
+    private static string LocalPath(string key)
+    {
+        using (var sha = SHA256.Create())
+        {
+            string name = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-", "") + ".lrc";
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "SpotifyLyricsOverlay", "Lyrics", name);
+        }
+    }
+
+    private void SetTrack(Track track, List<Line> lyrics)
+    {
+        if (track == null) latestTrack = null;
+        string key = track == null ? null : track.Key;
+        int nextIndex = int.MinValue;
+        if (track != null && lyrics != null)
+        {
+            double elapsed = (DateTimeOffset.UtcNow - track.Updated).TotalSeconds;
+            double position = track.Position + (track.Playing ? Math.Max(0, elapsed) * track.Rate : 0);
+            if (track.Duration > 0) position = Math.Min(position, track.Duration);
+            nextIndex = DisplayIndex(lyrics, position);
+        }
+        bool changedTrack = activeTrack != key || Lines != lyrics;
+        if (!changedTrack && index == nextIndex) return;
+        activeTrack = key;
+        title = track == null ? null : track.Title;
+        artist = track == null ? null : track.Artist;
+        if (changedTrack)
+            lyricFont = ChooseFont(title + "\n" + artist + (lyrics == null ? "" :
+                "\n" + string.Join("\n", lyrics.Select(line => line.Text))));
+        Lines = lyrics;
+        index = nextIndex;
+        Notify();
+    }
+
+    private void Notify()
+    {
+        if (Changed != null) Changed();
+    }
+
+    private Track ReadSpotify()
+    {
+        if (manager == null) manager = Await(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
+        var session = manager.GetSessions().FirstOrDefault(candidate =>
+            candidate.SourceAppUserModelId.IndexOf("spotify", StringComparison.OrdinalIgnoreCase) >= 0);
+        if (session == null) return null;
+        var properties = Await(session.TryGetMediaPropertiesAsync());
+        var timeline = session.GetTimelineProperties();
+        var playback = session.GetPlaybackInfo();
+        if (properties == null || timeline == null || playback == null ||
+            string.IsNullOrWhiteSpace(properties.Title) || string.IsNullOrWhiteSpace(properties.Artist) ||
+            timeline.LastUpdatedTime.Year < 2000 ||
+            playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed ||
+            playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped) return null;
+        double duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;
+        return new Track
+        {
+            Title = properties.Title.Trim(), Artist = properties.Artist.Trim(),
+            Album = (properties.AlbumTitle ?? "").Trim(),
+            Position = Math.Max(0, (timeline.Position - timeline.StartTime).TotalSeconds),
+            Duration = duration > 0 && duration < 86400 ? duration : 0,
+            Updated = timeline.LastUpdatedTime,
+            Playing = playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
+            Rate = playback.PlaybackRate.GetValueOrDefault(1),
+        };
+    }
+
+    private static T Await<T>(IAsyncOperation<T> result)
+    {
+        try
+        {
+            for (int i = 0; i < 100 && result.Status == AsyncStatus.Started; i++) Thread.Sleep(10);
+            if (result.Status == AsyncStatus.Error) throw result.ErrorCode;
+            if (result.Status != AsyncStatus.Completed) throw new TimeoutException();
+            return result.GetResults();
+        }
+        finally
+        {
+            if (result.Status == AsyncStatus.Started) result.Cancel();
+            else result.Close();
+        }
+    }
+
+    private static List<Line> Download(Track track)
+    {
+        string titleQuery = "track_name=" + Uri.EscapeDataString(track.Title);
+        string signature = titleQuery + "&artist_name=" + Uri.EscapeDataString(track.Artist);
+        if (track.Album.Length > 0) signature += "&album_name=" + Uri.EscapeDataString(track.Album);
+        if (track.Duration >= 1 && track.Duration <= 3600)
+            signature += "&duration=" + Math.Round(track.Duration).ToString(CultureInfo.InvariantCulture);
+        Record exact = Get<Record>("/get?" + signature);
+        List<Line> lyrics = BestLyrics(new[] { exact }, track.Title, track.Artist, track.Album, track.Duration);
+        if (lyrics != null) return lyrics;
+
+        string search = titleQuery + "&artist_name=" + Uri.EscapeDataString(ArtistSeparator.Split(track.Artist)[0].Trim());
+        var candidates = Get<List<Record>>("/search?" + search);
+        return BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Duration);
+    }
+
+    private static T Get<T>(string endpoint)
+    {
+        var request = (HttpWebRequest)WebRequest.Create("https://lrclib.net/api" + endpoint);
+        request.UserAgent = "SpotifyLyricsOverlay/4.0";
+        request.Accept = "application/json";
+        request.Timeout = request.ReadWriteTimeout = 4500;
+        try
+        {
+            using (var response = request.GetResponse())
+            using (var reader = new StreamReader(response.GetResponseStream()))
+            {
+                var serializer = new JavaScriptSerializer { MaxJsonLength = 2 * 1024 * 1024 };
+                return serializer.Deserialize<T>(reader.ReadToEnd());
+            }
+        }
+        catch (WebException error)
+        {
+            var response = error.Response as HttpWebResponse;
+            if (response == null || response.StatusCode != HttpStatusCode.NotFound) throw;
+            response.Dispose();
+            return default(T);
+        }
+    }
+
+    private static string NormalizeMetadata(string value)
+    {
+        return MetadataPunctuation.Replace((value ?? "").Normalize(NormalizationForm.FormKC).ToLowerInvariant(), " ").Trim();
+    }
+
+    internal static List<Line> BestLyrics(IEnumerable<Record> candidates, string title, string artist, string album, double duration)
+    {
+        if (candidates == null) return null;
+        string song = NormalizeMetadata(title), artistName = NormalizeMetadata(artist), albumName = NormalizeMetadata(album);
+        string leadArtist = NormalizeMetadata(ArtistSeparator.Split(artist)[0]);
+        var matching = candidates.Where(record => record != null && !record.instrumental &&
+            !string.IsNullOrWhiteSpace(record.syncedLyrics) && NormalizeMetadata(record.trackName) == song &&
+            (duration <= 0 || Math.Abs(record.duration - duration) <= 3))
+            .Select(record => new
+            {
+                Record = record,
+                SameArtist = NormalizeMetadata(record.artistName) == artistName,
+                SameAlbum = albumName.Length > 0 && NormalizeMetadata(record.albumName) == albumName,
+                SameLead = leadArtist.Length > 0 && NormalizeMetadata(ArtistSeparator.Split(record.artistName ?? "")[0]) == leadArtist,
+            })
+            .Where(match => match.SameArtist || (match.SameLead && (duration > 0 || match.SameAlbum)))
+            .OrderByDescending(match => match.SameAlbum)
+            .ThenByDescending(match => match.SameArtist)
+            .ThenBy(match => duration > 0 ? Math.Abs(match.Record.duration - duration) : 0);
+        foreach (var match in matching)
+        {
+            List<Line> lyrics = Parse(match.Record.syncedLyrics);
+            if (lyrics != null && (duration <= 0 || lyrics[lyrics.Count - 1].Seconds <= duration + 3)) return lyrics;
+        }
+        return null;
+    }
+
+    public sealed class Record
+    {
+        public string trackName { get; set; }
+        public string artistName { get; set; }
+        public string albumName { get; set; }
+        public double duration { get; set; }
+        public bool instrumental { get; set; }
+        public string syncedLyrics { get; set; }
+    }
+
+    internal static List<Line> Parse(string lyrics)
+    {
+        int offset = 0;
+        Match adjustment = OffsetTag.Match(lyrics);
+        if (adjustment.Success) int.TryParse(adjustment.Groups[1].Value, out offset);
+        var result = new List<Line>();
+        foreach (string entry in lyrics.Split('\n'))
+        {
+            MatchCollection tags = TimeTag.Matches(entry);
+            if (tags.Count == 0) continue;
+            Match last = tags[tags.Count - 1];
+            string text = entry.Substring(last.Index + last.Length).Trim();
+            foreach (Match tag in tags)
+            {
+                double seconds = double.Parse(tag.Groups[1].Value, CultureInfo.InvariantCulture) * 60 +
+                    double.Parse(tag.Groups[2].Value, CultureInfo.InvariantCulture);
+                if (tag.Groups[3].Success) seconds += double.Parse("0." + tag.Groups[3].Value, CultureInfo.InvariantCulture);
+                result.Add(new Line { Seconds = Math.Max(0, seconds + offset / 1000.0), Text = text });
+            }
+        }
+        return result.Any(line => line.Text.Length > 0) ? result.OrderBy(line => line.Seconds).ToList() : null;
+    }
+
+    internal static int FindLine(List<Line> lines, double position)
+    {
+        int low = 0, high = lines.Count;
+        while (low < high)
+        {
+            int middle = low + (high - low) / 2;
+            if (lines[middle].Seconds <= position) low = middle + 1;
+            else high = middle;
+        }
+        return low - 1;
+    }
+
+    internal static int DisplayIndex(List<Line> lyrics, double position)
+    {
+        int firstLyric = lyrics.FindIndex(line => line.Text.Length > 0);
+        int current = FindLine(lyrics, position);
+        return current < firstLyric ? -1 : current;
+    }
+
+    internal Bitmap Render(Size size, float textScale)
+    {
+        if (Lines == null) return null;
+        if (index == -1) return RenderRows(size, new[] { title, artist }, textScale, true, lyricFont);
+        if (index < 0 || Lines[index].Text.Length == 0) return null;
+        string[] text = {
+            index > 0 ? Lines[index - 1].Text : "",
+            Lines[index].Text,
+            index + 1 < Lines.Count ? Lines[index + 1].Text : "",
+        };
+        return RenderRows(size, text, textScale, false, lyricFont);
+    }
+
+    internal static Bitmap RenderPreview(Size size, float textScale)
+    {
+        return RenderRows(size, new[] { "音樂開始播放", "歌詞會顯示在這裡", "下一句從下方滑入" }, textScale, false, ChineseFont);
+    }
+
+    internal static string ChooseFont(string text)
+    {
+        int kana = 0, hangul = 0, han = 0;
+        foreach (char character in text)
+        {
+            if ((character >= '\u3041' && character <= '\u30ff') ||
+                (character >= '\uff66' && character <= '\uff9f')) kana++;
+            else if ((character >= '\uac00' && character <= '\ud7af') ||
+                (character >= '\u1100' && character <= '\u11ff')) hangul++;
+            else if ((character >= '\u3400' && character <= '\u9fff') ||
+                (character >= '\uf900' && character <= '\ufaff')) han++;
+        }
+        if (kana > 0 && kana >= hangul) return JapaneseFont;
+        if (hangul > 0) return "Malgun Gothic";
+        return han > 0 ? ChineseFont : LatinFont;
+    }
+
+    private static string ResolveFont(string preferred, string alternative)
+    {
+        using (var font = new Font(preferred, 12, FontStyle.Regular, GraphicsUnit.Pixel))
+            return font.Name == preferred ? preferred : alternative;
+    }
+
+    private static Bitmap RenderRows(Size size, string[] text, float textScale, bool intro, string family)
+    {
+        int requested = (int)Math.Round(Math.Max(16, Math.Min(32, size.Height / 12f)) * 1.25f * textScale);
+        FontStyle weight = family == "Yu Gothic UI" || family == "Microsoft JhengHei UI" || family == "Malgun Gothic"
+            ? FontStyle.Bold : FontStyle.Regular;
+        using (var measuring = new Bitmap(1, 1))
+        using (var measure = Graphics.FromImage(measuring))
+        using (var format = new StringFormat(StringFormat.GenericTypographic)
+        {
+            FormatFlags = intro ? 0 : StringFormatFlags.NoWrap,
+            Trimming = StringTrimming.None,
+        })
+        {
+            measure.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            for (int pixels = requested; pixels > 0;)
+            {
+                using (var primary = new Font(family, pixels, intro && family == LatinFont ? FontStyle.Bold : weight, GraphicsUnit.Pixel))
+                using (var secondary = intro ? new Font(family, Math.Max(1, (int)Math.Round(pixels * 0.78)),
+                    weight, GraphicsUnit.Pixel) : null)
+                {
+                    float longest = 0;
+                    for (int i = 0; i < text.Length; i++)
+                        longest = Math.Max(longest, measure.MeasureString(text[i], intro && i == 1 ? secondary : primary,
+                            PointF.Empty, format).Width);
+                    int width = (int)Math.Ceiling(longest) + 12;
+                    int slot = (int)Math.Ceiling(primary.GetHeight(measure) * 1.55);
+                    int titleHeight = 0, artistHeight = 0, artistTop = 0;
+                    int height = slot * 3;
+                    if (intro)
+                    {
+                        width = Math.Min(width, size.Width - 8);
+                        var layout = new SizeF(width - 12, 32767);
+                        titleHeight = (int)Math.Ceiling(measure.MeasureString(text[0], primary, layout, format).Height);
+                        artistHeight = (int)Math.Ceiling(measure.MeasureString(text[1], secondary, layout, format).Height);
+                        artistTop = 3 + titleHeight + 5;
+                        height = artistTop + artistHeight + 6;
+                    }
+                    if (width > size.Width - 8 || height > size.Height - 8)
+                    {
+                        double fit = Math.Min((size.Width - 8.0) / width, (size.Height - 8.0) / height);
+                        pixels = intro ? pixels - 1 : Math.Min(pixels - 1, (int)(pixels * fit));
+                        continue;
+                    }
+                    var frame = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+                    using (var graphics = Graphics.FromImage(frame))
+                    using (var dim = new SolidBrush(Color.FromArgb(intro || family != LatinFont ? 190 : 135, Color.White)))
+                    {
+                        graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                        if (intro)
+                        {
+                            graphics.DrawString(text[0], primary, Brushes.White, new RectangleF(6, 3, width - 12,
+                                titleHeight + 1), format);
+                            graphics.DrawString(text[1], secondary, dim, new RectangleF(6, artistTop, width - 12,
+                                artistHeight + 1), format);
+                        }
+                        else
+                        {
+                            int padding = (int)Math.Round((slot - primary.GetHeight(graphics)) / 2);
+                            for (int i = 0; i < text.Length; i++)
+                                graphics.DrawString(text[i], primary, i == 1 ? Brushes.White : dim,
+                                    new PointF(6, i * slot + padding), format);
+                        }
+                    }
+                    return frame;
+                }
+            }
+        }
+        return null;
+    }
+}
