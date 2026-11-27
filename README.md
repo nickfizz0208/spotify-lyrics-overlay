@@ -1,6 +1,8 @@
 # Spotify 歌詞浮窗
 
-[下載 Windows 版 ZIP](downloads/Spotify-Lyrics-Transparent-Overlay.zip?raw=true)
+[直接下載 Windows 版 ZIP](https://raw.githubusercontent.com/nickfizz0208/spotify-lyrics-overlay/main/downloads/Spotify-Lyrics-Transparent-Overlay.zip)
+
+若直接下載失敗，可[下載完整專案 ZIP](https://codeload.github.com/nickfizz0208/spotify-lyrics-overlay/zip/refs/heads/main)。解壓縮後，到 `downloads` 資料夾開啟 `Spotify-Lyrics-Transparent-Overlay.zip`。
 
 在 Spotify 聽歌時，把同步歌詞顯示在桌面或遊戲上方。適用於 Windows 10／11 的 Spotify 桌面應用程式。
 
