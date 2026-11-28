@@ -2,8 +2,11 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Net;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
 using Microsoft.Win32;
 
 internal static class OverlayUpdateTests
@@ -301,6 +304,74 @@ internal static class OverlayUpdateTests
             LyricsFrame.FadeAlpha(fadingOut, 255, 0.5) > fadingOut, "resume during fade-out without flashing");
     }
 
+    private static void CheckUpdateFeedback()
+    {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        int lookups = 0;
+        using (var releaseLookup = new ManualResetEventSlim())
+        using (var menu = new ContextMenuStrip())
+        using (var tray = new NotifyIcon { ContextMenuStrip = menu })
+        {
+            menu.Items.Add("結束");
+            using (var updates = new DesktopUpdates(tray, delegate { }, delegate
+            {
+                int attempt = Interlocked.Increment(ref lookups);
+                if (attempt == 1)
+                {
+                    if (!releaseLookup.Wait(5000)) throw new TimeoutException();
+                    return null;
+                }
+                if (attempt == 2) throw new WebException("Offline", WebExceptionStatus.ConnectFailure);
+                return OverlayRelease.ParseRelease(ApiResult("v65534.0.0", false, false), OverlayRelease.CurrentVersion);
+            }))
+            {
+                Task background = updates.Check(false);
+                try
+                {
+                    Task joined = updates.Check(true);
+                    Assert(joined.IsCompleted, "attach the manual window to the in-flight check immediately");
+                    PumpWindowsForms(joined);
+                    var status = Application.OpenForms.OfType<UpdateDialog>().Single();
+                    Assert(status.Visible && status.WaitingForCheck && ContainsText(status, "正在檢查更新…"),
+                        "open a visible status window during the startup check");
+                    releaseLookup.Set();
+                    PumpWindowsForms(background);
+                    Assert(lookups == 1 && ContainsText(status, "目前已是最新正式版本。") && !status.WaitingForCheck,
+                        "show the shared lookup result without a second GitHub request");
+
+                    PumpWindowsForms(updates.Check(true));
+                    Assert(lookups == 2 && ContainsText(status, "目前無法連線到 GitHub") && !status.WaitingForCheck,
+                        "show connection failure in the check window");
+
+                    PumpWindowsForms(updates.Check(true));
+                    var available = Application.OpenForms.OfType<UpdateDialog>().Single();
+                    Assert(lookups == 3 && status.IsDisposed && ContainsText(available, "立即更新"),
+                        "open the existing install dialog when a release is found");
+                }
+                finally { releaseLookup.Set(); }
+            }
+        }
+    }
+
+    private static bool ContainsText(Control control, string text)
+    {
+        return control.Text.Contains(text) || control.Controls.Cast<Control>().Any(child => ContainsText(child, text));
+    }
+
+    private static void PumpWindowsForms(Task task)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!task.IsCompleted && timer.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            Application.DoEvents();
+            Thread.Sleep(10);
+        }
+        if (!task.IsCompleted) throw new TimeoutException("Waiting for the manual update check.");
+        task.GetAwaiter().GetResult();
+    }
+
+    [STAThread]
     private static int Main(string[] args)
     {
         string folder = Path.Combine(Path.GetTempPath(), "Overlay tests " + Guid.NewGuid().ToString("N"));
@@ -313,6 +384,7 @@ internal static class OverlayUpdateTests
             if (windows)
             {
                 CheckLyricsTransitions();
+                CheckUpdateFeedback();
                 CheckWindows(args[0]);
                 CheckProcessTransaction(folder, args[1], args[0], true);
                 CheckProcessTransaction(folder, args[1], args[2], false);

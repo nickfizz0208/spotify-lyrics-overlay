@@ -13,20 +13,22 @@ internal sealed class DesktopUpdates : IDisposable
 {
     private readonly NotifyIcon tray;
     private readonly Action exit;
+    private readonly Func<OverlayRelease> findRelease;
     private readonly Timer poll = new Timer { Interval = 6 * 60 * 60 * 1000 };
     private readonly Timer quiet = new Timer { Interval = 30000 };
     private readonly ToolStripMenuItem auto = new ToolStripMenuItem("自動檢查更新");
     private readonly ToolStripMenuItem startup = new ToolStripMenuItem("開機自動啟動");
     private readonly ToolStripMenuItem check = new ToolStripMenuItem("檢查更新");
     private OverlayRelease pending;
-    private UpdateDialog dialog;
-    private bool disposed, applying;
+    private UpdateDialog dialog, checkDialog;
+    private bool disposed, applying, checking;
     internal bool IsApplying { get { return applying; } }
 
-    internal DesktopUpdates(NotifyIcon tray, Action exit)
+    internal DesktopUpdates(NotifyIcon tray, Action exit, Func<OverlayRelease> findRelease = null)
     {
         this.tray = tray;
         this.exit = exit;
+        this.findRelease = findRelease ?? (Func<OverlayRelease>)OverlayRelease.Check;
         auto.Checked = Equals(Read("AutoUpdate", 1), 1);
         auto.Click += delegate { SetAuto(!auto.Checked); };
         check.Click += async delegate { await Check(true); };
@@ -83,26 +85,39 @@ internal sealed class DesktopUpdates : IDisposable
         catch (Exception ex) { ReportError(ex); }
     }
 
-    private async Task Check(bool manual)
+    internal async Task Check(bool manual)
     {
-        if (!check.Enabled || applying || disposed) return;
+        if (applying || disposed) return;
         if (dialog != null && !dialog.IsDisposed)
         {
             if (manual) dialog.Activate();
             return;
         }
-        check.Enabled = false;
+        if (manual)
+        {
+            if (checkDialog == null || checkDialog.IsDisposed)
+                checkDialog = new UpdateDialog(null, true);
+            checkDialog.ShowChecking();
+            if (!checkDialog.Visible) checkDialog.Show();
+            checkDialog.Activate();
+        }
+
+        if (checking) return;
+        checking = true;
         try
         {
-            OverlayRelease release = await Task.Run((Func<OverlayRelease>)OverlayRelease.Check);
+            OverlayRelease release = await Task.Run(findRelease);
             if (disposed) return;
-            if (release == null)
+            if (HasManualCheck)
             {
-                if (manual) Notice("檢查更新", "目前已是最新正式版本（v" + OverlayRelease.CurrentVersion + "）。");
-                return;
+                if (release == null) checkDialog.ShowCheckResult("目前已是最新正式版本。");
+                else
+                {
+                    checkDialog.Close();
+                    ShowDialog(release);
+                }
             }
-            if (manual) ShowDialog(release);
-            else if (auto.Checked && !Suppressed(release.Tag))
+            else if (!manual && release != null && auto.Checked && !Suppressed(release.Tag))
             {
                 pending = release;
                 NotifyWhenQuiet();
@@ -110,12 +125,14 @@ internal sealed class DesktopUpdates : IDisposable
         }
         catch (Exception ex)
         {
-            if (manual && !disposed) ReportError(ex);
+            if (!disposed && HasManualCheck) checkDialog.ShowCheckResult(Explain(ex));
         }
-        finally
-        {
-            if (!disposed) check.Enabled = true;
-        }
+        finally { checking = false; }
+    }
+
+    private bool HasManualCheck
+    {
+        get { return checkDialog != null && !checkDialog.IsDisposed && checkDialog.WaitingForCheck; }
     }
 
     private static bool Suppressed(string tag)
@@ -263,6 +280,7 @@ internal sealed class DesktopUpdates : IDisposable
         quiet.Dispose();
         tray.BalloonTipClicked -= ShowNotification;
         if (dialog != null) dialog.Dispose();
+        if (checkDialog != null) checkDialog.Dispose();
     }
 }
 
@@ -276,13 +294,14 @@ internal sealed class UpdateDialog : Form
     private readonly ProgressBar progress;
     private readonly Button apply, later, skip;
     private bool busy;
+    internal bool WaitingForCheck { get; private set; }
     internal event Action UpdateRequested;
     internal event Action<bool> Deferred;
 
-    internal UpdateDialog(OverlayRelease release)
+    internal UpdateDialog(OverlayRelease release, bool checkOnly = false)
     {
         string current = "v" + OverlayRelease.CurrentVersion;
-        Text = release == null ? "關於 Spotify 歌詞浮窗" : "Spotify 歌詞浮窗 · 軟體更新";
+        Text = checkOnly ? "檢查更新" : release == null ? "關於 Spotify 歌詞浮窗" : "Spotify 歌詞浮窗 · 軟體更新";
         Font = new Font("Microsoft JhengHei UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = Surface;
@@ -295,11 +314,29 @@ internal sealed class UpdateDialog : Form
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
         Controls.Add(grid);
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        grid.Controls.Add(Heading(release == null ? "Spotify 歌詞浮窗" : "有新版本可以更新", Color.White, 19), 0, 0);
+        grid.Controls.Add(Heading(checkOnly || release == null ? "Spotify 歌詞浮窗" : "有新版本可以更新",
+            Color.White, 19), 0, 0);
         grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         grid.Controls.Add(Heading(release == null ? "目前版本  " + current :
             "目前  " + current + "    →    最新  " + release.Tag, Green, 12), 0, 1);
         grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+        if (checkOnly)
+        {
+            status = Heading("", Muted, 10);
+            grid.Controls.Add(status, 0, 2);
+            grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            progress = new ProgressBar { Dock = DockStyle.Fill, Style = ProgressBarStyle.Marquee };
+            grid.Controls.Add(progress, 0, 3);
+            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 14));
+
+            var close = MakeButton("關閉", false, 100);
+            close.Anchor = AnchorStyles.Right;
+            close.Click += delegate { Close(); };
+            grid.Controls.Add(close, 0, 4);
+            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            CancelButton = close;
+            return;
+        }
         if (release == null)
         {
             var button = MakeButton("查看 GitHub 發布", true, 156);
@@ -340,6 +377,20 @@ internal sealed class UpdateDialog : Form
         later.Click += delegate { if (Deferred != null) Deferred(false); };
         skip.Click += delegate { if (Deferred != null) Deferred(true); };
         ActiveControl = later;
+    }
+
+    internal void ShowChecking()
+    {
+        WaitingForCheck = true;
+        progress.Visible = true;
+        status.Text = "正在檢查更新…";
+    }
+
+    internal void ShowCheckResult(string message)
+    {
+        WaitingForCheck = false;
+        progress.Visible = false;
+        status.Text = message;
     }
 
     internal void SetBusy()
