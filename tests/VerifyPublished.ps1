@@ -56,10 +56,10 @@ try {
     }
 
     if (-not (Test-Path $settings)) { New-Item -Path $settings | Out-Null }
-    $startupBackup = Get-ItemPropertyValue -Path $startup -Name SpotifyLyricsOverlay -ErrorAction SilentlyContinue
+    $startupBackup = (Get-Item -LiteralPath $startup).GetValue('SpotifyLyricsOverlay')
     $saved = @{ AutoUpdate = 1; TextSize = 2; ShadowStyle = 1; Position = '20,40,600,330' }
     foreach ($key in $saved.Keys) {
-        $state[$key] = Get-ItemPropertyValue $settings -Name $key -ErrorAction SilentlyContinue
+        $state[$key] = (Get-Item -LiteralPath $settings).GetValue($key)
         Set-ItemProperty $settings -Name $key -Value $saved[$key]
     }
 
@@ -98,11 +98,11 @@ try {
 } finally {
     Get-OverlayProcess | Stop-Process -ErrorAction SilentlyContinue
     foreach ($key in $state.Keys) {
-        if ($null -eq $state[$key]) { Remove-ItemProperty $settings -Name $key -ErrorAction SilentlyContinue }
+        if ($null -eq $state[$key]) { (Get-Item -LiteralPath $settings).DeleteValue($key, $false) }
         else { Set-ItemProperty $settings -Name $key -Value $state[$key] }
     }
     if ($state.Count) {
-        if ($null -eq $startupBackup) { Remove-ItemProperty $startup -Name SpotifyLyricsOverlay -ErrorAction SilentlyContinue }
+        if ($null -eq $startupBackup) { (Get-Item -LiteralPath $startup).DeleteValue('SpotifyLyricsOverlay', $false) }
         else { Set-ItemProperty $startup -Name SpotifyLyricsOverlay -Value $startupBackup }
     }
     Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
