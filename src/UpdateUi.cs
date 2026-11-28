@@ -118,8 +118,8 @@ internal sealed class DesktopUpdates : IDisposable
                 if (release == null) checkDialog.ShowCheckResult("目前已是最新正式版本。");
                 else
                 {
-                    checkDialog.Close();
                     ShowDialog(release);
+                    checkDialog.Close();
                 }
             }
             else if (!manual && release != null && auto.Checked && !Suppressed(release.Tag))

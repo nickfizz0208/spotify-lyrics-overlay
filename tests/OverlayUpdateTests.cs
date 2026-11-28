@@ -347,52 +347,53 @@ internal static class OverlayUpdateTests
 
     private static void CheckUpdateFeedback()
     {
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        int lookups = 0;
-        using (var releaseLookup = new ManualResetEventSlim())
-        using (var menu = new ContextMenuStrip())
-        using (var tray = new NotifyIcon { ContextMenuStrip = menu })
+        RunWindowsForms(async delegate
         {
-            menu.Items.Add("結束");
-            using (var updates = new DesktopUpdates(tray, delegate { }, delegate
+            int lookups = 0;
+            using (var releaseLookup = new ManualResetEventSlim())
+            using (var menu = new ContextMenuStrip())
+            using (var tray = new NotifyIcon { ContextMenuStrip = menu })
             {
-                int attempt = Interlocked.Increment(ref lookups);
-                if (attempt == 1)
+                menu.Items.Add("結束");
+                using (var updates = new DesktopUpdates(tray, delegate { }, delegate
                 {
-                    if (!releaseLookup.Wait(5000)) throw new TimeoutException();
-                    return null;
-                }
-                if (attempt == 2) throw new WebException("Offline", WebExceptionStatus.ConnectFailure);
-                return OverlayRelease.ParseRelease(ApiResult("v65534.0.0", false, false), OverlayRelease.CurrentVersion);
-            }))
-            {
-                Task background = updates.Check(false);
-                try
+                    int attempt = Interlocked.Increment(ref lookups);
+                    if (attempt == 1)
+                    {
+                        if (!releaseLookup.Wait(5000)) throw new TimeoutException();
+                        return null;
+                    }
+                    if (attempt == 2) throw new WebException("Offline", WebExceptionStatus.ConnectFailure);
+                    return OverlayRelease.ParseRelease(ApiResult("v65534.0.0", false, false), OverlayRelease.CurrentVersion);
+                }))
                 {
-                    Task joined = updates.Check(true);
-                    Assert(joined.IsCompleted, "attach the manual window to the in-flight check immediately");
-                    PumpWindowsForms(joined);
-                    var status = Application.OpenForms.OfType<UpdateDialog>().Single();
-                    Assert(status.Visible && status.WaitingForCheck && ContainsText(status, "正在檢查更新…"),
-                        "open a visible status window during the startup check");
-                    releaseLookup.Set();
-                    PumpWindowsForms(background);
-                    Assert(lookups == 1 && ContainsText(status, "目前已是最新正式版本。") && !status.WaitingForCheck,
-                        "show the shared lookup result without a second GitHub request");
+                    Task background = updates.Check(false);
+                    try
+                    {
+                        Task joined = updates.Check(true);
+                        Assert(joined.IsCompleted, "attach the manual window to the in-flight check immediately");
+                        await joined;
+                        var status = Application.OpenForms.OfType<UpdateDialog>().Single();
+                        Assert(status.Visible && status.WaitingForCheck && ContainsText(status, "正在檢查更新…"),
+                            "open a visible status window during the startup check");
+                        releaseLookup.Set();
+                        await background;
+                        Assert(lookups == 1 && ContainsText(status, "目前已是最新正式版本。") && !status.WaitingForCheck,
+                            "show the shared lookup result without a second GitHub request");
 
-                    PumpWindowsForms(updates.Check(true));
-                    Assert(lookups == 2 && ContainsText(status, "目前無法連線到 GitHub") && !status.WaitingForCheck,
-                        "show connection failure in the check window");
+                        await updates.Check(true);
+                        Assert(lookups == 2 && ContainsText(status, "目前無法連線到 GitHub") && !status.WaitingForCheck,
+                            "show connection failure in the check window");
 
-                    PumpWindowsForms(updates.Check(true));
-                    var available = Application.OpenForms.OfType<UpdateDialog>().Single();
-                    Assert(lookups == 3 && status.IsDisposed && ContainsText(available, "立即更新"),
-                        "open the existing install dialog when a release is found");
+                        await updates.Check(true);
+                        var available = Application.OpenForms.OfType<UpdateDialog>().Single();
+                        Assert(lookups == 3 && status.IsDisposed && ContainsText(available, "立即更新"),
+                            "open the existing install dialog when a release is found");
+                    }
+                    finally { releaseLookup.Set(); }
                 }
-                finally { releaseLookup.Set(); }
             }
-        }
+        });
     }
 
     private static bool ContainsText(Control control, string text)
@@ -400,16 +401,21 @@ internal static class OverlayUpdateTests
         return control.Text.Contains(text) || control.Controls.Cast<Control>().Any(child => ContainsText(child, text));
     }
 
-    private static void PumpWindowsForms(Task task, int seconds = 10)
+    private static void RunWindowsForms(Func<Task> verification)
     {
-        var timer = Stopwatch.StartNew();
-        while (!task.IsCompleted && timer.Elapsed < TimeSpan.FromSeconds(seconds))
+        Application.EnableVisualStyles();
+        Exception failure = null;
+        using (var host = new Form { Text = "Overlay verification", Width = 320, Height = 160 })
         {
-            Application.DoEvents();
-            Thread.Sleep(10);
+            host.Shown += async delegate
+            {
+                try { await verification(); }
+                catch (Exception error) { failure = error; }
+                finally { host.Close(); }
+            };
+            Application.Run(host);
         }
-        if (!task.IsCompleted) throw new TimeoutException("Waiting for the manual update check.");
-        task.GetAwaiter().GetResult();
+        if (failure != null) throw failure;
     }
 
     [STAThread]
@@ -418,18 +424,20 @@ internal static class OverlayUpdateTests
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-current")
         {
-            Application.EnableVisualStyles();
-            using (var menu = new ContextMenuStrip())
-            using (var tray = new NotifyIcon { ContextMenuStrip = menu })
+            RunWindowsForms(async delegate
             {
-                menu.Items.Add("結束");
-                using (var updates = new DesktopUpdates(tray, delegate { }))
+                using (var menu = new ContextMenuStrip())
+                using (var tray = new NotifyIcon { ContextMenuStrip = menu })
                 {
-                    PumpWindowsForms(updates.Check(true), 35);
-                    var status = Application.OpenForms.OfType<UpdateDialog>().Single();
-                    Assert(ContainsText(status, "目前已是最新正式版本。"), "published latest version shows the current-version message");
+                    menu.Items.Add("結束");
+                    using (var updates = new DesktopUpdates(tray, delegate { }))
+                    {
+                        await updates.Check(true);
+                        var status = Application.OpenForms.OfType<UpdateDialog>().Single();
+                        Assert(ContainsText(status, "目前已是最新正式版本。"), "published latest version shows the current-version message");
+                    }
                 }
-            }
+            });
             return 0;
         }
         string folder = Path.Combine(Path.GetTempPath(), "Overlay tests " + Guid.NewGuid().ToString("N"));
