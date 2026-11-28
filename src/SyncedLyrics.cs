@@ -37,7 +37,11 @@ internal sealed class SyncedLyrics
     private string lyricFont = LatinFont;
     private Track latestTrack;
     private bool pending, lookupPending, unavailable, playing;
-    private int index = int.MinValue;
+    internal const int Intro = -1;
+    internal const int Hidden = int.MinValue;
+    private const double LongGapSeconds = 12;
+    private const double LineHoldSeconds = 6;
+    private int index = Hidden;
 
     internal event Action Changed;
     internal bool HasLyrics { get { return Lines != null; } }
@@ -208,14 +212,14 @@ internal sealed class SyncedLyrics
     {
         if (track == null) latestTrack = null;
         string key = track == null ? null : track.Key;
-        int nextIndex = int.MinValue;
+        int nextIndex = Hidden;
         bool isPlaying = track != null && track.Playing;
         if (isPlaying && lyrics != null)
         {
             double elapsed = (DateTimeOffset.UtcNow - track.Updated).TotalSeconds;
             double position = track.Position + Math.Max(0, elapsed) * track.Rate;
             if (track.Duration > 0) position = Math.Min(position, track.Duration);
-            nextIndex = DisplayIndex(lyrics, position);
+            nextIndex = DisplayIndex(lyrics, position, track.Duration);
         }
         bool changedTrack = activeTrack != key || Lines != lyrics;
         if (!changedTrack && index == nextIndex && playing == isPlaying) return;
@@ -396,22 +400,40 @@ internal sealed class SyncedLyrics
         return low - 1;
     }
 
-    internal static int DisplayIndex(List<Line> lyrics, double position)
+    internal static int DisplayIndex(List<Line> lyrics, double position, double duration)
     {
-        int firstLyric = lyrics.FindIndex(line => line.Text.Length > 0);
+        if (duration > 0 && position >= duration) return Hidden;
+        int firstLyric = lyrics.FindIndex(entry => entry.Text.Length > 0);
+        if (firstLyric < 0) return Hidden;
         int current = FindLine(lyrics, position);
-        return current < firstLyric ? -1 : current;
+        if (current < firstLyric) return Intro;
+        Line line = lyrics[current];
+        if (line.Text.Length == 0) return Hidden;
+
+        int next = current + 1;
+        double end = next < lyrics.Count ? lyrics[next].Seconds : duration;
+        // A timed empty row already tells us exactly when the instrumental starts.
+        if ((next == lyrics.Count || lyrics[next].Text.Length > 0) &&
+            IsLongGap(line.Seconds, end) && position - line.Seconds >= LineHoldSeconds)
+            return Hidden;
+        return current;
+    }
+
+    private static bool IsLongGap(double from, double to)
+    {
+        return to - from >= LongGapSeconds;
     }
 
     internal Bitmap Render(Size size, float textScale)
     {
-        if (Lines == null) return null;
-        if (index == -1) return RenderRows(size, new[] { title, artist }, textScale, true, lyricFont);
-        if (index < 0 || Lines[index].Text.Length == 0) return null;
+        if (Lines == null || index == Hidden) return null;
+        if (index == Intro) return RenderRows(size, new[] { title, artist }, textScale, true, lyricFont);
+
+        Line line = Lines[index];
         string[] text = {
-            index > 0 ? Lines[index - 1].Text : "",
-            Lines[index].Text,
-            index + 1 < Lines.Count ? Lines[index + 1].Text : "",
+            index > 0 && !IsLongGap(Lines[index - 1].Seconds, line.Seconds) ? Lines[index - 1].Text : "",
+            line.Text,
+            index + 1 < Lines.Count && !IsLongGap(line.Seconds, Lines[index + 1].Seconds) ? Lines[index + 1].Text : "",
         };
         return RenderRows(size, text, textScale, false, lyricFont);
     }

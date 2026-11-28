@@ -10,7 +10,7 @@ internal static class LyricsFrame
 
 
     internal static bool Present(IntPtr window, Size size, Bitmap mask, Bitmap previous = null, float progress = 1,
-        int direction = 1, float textScale = 1, bool deeperShadow = false, bool nativeText = false)
+        int direction = 1, float textScale = 1, bool deeperShadow = false, bool nativeText = false, byte opacity = 255)
     {
         IntPtr dc = Native.CreateCompatibleDC(IntPtr.Zero);
         if (dc == IntPtr.Zero) return false;
@@ -69,7 +69,7 @@ internal static class LyricsFrame
                     deeperShadow, scaledCapture);
             }
             var origin = Point.Empty;
-            var blend = new Native.Blend { SourceConstantAlpha = 255, AlphaFormat = 1 };
+            var blend = new Native.Blend { SourceConstantAlpha = opacity, AlphaFormat = 1 };
             const uint perPixelAlpha = 2;
             return Native.UpdateLayeredWindow(window, IntPtr.Zero, IntPtr.Zero, ref size, dc, ref origin, 0, ref blend, perPixelAlpha);
         }
@@ -79,6 +79,13 @@ internal static class LyricsFrame
             if (dib != IntPtr.Zero) Native.DeleteObject(dib);
             Native.DeleteDC(dc);
         }
+    }
+
+    internal static byte FadeAlpha(byte from, byte to, double progress)
+    {
+        double fraction = Math.Max(0, Math.Min(1, progress));
+        double eased = fraction * fraction * (3 - 2 * fraction);
+        return (byte)Math.Round(from + (to - from) * eased);
     }
 
     internal static Rectangle Fit(Size area, Bitmap frame, float textScale, bool nativeText)

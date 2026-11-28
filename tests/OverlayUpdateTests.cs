@@ -267,6 +267,40 @@ internal static class OverlayUpdateTests
     private static extern Microsoft.Win32.SafeHandles.SafeFileHandle OpenStream(string name, uint access,
         uint share, IntPtr security, uint disposition, uint attributes, IntPtr template);
 
+    private static void CheckLyricsTransitions()
+    {
+        var lyrics = SyncedLyrics.Parse("[00:00.00]\n[00:04.00]First\n[00:08.00]Second\n" +
+            "[00:10.50]\n[00:18.00]Third\n[00:21.00]Fourth\n[00:38.00]Fifth");
+        Assert(SyncedLyrics.DisplayIndex(lyrics, 3.99, 60) == SyncedLyrics.Intro,
+            "keep the title before the first sung line");
+        Assert(SyncedLyrics.DisplayIndex(lyrics, 4, 60) == 1 && SyncedLyrics.DisplayIndex(lyrics, 8, 60) == 2,
+            "start sung lyrics on their timestamps and keep ordinary lines consecutive");
+        Assert(SyncedLyrics.DisplayIndex(lyrics, 10.49, 60) == 2 &&
+            SyncedLyrics.DisplayIndex(lyrics, 10.5, 60) == SyncedLyrics.Hidden &&
+            SyncedLyrics.DisplayIndex(lyrics, 18, 60) == 4,
+            "honor the timed instrumental break and show the next lyric on cue");
+        Assert(SyncedLyrics.DisplayIndex(lyrics, 26.99, 60) == 5 &&
+            SyncedLyrics.DisplayIndex(lyrics, 27, 60) == SyncedLyrics.Hidden &&
+            SyncedLyrics.DisplayIndex(lyrics, 38, 60) == 6,
+            "hide a held lyric through a long unmarked break");
+        Assert(SyncedLyrics.DisplayIndex(lyrics, 43.99, 60) == 6 &&
+            SyncedLyrics.DisplayIndex(lyrics, 44, 60) == SyncedLyrics.Hidden,
+            "clear the final lyric in a long outro");
+        Assert(SyncedLyrics.DisplayIndex(lyrics, 43.99, 45) == 6 &&
+            SyncedLyrics.DisplayIndex(lyrics, 45, 45) == SyncedLyrics.Hidden,
+            "keep a short final lyric until track end");
+        Assert(SyncedLyrics.DisplayIndex(lyrics, 80, 0) == 6, "wait for playback to stop if duration is unavailable");
+
+        byte quarter = LyricsFrame.FadeAlpha(0, 255, 0.25);
+        Assert(LyricsFrame.FadeAlpha(0, 255, 0) == 0 && quarter > 0 && quarter < 64 &&
+            LyricsFrame.FadeAlpha(0, 255, 1) == 255, "ease in from transparent to fully visible");
+        byte fadingOut = LyricsFrame.FadeAlpha(255, 0, 0.4);
+        Assert(fadingOut > 0 && fadingOut < 255 && LyricsFrame.FadeAlpha(255, 0, 1) == 0,
+            "ease out to full transparency");
+        Assert(LyricsFrame.FadeAlpha(fadingOut, 255, 0) == fadingOut &&
+            LyricsFrame.FadeAlpha(fadingOut, 255, 0.5) > fadingOut, "resume during fade-out without flashing");
+    }
+
     private static int Main(string[] args)
     {
         string folder = Path.Combine(Path.GetTempPath(), "Overlay tests " + Guid.NewGuid().ToString("N"));
@@ -278,6 +312,7 @@ internal static class OverlayUpdateTests
             CheckReplace(folder, windows);
             if (windows)
             {
+                CheckLyricsTransitions();
                 CheckWindows(args[0]);
                 CheckProcessTransaction(folder, args[1], args[0], true);
                 CheckProcessTransaction(folder, args[1], args[2], false);

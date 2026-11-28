@@ -59,6 +59,10 @@ internal sealed class Overlay : Form
     private readonly Timer timer = new Timer();
     private readonly Timer animation = new Timer();
     private readonly Stopwatch slide = new Stopwatch();
+    private readonly Stopwatch fade = new Stopwatch();
+    private const int FadeInMilliseconds = 330;
+    private const int FadeOutMilliseconds = 440;
+    private const int ReplacementFadeMilliseconds = 170;
     private readonly SyncedLyrics syncedLyrics = new SyncedLyrics();
     private readonly IntPtr testSource;
     private readonly ToolStripMenuItem syncStatus;
@@ -68,9 +72,11 @@ internal sealed class Overlay : Form
     private IntPtr mouseHook;
     private bool middlePressed, adjusting, showingPlacementSample;
     private Rectangle lyricHitArea;
-    private Bitmap shownFrame, previousFrame;
+    private Bitmap shownFrame, previousFrame, queuedFrame;
+    private byte fadeFrom, fadeTarget;
+    private int fadeDuration;
     private object shownSyncedTrack;
-    private int shownSyncedLine = int.MinValue, slideDirection;
+    private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
     private const string SettingsKey = @"Software\SpotifyLyricsOverlay";
     private static readonly float[] TextScales = { 0.8f, 1f, 1.25f };
     private int textSize = 1, shadowStyle;
@@ -281,8 +287,12 @@ internal sealed class Overlay : Form
 
     private void ToggleVisibility()
     {
-        if (Visible) Hide();
-        else { ClearFrame(); Show(); UpdateOverlay(); }
+        if (Visible)
+        {
+            Hide();
+            ClearFrame();
+        }
+        else { Show(); UpdateOverlay(); }
     }
 
     private void UpdateOverlay()
@@ -313,84 +323,119 @@ internal sealed class Overlay : Form
     private void ClearFrame()
     {
         animation.Stop();
-        slide.Reset();
-        if (shownFrame != null) shownFrame.Dispose();
-        if (previousFrame != null) previousFrame.Dispose();
-        shownFrame = previousFrame = null;
+        fade.Reset();
+        fadeTarget = 0;
+        DiscardQueuedFrame();
+        ReplaceFrame(null, 0);
         lyricHitArea = Rectangle.Empty;
-        shownSyncedLine = int.MinValue;
-        if (!hasFrame) return;
-        if (LyricsFrame.Present(Handle, ClientSize, null)) hasFrame = false;
+        shownSyncedLine = SyncedLyrics.Hidden;
+        if (hasFrame && LyricsFrame.Present(Handle, ClientSize, null)) hasFrame = false;
     }
 
     private void UpdateSyncedFrame()
     {
         if (IsDisposed) return;
         syncStatus.Text = syncedLyrics.Status;
-        if (IsDisposed || !Visible || adjusting) return;
-        if (shownSyncedTrack != syncedLyrics.Lines)
-        {
-            ClearFrame();
-            shownSyncedTrack = syncedLyrics.Lines;
-        }
-        if (!syncedLyrics.HasLyrics || syncedLyrics.LineIndex == shownSyncedLine) return;
-        bool movingBetweenLyrics = shownSyncedLine >= 0 && syncedLyrics.LineIndex >= 0;
-        long difference = (long)syncedLyrics.LineIndex - shownSyncedLine;
-        shownSyncedLine = syncedLyrics.LineIndex;
+        if (!Visible || adjusting) return;
+        bool changedTrack = shownSyncedTrack != syncedLyrics.Lines;
+        int line = syncedLyrics.LineIndex;
+        if (!changedTrack && line == shownSyncedLine) return;
+
+        long difference = (long)line - shownSyncedLine;
+        bool adjacent = !changedTrack && line >= 0 && shownSyncedLine >= 0 && Math.Abs(difference) == 1;
+        bool switchesTitle = (line == SyncedLyrics.Intro && shownSyncedLine >= 0) ||
+            (line >= 0 && shownSyncedLine == SyncedLyrics.Intro);
+        shownSyncedTrack = syncedLyrics.Lines;
+        shownSyncedLine = line;
         Bitmap frame = syncedLyrics.Render(ClientSize, TextScales[textSize]);
-        if (frame == null)
-        {
-            ClearFrame();
-            shownSyncedLine = syncedLyrics.LineIndex;
-        }
-        else ShowFrame(frame, movingBetweenLyrics && Math.Abs(difference) == 1 ? Math.Sign(difference) : 0);
+        ShowFrame(frame, adjacent ? Math.Sign(difference) : 0, changedTrack || switchesTitle);
     }
 
-    private void ShowFrame(Bitmap frame, int direction, bool keepMotion = false)
+    private void ShowFrame(Bitmap frame, int direction, bool fadeBetween)
     {
-        if (keepMotion && direction == 0 && previousFrame != null)
+        bool replaceAfterFade = frame != null && shownFrame != null && (fadeBetween || queuedFrame != null);
+        DiscardQueuedFrame();
+        if (replaceAfterFade)
         {
-            shownFrame.Dispose();
-            shownFrame = frame;
-            return;
+            queuedFrame = frame;
+            StartFade(0, ReplacementFadeMilliseconds);
         }
+        else if (frame == null)
+        {
+            StartFade(0, FadeOutMilliseconds);
+        }
+        else
+        {
+            ReplaceFrame(frame, direction);
+            StartFade(255, FadeInMilliseconds);
+        }
+        DrawFrame();
+    }
+
+    private void DiscardQueuedFrame()
+    {
+        if (queuedFrame != null) queuedFrame.Dispose();
+        queuedFrame = null;
+    }
+
+    private void ReplaceFrame(Bitmap frame, int direction)
+    {
+        slide.Reset();
         if (previousFrame != null) previousFrame.Dispose();
         previousFrame = direction == 0 ? null : shownFrame;
         if (direction == 0 && shownFrame != null) shownFrame.Dispose();
         shownFrame = frame;
         slideDirection = direction;
-        if (previousFrame != null)
-        {
-            slide.Restart();
-            animation.Start();
-        }
-        DrawFrame();
+        if (previousFrame != null) slide.Start();
+    }
+
+    private void StartFade(byte target, int milliseconds)
+    {
+        if (target == fadeTarget) return;
+        fadeFrom = CurrentOpacity();
+        fadeTarget = target;
+        fadeDuration = milliseconds;
+        fade.Restart();
+    }
+
+    private byte CurrentOpacity()
+    {
+        return fade.IsRunning ? LyricsFrame.FadeAlpha(fadeFrom, fadeTarget, fade.Elapsed.TotalMilliseconds / fadeDuration)
+            : fadeTarget;
     }
 
     private void DrawFrame()
     {
-        float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / 260);
-        if (progress >= 1 || previousFrame == null)
+        byte opacity = CurrentOpacity();
+        if (opacity == fadeTarget) fade.Reset();
+        if (opacity == 0 && fadeTarget == 0 && shownFrame != null)
         {
-            animation.Stop();
+            ReplaceFrame(queuedFrame, 0);
+            queuedFrame = null;
+            if (shownFrame != null) StartFade(255, FadeInMilliseconds);
+        }
+        float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / 260);
+        if (progress >= 1 && previousFrame != null)
+        {
             slide.Reset();
-            if (previousFrame != null) previousFrame.Dispose();
+            previousFrame.Dispose();
             previousFrame = null;
         }
-        if (!Visible) return;
+        animation.Enabled = fade.IsRunning || previousFrame != null;
+        if (!Visible || (!hasFrame && shownFrame == null)) return;
         float scale = TextScales[textSize];
-        bool synced = syncedLyrics.HasLyrics || showingPlacementSample;
-        if (!LyricsFrame.Present(Handle, ClientSize, shownFrame, previousFrame, progress, slideDirection,
-            scale, shadowStyle == 1, synced)) return;
-        hasFrame = shownFrame != null;
+        Bitmap visibleFrame = opacity == 0 ? null : shownFrame;
+        if (!LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
+            scale, shadowStyle == 1, true, opacity)) return;
+        hasFrame = visibleFrame != null;
         if (!hasFrame)
         {
             lyricHitArea = Rectangle.Empty;
             return;
         }
-        Rectangle hit = LyricsFrame.Fit(ClientSize, shownFrame, scale, synced);
+        Rectangle hit = LyricsFrame.Fit(ClientSize, visibleFrame, scale, true);
         if (previousFrame != null)
-            hit = Rectangle.Union(hit, LyricsFrame.Fit(ClientSize, previousFrame, scale, synced));
+            hit = Rectangle.Union(hit, LyricsFrame.Fit(ClientSize, previousFrame, scale, true));
         hit.Inflate(6, 6);
         lyricHitArea = RectangleToScreen(hit);
     }
@@ -404,7 +449,7 @@ internal sealed class Overlay : Form
         bool applied = false;
         try
         {
-            showingPlacementSample = shownFrame == null || !wasVisible;
+            showingPlacementSample = syncedLyrics.LineIndex == SyncedLyrics.Hidden || shownFrame == null || !wasVisible;
             if (!wasVisible) Show();
             using (var guide = new PlacementGuide(original, MinimumSize, Font))
             {
@@ -437,8 +482,10 @@ internal sealed class Overlay : Form
                 (syncedLyrics.HasLyrics ? syncedLyrics.Render(ClientSize, scale) : null);
             if (frame != null)
             {
-                ShowFrame(frame, 0);
-                return;
+                DiscardQueuedFrame();
+                ReplaceFrame(frame, 0);
+                fade.Reset();
+                fadeTarget = 255;
             }
         }
         DrawFrame();
