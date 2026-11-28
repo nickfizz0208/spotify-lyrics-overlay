@@ -203,7 +203,17 @@ internal static class UpdateWorker
     private static Process Start(string file, string args)
     {
         var info = new ProcessStartInfo(file, args) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(file) };
-        var start = Task.Run(() => Process.Start(info));
+        var completion = new TaskCompletionSource<Process>();
+        // ShellExecute uses an STA. A pending Windows security prompt must
+        // not keep the updater process alive after our startup deadline.
+        var shell = new Thread(delegate()
+        {
+            try { completion.SetResult(Process.Start(info)); }
+            catch (Exception ex) { completion.SetException(ex); }
+        }) { IsBackground = true };
+        shell.SetApartmentState(ApartmentState.STA);
+        shell.Start();
+        Task<Process> start = completion.Task;
         if (Task.WhenAny(start, Task.Delay(25000)).GetAwaiter().GetResult() != start)
         {
             start.ContinueWith(late =>
@@ -341,7 +351,7 @@ internal static class UpdateWorker
                     if (child.HasExited || timeout.Elapsed > TimeSpan.FromSeconds(25))
                         throw new IOException("新版本未能完成啟動。");
                 }
-                if (child.HasExited) throw new IOException("新版本已結束。");
+                if (child.WaitForExit(500)) throw new IOException("新版本已結束。");
             }
             catch
             {

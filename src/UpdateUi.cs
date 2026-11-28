@@ -210,6 +210,9 @@ internal sealed class DesktopUpdates : IDisposable
             }
             return "目前無法連線到 GitHub，請檢查網路後再試。";
         }
+        var windows = error as Win32Exception;
+        if (windows != null && (windows.NativeErrorCode == 1223 || windows.NativeErrorCode == 1260))
+            return "Windows 已取消或封鎖更新程式的啟動。請查看 Windows 的安全通知。";
         if (error is UnauthorizedAccessException)
             return "程式資料夾無法寫入。請將程式移至自己的資料夾後再試。";
         if (error is InvalidDataException || error is IOException || error is TimeoutException)

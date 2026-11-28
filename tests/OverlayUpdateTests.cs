@@ -199,7 +199,7 @@ internal static class OverlayUpdateTests
             string args = "\"" + candidate + "\" " + OverlayRelease.CurrentVersion;
             using (var original = Process.Start(new ProcessStartInfo(target, args)
             {
-                UseShellExecute = false, RedirectStandardError = true
+                UseShellExecute = false, CreateNoWindow = true
             }))
             {
                 if (!original.WaitForExit(70000))
@@ -207,8 +207,8 @@ internal static class OverlayUpdateTests
                     original.Kill();
                     throw new TimeoutException("Previous version did not hand off to the updater.");
                 }
-                Assert(original.ExitCode == 0, "previous process exits after the updater reports ready: " +
-                    original.StandardError.ReadToEnd());
+                Assert(original.ExitCode == 0, "previous process exits after the updater reports ready (exit " +
+                    original.ExitCode + ")");
             }
 
             var timeout = Stopwatch.StartNew();
