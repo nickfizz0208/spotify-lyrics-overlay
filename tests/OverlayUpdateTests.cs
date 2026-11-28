@@ -404,6 +404,47 @@ internal static class OverlayUpdateTests
         });
     }
 
+    private static void CheckPendingNotification()
+    {
+        RunWindowsForms(async delegate
+        {
+            using (var maximized = new Form { WindowState = FormWindowState.Maximized })
+            using (var fullscreen = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+                Bounds = Screen.PrimaryScreen.Bounds })
+            {
+                maximized.Show();
+                Assert(!DesktopUpdates.WindowIsFullscreen(maximized.Handle),
+                    "a maximized window with a title bar does not delay the notification");
+                maximized.Hide();
+                fullscreen.Show();
+                Assert(DesktopUpdates.WindowIsFullscreen(fullscreen.Handle),
+                    "a borderless window covering the display delays the notification");
+            }
+
+            int notices = 0;
+            const string tag = "v65534.0.0";
+            var release = OverlayRelease.ParseRelease(ApiResult(tag, false, false), OverlayRelease.CurrentVersion);
+            using (var menu = new ContextMenuStrip())
+            using (var tray = new NotifyIcon { Text = "Spotify 歌詞浮窗", ContextMenuStrip = menu })
+            {
+                menu.Items.Add("結束");
+                using (var updates = new DesktopUpdates(tray, delegate { }, () => release,
+                    notify: (title, message) => notices++, isFullscreen: () => true))
+                {
+                    await updates.Check(false);
+                    var entry = menu.Items.Cast<ToolStripItem>().Single(item => item.Text == "有新版本 " + tag);
+                    Assert(notices == 0 && entry.Available && tray.Text.Contains(tag),
+                        "keep an update entry even when popup delivery is delayed");
+                    entry.PerformClick();
+                    var dialog = Application.OpenForms.OfType<UpdateDialog>().Single();
+                    Assert(ContainsText(dialog, tag), "open the detected version directly from the tray entry");
+                    dialog.Close();
+                    Assert(entry.Available, "keep the update entry after closing the dialog");
+                }
+            }
+        });
+    }
+
     private static bool ContainsText(Control control, string text)
     {
         return control.Text.Contains(text) || control.Controls.Cast<Control>().Any(child => ContainsText(child, text));
@@ -460,6 +501,7 @@ internal static class OverlayUpdateTests
             {
                 CheckLyricsTransitions();
                 CheckUpdateFeedback();
+                CheckPendingNotification();
                 CheckWindows(args[0]);
                 CheckProcessTransaction(folder, args[1], args[0], true);
                 CheckProcessTransaction(folder, args[1], args[2], false);

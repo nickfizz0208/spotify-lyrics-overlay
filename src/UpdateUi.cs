@@ -16,32 +16,40 @@ internal sealed class DesktopUpdates : IDisposable
     private readonly Func<OverlayRelease> findRelease;
     private readonly Action<OverlayRelease, Action<int>> install;
     private readonly Action<string, string> notify;
+    private readonly Func<bool> isFullscreen;
+    private readonly string trayText;
     private readonly Timer poll = new Timer { Interval = 6 * 60 * 60 * 1000 };
     private readonly Timer quiet = new Timer { Interval = 30000 };
     private readonly ToolStripMenuItem auto = new ToolStripMenuItem("自動檢查更新");
     private readonly ToolStripMenuItem startup = new ToolStripMenuItem("開機自動啟動");
     private readonly ToolStripMenuItem check = new ToolStripMenuItem("檢查更新");
+    private readonly ToolStripMenuItem available = new ToolStripMenuItem { Available = false };
     private OverlayRelease pending;
     private UpdateDialog dialog, checkDialog;
     private bool disposed, applying, checking;
     internal bool IsApplying { get { return applying; } }
 
     internal DesktopUpdates(NotifyIcon tray, Action exit, Func<OverlayRelease> findRelease = null,
-        Action<OverlayRelease, Action<int>> install = null, Action<string, string> notify = null)
+        Action<OverlayRelease, Action<int>> install = null, Action<string, string> notify = null,
+        Func<bool> isFullscreen = null)
     {
         this.tray = tray;
         this.exit = exit;
+        trayText = tray.Text;
+        this.isFullscreen = isFullscreen ?? (Func<bool>)ForegroundIsFullscreen;
         this.findRelease = findRelease ?? (Func<OverlayRelease>)OverlayRelease.Check;
         this.install = install ?? (Action<OverlayRelease, Action<int>>)UpdateWorker.Begin;
         this.notify = notify ?? ((title, message) => tray.ShowBalloonTip(5000, title, message, ToolTipIcon.None));
         auto.Checked = Equals(Read("AutoUpdate", 1), 1);
         auto.Click += delegate { SetAuto(!auto.Checked); };
         check.Click += async delegate { await Check(true); };
+        available.Click += ShowNotification;
         startup.Click += delegate { ToggleStartup(); };
         tray.BalloonTipClicked += ShowNotification;
         tray.ContextMenuStrip.Opening += delegate { RefreshStartup(); };
         int index = tray.ContextMenuStrip.Items.Count - 1;
         tray.ContextMenuStrip.Items.Insert(index++, new ToolStripSeparator());
+        tray.ContextMenuStrip.Items.Insert(index++, available);
         tray.ContextMenuStrip.Items.Insert(index++, check);
         tray.ContextMenuStrip.Items.Insert(index++, auto);
         tray.ContextMenuStrip.Items.Insert(index++, startup);
@@ -81,11 +89,7 @@ internal sealed class DesktopUpdates : IDisposable
             Write("AutoUpdate", enabled ? 1 : 0);
             auto.Checked = enabled;
             poll.Enabled = enabled;
-            if (!enabled)
-            {
-                pending = null;
-                quiet.Stop();
-            }
+            if (!enabled) SetPending(null);
         }
         catch (Exception ex) { ReportError(ex); }
     }
@@ -115,7 +119,11 @@ internal sealed class DesktopUpdates : IDisposable
             if (disposed) return;
             if (HasManualCheck)
             {
-                if (release == null) checkDialog.ShowCheckResult("目前已是最新正式版本。");
+                if (release == null)
+                {
+                    SetPending(null);
+                    checkDialog.ShowCheckResult("目前已是最新正式版本。");
+                }
                 else
                 {
                     ShowDialog(release);
@@ -124,9 +132,10 @@ internal sealed class DesktopUpdates : IDisposable
             }
             else if (!manual && release != null && auto.Checked && !Suppressed(release.Tag))
             {
-                pending = release;
+                SetPending(release);
                 NotifyWhenQuiet();
             }
+            else if (release == null) SetPending(null);
         }
         catch (Exception ex)
         {
@@ -148,10 +157,19 @@ internal sealed class DesktopUpdates : IDisposable
             long.TryParse(Read("SnoozeUntil", "") as string, out until) && DateTime.UtcNow.Ticks < until;
     }
 
+    private void SetPending(OverlayRelease release)
+    {
+        pending = release;
+        available.Text = release == null ? "" : "有新版本 " + release.Tag;
+        available.Available = release != null;
+        tray.Text = release == null ? trayText : trayText + " · 有新版本 " + release.Tag;
+        if (release == null) quiet.Stop();
+    }
+
     private void NotifyWhenQuiet()
     {
         if (pending == null || disposed) { quiet.Stop(); return; }
-        if (ForegroundIsFullscreen()) { quiet.Start(); return; }
+        if (isFullscreen()) { quiet.Start(); return; }
         quiet.Stop();
         Notice("歌詞浮窗 · " + pending.Tag, "有新版本可下載。點這裡查看更新內容。");
     }
@@ -168,7 +186,7 @@ internal sealed class DesktopUpdates : IDisposable
 
     private void ShowDialog(OverlayRelease release)
     {
-        pending = null;
+        SetPending(release);
         quiet.Stop();
         if (dialog != null && !dialog.IsDisposed) { dialog.Activate(); return; }
         var window = new UpdateDialog(release);
@@ -208,6 +226,7 @@ internal sealed class DesktopUpdates : IDisposable
                     poll.Stop();
                     poll.Start();
                 }
+                SetPending(null);
                 window.Close();
             }
             catch (Exception ex) { window.ShowFailure(Explain(ex)); }
@@ -284,16 +303,31 @@ internal sealed class DesktopUpdates : IDisposable
 
     private static bool ForegroundIsFullscreen()
     {
-        IntPtr window = GetForegroundWindow();
-        if (window == IntPtr.Zero || window == GetShellWindow()) return false;
+        return WindowIsFullscreen(GetForegroundWindow());
+    }
+
+    internal static bool WindowIsFullscreen(IntPtr window)
+    {
+        if (window == IntPtr.Zero || window == GetShellWindow() || window == GetDesktopWindow()) return false;
+        const int style = -16, caption = 0x00c00000;
+        if (IsZoomed(window) && (GetWindowLong(window, style) & caption) == caption) return false;
+
         Native.Rect rect;
-        if (!GetWindowRect(window, out rect)) return false;
+        const int visibleBounds = 9;
+        if (DwmGetWindowAttribute(window, visibleBounds, out rect, Marshal.SizeOf(typeof(Native.Rect))) != 0 &&
+            !GetWindowRect(window, out rect)) return false;
         Rectangle bounds = Screen.FromHandle(window).Bounds;
         return rect.Left <= bounds.Left && rect.Top <= bounds.Top && rect.Right >= bounds.Right && rect.Bottom >= bounds.Bottom;
     }
 
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Native.Rect value, int size);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Native.Rect rect);
 
     public void Dispose()
