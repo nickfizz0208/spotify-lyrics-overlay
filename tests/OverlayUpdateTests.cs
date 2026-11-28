@@ -221,9 +221,17 @@ internal static class OverlayUpdateTests
                 if (!healthy && !File.Exists(Path.Combine(install, "rollback-confirmed"))) complete = false;
                 if (!complete) Thread.Sleep(100);
             }
-            Assert(complete, healthy ? "new Windows UI reaches updater readiness" : "old process restarts after unhealthy candidate");
+            string details = "";
+            foreach (string stage in Directory.GetDirectories(install, ".SpotifyLyricsOverlay-update-*"))
+            {
+                string failure = Path.Combine(stage, "failure.txt");
+                if (File.Exists(failure)) details = File.ReadAllText(failure);
+            }
+            Assert(complete, (healthy ? "new Windows UI reaches updater readiness" :
+                "old process restarts after unhealthy candidate") + (complete ? "" : ": " + details));
             Assert(OverlayRelease.HashFile(target) == (healthy ? newHash : oldHash),
                 healthy ? "separate updater installs the new executable" : "separate updater restores the exact old executable");
+            Assert(HasInternetMark(target) == healthy, "download mark on the new EXE and original mark state on rollback");
             Assert(File.ReadAllText(settings) == "[00:01.00] settings must survive", "full update preserves the user's data");
         }
         finally
@@ -245,6 +253,20 @@ internal static class OverlayUpdateTests
         }
     }
 
+    private static bool HasInternetMark(string path)
+    {
+        using (var stream = OpenStream(path + ":Zone.Identifier", 0x80000000, 7, IntPtr.Zero, 3, 0x80, IntPtr.Zero))
+        {
+            if (stream.IsInvalid) return false;
+            using (var file = new FileStream(stream, FileAccess.Read))
+            using (var reader = new StreamReader(file)) return reader.ReadToEnd().Contains("ZoneId=3");
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "CreateFileW")]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle OpenStream(string name, uint access,
+        uint share, IntPtr security, uint disposition, uint attributes, IntPtr template);
+
     private static int Main(string[] args)
     {
         string folder = Path.Combine(Path.GetTempPath(), "Overlay tests " + Guid.NewGuid().ToString("N"));
@@ -264,6 +286,11 @@ internal static class OverlayUpdateTests
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
-        finally { Directory.Delete(folder, true); }
+        finally
+        {
+            try { Directory.Delete(folder, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 }

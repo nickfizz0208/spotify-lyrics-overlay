@@ -19,6 +19,7 @@ internal static class UpdateWorker
     private const string HelperName = "updater.exe";
     private const string BackupName = "previous.exe";
     private const string Complete = "complete";
+    private const string Failure = "failure.txt";
     internal const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     internal const string RunValue = "SpotifyLyricsOverlay";
 
@@ -142,7 +143,7 @@ internal static class UpdateWorker
         {
             if (!Directory.Exists(stage)) return true;
             if ((File.GetAttributes(stage) & FileAttributes.ReparsePoint) != 0) return true;
-            foreach (string name in new[] { HelperName, NewName, "release.zip", BackupName, Complete })
+            foreach (string name in new[] { HelperName, NewName, "release.zip", BackupName, Failure, Complete })
                 File.Delete(Path.Combine(stage, name));
             Directory.Delete(stage, false);
             return true;
@@ -153,10 +154,10 @@ internal static class UpdateWorker
 
     internal static void Begin(OverlayRelease release, Action<int> progress)
     {
-        Begin(release.Version, folder => release.Prepare(folder, progress));
+        Begin(release.Version, folder => release.Prepare(folder, progress), Start);
     }
 
-    internal static void Begin(Version version, Func<string, string> prepare)
+    internal static void Begin(Version version, Func<string, string> prepare, Func<string, string, Process> launch)
     {
         string id = Guid.NewGuid().ToString("N");
         string stage = StageFor(Executable, id);
@@ -175,13 +176,16 @@ internal static class UpdateWorker
             File.Copy(Executable, helper);
             using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, EventName("prepared", id)))
             using (var current = Process.GetCurrentProcess())
-            using (var worker = Start(helper, "--update-worker " + id + " " + current.Id + " " + version + " " + digest))
+            using (var worker = launch(helper, "--update-worker " + id + " " + current.Id + " " + version + " " + digest))
             {
                 var wait = Stopwatch.StartNew();
                 while (!ready.WaitOne(100))
                 {
                     if (worker.HasExited || wait.Elapsed > TimeSpan.FromSeconds(20))
-                        throw new IOException("無法安全啟動更新程式。");
+                    {
+                        string details = ReadFailure(stage);
+                        throw new IOException("無法安全啟動更新程式。" + (details ?? ""));
+                    }
                 }
                 handedOff = true;
             }
@@ -215,6 +219,11 @@ internal static class UpdateWorker
     }
 
     internal static int Run(string[] args)
+    {
+        return Run(args, Start);
+    }
+
+    internal static int Run(string[] args, Func<string, string, Process> launch)
     {
         int pid;
         if (args.Length != 5 || !ValidId(args[1]) || !int.TryParse(args[2], out pid) || pid <= 0) return 1;
@@ -254,19 +263,20 @@ internal static class UpdateWorker
                     if (!old.WaitForExit(25000)) return 1;
                     canRestart = true;
                     string backup = Path.Combine(stage, BackupName);
-                    ReplaceAndConfirm(target, candidate, backup, delegate { LaunchAndConfirm(target, args[1]); },
+                    ReplaceAndConfirm(target, candidate, backup, delegate { LaunchAndConfirm(target, args[1], launch); },
                         MarkInternet);
                 }
                 return 0;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                RecordFailure(stage, ex);
                 if (canRestart)
                 {
                     keepBackup = File.Exists(Path.Combine(stage, BackupName));
                     if (!keepBackup)
                     {
-                        try { using (Start(target, "--update-failed " + args[1])) { } }
+                        try { using (launch(target, "--update-failed " + args[1])) { } }
                         catch (Exception) { }
                     }
                 }
@@ -303,18 +313,25 @@ internal static class UpdateWorker
         {
             if (File.Exists(backup))
             {
-                // Retain the backup if Windows still has the replacement locked.
-                if (File.Exists(target)) File.Replace(backup, target, null);
+                // Restore the original file and its streams without merging
+                // the rejected candidate's Windows download mark into it.
+                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                {
+                    if (!MoveFileEx(backup, target, 0x1 | 0x8))
+                        throw new IOException("無法回復舊程式，已保留備份。",
+                            new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+                }
+                else if (File.Exists(target)) File.Replace(backup, target, null);
                 else File.Move(backup, target);
             }
             throw;
         }
     }
 
-    private static void LaunchAndConfirm(string target, string id)
+    private static void LaunchAndConfirm(string target, string id, Func<string, string, Process> launch)
     {
         using (var healthy = new EventWaitHandle(false, EventResetMode.ManualReset, EventName("healthy", id)))
-        using (var child = Start(target, "--update-ready " + id))
+        using (var child = launch(target, "--update-ready " + id))
         {
             try
             {
@@ -344,6 +361,20 @@ internal static class UpdateWorker
             throw new IOException("更新路徑不能是連結或重新解析點。");
     }
 
+    private static void RecordFailure(string stage, Exception error)
+    {
+        try { File.WriteAllText(Path.Combine(stage, Failure), error.Message); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static string ReadFailure(string stage)
+    {
+        try { return File.ReadAllText(Path.Combine(stage, Failure)); }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
     private static void MarkComplete(string stage)
     {
         try { File.WriteAllText(Path.Combine(stage, Complete), ""); }
@@ -365,6 +396,9 @@ internal static class UpdateWorker
                 writer.Write("[ZoneTransfer]\r\nZoneId=3\r\n");
         }
     }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileEx(string source, string target, uint flags);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access,
