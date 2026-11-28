@@ -35,7 +35,6 @@ try {
     $assemblyInfo = 'dist\AssemblyInfo.cs'
     @"
 using System.Reflection;
-[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
 [assembly: AssemblyTitle("Spotify Lyrics Overlay")]
 [assembly: AssemblyProduct("Spotify Lyrics Overlay")]
 [assembly: AssemblyVersion("$version.0")]

@@ -193,7 +193,6 @@ internal sealed class OverlayRelease
 
         using (var file = new FileStream(archivePath, FileMode.CreateNew, FileAccess.Write))
             Download(AssetUrl(Tag, ArchiveName), file, ArchiveLimit, archiveSize, progress);
-        if (progress != null) progress(100);
         VerifyDigest(HashFile(archivePath), expected);
         Extract(archivePath, newExe);
         File.Delete(archivePath);
@@ -209,9 +208,17 @@ internal sealed class OverlayRelease
                 uri.Host == "release-assets.githubusercontent.com" || uri.Host == "objects.githubusercontent.com");
     }
 
+    internal static void UseWindowsTls()
+    {
+        // This portable build uses the desktop CLR compiler, which can leave
+        // .NET networking on older compatibility defaults. Use OS policy.
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.SystemDefault;
+    }
+
     private static HttpWebRequest CreateRequest(Uri uri)
     {
         if (!TrustedUrl(uri)) throw new InvalidDataException("更新連結來源不符。");
+        UseWindowsTls();
         var request = (HttpWebRequest)WebRequest.Create(uri);
         request.UserAgent = "SpotifyLyricsOverlay/" + CurrentVersion;
         request.Accept = uri.Host == "api.github.com" ? "application/vnd.github+json" : "*/*";
@@ -249,6 +256,7 @@ internal sealed class OverlayRelease
                 int length = expected > 0 ? expected : (int)Math.Max(0, response.ContentLength);
                 using (var input = response.GetResponseStream())
                     CopyLimited(input, target, limit, length, report, elapsed);
+                if (length == 0 && report != null) report(100);
                 return;
             }
         }

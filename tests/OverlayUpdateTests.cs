@@ -426,6 +426,7 @@ internal static class OverlayUpdateTests
             CheckReplace(folder, windows);
             if (windows)
             {
+                OverlayRelease.UseWindowsTls();
                 Assert(ServicePointManager.SecurityProtocol == SecurityProtocolType.SystemDefault,
                     "Windows chooses the TLS protocol and certificate policy");
                 CheckLyricsTransitions();
