@@ -19,6 +19,8 @@ jobs:
   build:
     runs-on: windows-2022
     timeout-minutes: 15
+    outputs:
+      publish_version: ${{ steps.notes.outputs.publish_version }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -27,14 +29,22 @@ jobs:
         shell: powershell
         run: .\Build.ps1 -Test -Package
       - name: 準備版本更新日誌
+        id: notes
         shell: pwsh
         env:
           PUBLISH_VERSION: ${{ inputs.publish_version }}
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           $version = (Get-Content -Raw VERSION).Trim()
-          if ($env:PUBLISH_VERSION -and ($env:GITHUB_REF -ne 'refs/heads/main' -or $env:PUBLISH_VERSION -cne $version)) {
-            throw 'Run the workflow on main and enter the version in VERSION.'
+          $requested = $env:PUBLISH_VERSION
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:HEAD_COMMIT_MESSAGE) {
+            $title = ($env:HEAD_COMMIT_MESSAGE -split '\r?\n', 2)[0]
+            if ($title -cmatch '^Release v([0-9]+\.[0-9]+\.[0-9]+)$') { $requested = $Matches[1] }
           }
+          if ($requested -and ($env:GITHUB_REF -ne 'refs/heads/main' -or $requested -cne $version)) {
+            throw 'Release from main and specify the version in VERSION.'
+          }
+          Add-Content -Encoding utf8 -LiteralPath $env:GITHUB_OUTPUT -Value "publish_version=$requested"
           $changelog = Get-Content -Raw -Encoding UTF8 CHANGELOG.md
           $pattern = '(?ms)^## v' + [regex]::Escape($version) + '\s*\r?\n(?<notes>.*?)(?=^## |\z)'
           $notes = [regex]::Match($changelog, $pattern).Groups['notes'].Value.Trim()
@@ -52,7 +62,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_version != '' && github.ref == 'refs/heads/main'
+    if: needs.build.outputs.publish_version != '' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -71,7 +81,7 @@ jobs:
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-          PUBLISH_VERSION: ${{ inputs.publish_version }}
+          PUBLISH_VERSION: ${{ needs.build.outputs.publish_version }}
         shell: bash
         run: |
           set -euo pipefail

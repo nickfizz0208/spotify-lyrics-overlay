@@ -52,4 +52,4 @@
 2. 到 [GitHub Actions](https://github.com/nickfizz0208/spotify-lyrics-overlay/actions)，選 **Windows 建置與發布 → Run workflow**，選 `main` 並填入 `1.0.1`。
 3. Windows runner 會建置、測試及打包。發布工作會建立草稿、重新下載並核對附件，最後將它發布成正式版本。完成後，在 [Releases](https://github.com/nickfizz0208/spotify-lyrics-overlay/releases) 確認 ZIP、校驗碼及更新日誌。
 
-一般提交、PR 或手動執行但未填版本時，只會跑建置、測試與打包。若發布在驗證途中失敗，先在 GitHub 檢查同版本的草稿與附件。刪除失敗草稿後，可從同一提交重跑工作流程。
+也可以在 `main` 提交以 `Release v1.0.1` 為標題的版本提交。標題版本必須與 `VERSION` 一致。一般提交、PR 或手動執行但未填版本時，只會跑建置、測試與打包。若發布在驗證途中失敗，先在 GitHub 檢查同版本的草稿與附件。刪除失敗草稿後，可從同一提交重跑工作流程。

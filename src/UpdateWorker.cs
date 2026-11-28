@@ -147,6 +147,11 @@ internal static class UpdateWorker
 
     internal static void Begin(OverlayRelease release, Action<int> progress)
     {
+        Begin(release.Version, folder => release.Prepare(folder, progress));
+    }
+
+    internal static void Begin(Version version, Func<string, string> prepare)
+    {
         string id = Guid.NewGuid().ToString("N");
         string stage = StageFor(Executable, id);
         Directory.CreateDirectory(stage);
@@ -154,7 +159,7 @@ internal static class UpdateWorker
         try
         {
             EnsureRegular(stage);
-            string digest = release.Prepare(stage, progress);
+            string digest = prepare(stage);
             string candidate = Path.Combine(stage, NewName);
             Authenticode.VerifyUpdate(Executable, candidate);
             MarkInternet(candidate);
@@ -164,7 +169,7 @@ internal static class UpdateWorker
             MarkInternet(helper);
             using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, EventName("prepared", id)))
             using (var current = Process.GetCurrentProcess())
-            using (var worker = Start(helper, "--update-worker " + id + " " + current.Id + " " + release.Version + " " + digest))
+            using (var worker = Start(helper, "--update-worker " + id + " " + current.Id + " " + version + " " + digest))
             {
                 var wait = Stopwatch.StartNew();
                 while (!ready.WaitOne(100))

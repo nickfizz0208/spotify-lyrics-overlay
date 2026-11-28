@@ -184,6 +184,67 @@ internal static class OverlayUpdateTests
         }
     }
 
+    private static void CheckProcessTransaction(string folder, string previous, string candidate, bool healthy)
+    {
+        string install = Path.Combine(folder, healthy ? "successful update" : "failed update");
+        Directory.CreateDirectory(install);
+        string target = Path.Combine(install, UpdateWorker.ExeName);
+        string settings = Path.Combine(install, "personal-data.lrc");
+        File.Copy(previous, target);
+        File.WriteAllText(settings, "[00:01.00] settings must survive");
+        string oldHash = OverlayRelease.HashFile(previous);
+        string newHash = OverlayRelease.HashFile(candidate);
+        try
+        {
+            string args = "\"" + candidate + "\" " + OverlayRelease.CurrentVersion;
+            using (var original = Process.Start(new ProcessStartInfo(target, args)
+            {
+                UseShellExecute = false, RedirectStandardError = true
+            }))
+            {
+                if (!original.WaitForExit(70000))
+                {
+                    original.Kill();
+                    throw new TimeoutException("Previous version did not hand off to the updater.");
+                }
+                Assert(original.ExitCode == 0, "previous process exits after the updater reports ready: " +
+                    original.StandardError.ReadToEnd());
+            }
+
+            var timeout = Stopwatch.StartNew();
+            bool complete = false;
+            while (!complete && timeout.Elapsed < TimeSpan.FromSeconds(45))
+            {
+                foreach (string stage in Directory.GetDirectories(install, ".SpotifyLyricsOverlay-update-*"))
+                    if (File.Exists(Path.Combine(stage, "complete"))) complete = true;
+                if (Directory.GetDirectories(install, ".SpotifyLyricsOverlay-update-*").Length == 0) complete = true;
+                if (!healthy && !File.Exists(Path.Combine(install, "rollback-confirmed"))) complete = false;
+                if (!complete) Thread.Sleep(100);
+            }
+            Assert(complete, healthy ? "new Windows UI reaches updater readiness" : "old process restarts after unhealthy candidate");
+            Assert(OverlayRelease.HashFile(target) == (healthy ? newHash : oldHash),
+                healthy ? "separate updater installs the new executable" : "separate updater restores the exact old executable");
+            Assert(File.ReadAllText(settings) == "[00:01.00] settings must survive", "full update preserves the user's data");
+        }
+        finally
+        {
+            foreach (var process in Process.GetProcessesByName("SpotifyLyricsOverlay"))
+            {
+                using (process)
+                {
+                    try
+                    {
+                        if (!string.Equals(process.MainModule.FileName, target, StringComparison.OrdinalIgnoreCase)) continue;
+                        process.Kill();
+                        process.WaitForExit(5000);
+                    }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                }
+            }
+        }
+    }
+
     private static int Main(string[] args)
     {
         string folder = Path.Combine(Path.GetTempPath(), "Overlay tests " + Guid.NewGuid().ToString("N"));
@@ -193,7 +254,12 @@ internal static class OverlayUpdateTests
             bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
             CheckCore(folder);
             CheckReplace(folder, windows);
-            if (windows) CheckWindows(args[0]);
+            if (windows)
+            {
+                CheckWindows(args[0]);
+                CheckProcessTransaction(folder, args[1], args[0], true);
+                CheckProcessTransaction(folder, args[1], args[2], false);
+            }
             Console.WriteLine("Assertions: " + assertions);
             return 0;
         }

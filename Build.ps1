@@ -71,7 +71,18 @@ using System.Reflection;
         $testRefs = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll')
         & $compiler $options /target:exe "/out:$testExe" $references $testRefs $sources $icon /main:OverlayUpdateTests 'tests\OverlayUpdateTests.cs'
         if ($LASTEXITCODE) { throw "Test compilation failed with exit code $LASTEXITCODE." }
-        & ".\$testExe" (Resolve-Path -LiteralPath $exe).Path
+        $oldVersionInfo = 'dist\PreviousVersion.cs'
+        (Get-Content -Raw -LiteralPath $assemblyInfo).Replace('"' + $version, '"0.0.0') |
+            Set-Content -LiteralPath $oldVersionInfo -Encoding UTF8
+        $fixture = @('src\ReleaseUpdates.cs', 'src\UpdateWorker.cs', 'tests\UpdateProcessFixture.cs')
+        & $compiler $options /target:exe /out:dist\PreviousVersion.exe $references $fixture $oldVersionInfo
+        if ($LASTEXITCODE) { throw "Previous version fixture compilation failed: $LASTEXITCODE." }
+        & $compiler $options /target:exe /out:dist\UnhealthyVersion.exe $references $fixture $assemblyInfo
+        if ($LASTEXITCODE) { throw "Unhealthy version fixture compilation failed: $LASTEXITCODE." }
+        $testArgs = $exe,'dist\PreviousVersion.exe','dist\UnhealthyVersion.exe' | ForEach-Object {
+            (Resolve-Path -LiteralPath $_).Path
+        }
+        & ".\$testExe" @testArgs
         if ($LASTEXITCODE) { throw "Updater tests failed with exit code $LASTEXITCODE." }
     }
 
