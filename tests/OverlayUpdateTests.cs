@@ -59,6 +59,10 @@ internal static class OverlayUpdateTests
             () => latest) == latest, "use the release page when the API hostname cannot be resolved");
         Assert(OverlayRelease.Check(delegate { throw new WebException("Timeout", WebExceptionStatus.Timeout); },
             () => latest) == latest, "use the release page when the API times out");
+        Assert(OverlayRelease.Check(delegate { throw new RequestStatusException((HttpStatusCode)429, "30"); },
+            () => latest) == latest, "fall back after GitHub API rate limiting");
+        Reject<ArgumentException>(() => new WindowsHttpResponse(new Uri("http://github.com/"), "test", "*/*", 1000),
+            "reject plaintext HTTP before opening a Windows connection");
         Reject<WebException>(() => OverlayRelease.Check(
             delegate { throw new WebException("Certificate rejected", WebExceptionStatus.TrustFailure); },
             delegate { throw new Exception("Certificate errors must remain visible."); }),
@@ -72,6 +76,10 @@ internal static class OverlayUpdateTests
             OverlayRelease.Check();
             OverlayRelease.CheckReleasePage();
             Console.WriteLine("PASS Windows reached the updater's GitHub release endpoints");
+            var track = SyncedLyrics.Get<SyncedLyrics.Record>("/get?track_name=Hello&artist_name=Adele");
+            if (track == null || string.IsNullOrWhiteSpace(track.syncedLyrics))
+                throw new InvalidDataException("The LRCLIB test track did not return synchronized lyrics.");
+            Console.WriteLine("PASS Windows downloaded synchronized lyrics from LRCLIB");
             return 0;
         }
         catch (Exception error)
@@ -450,9 +458,6 @@ internal static class OverlayUpdateTests
             CheckReplace(folder, windows);
             if (windows)
             {
-                OverlayRelease.UseWindowsTls();
-                Assert(ServicePointManager.SecurityProtocol == SecurityProtocolType.SystemDefault,
-                    "Windows chooses the TLS protocol and certificate policy");
                 CheckLyricsTransitions();
                 CheckUpdateFeedback();
                 CheckWindows(args[0]);

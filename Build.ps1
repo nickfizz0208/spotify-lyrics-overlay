@@ -43,7 +43,7 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion("$version")]
 "@ | Set-Content -LiteralPath $assemblyInfo -Encoding UTF8
 
-    $core = @('src\ReleaseUpdates.cs', 'src\UpdateWorker.cs', $assemblyInfo)
+    $core = @('src\WindowsHttp.cs', 'src\ReleaseUpdates.cs', 'src\UpdateWorker.cs', $assemblyInfo)
     $sources = $core + @(
         'src\SpotifyLyricsOverlay.cs'
         'src\LyricsFrame.cs'
@@ -75,7 +75,7 @@ using System.Reflection;
         $oldVersionInfo = 'dist\PreviousVersion.cs'
         (Get-Content -Raw -LiteralPath $assemblyInfo).Replace('"' + $version, '"0.0.0') |
             Set-Content -LiteralPath $oldVersionInfo -Encoding UTF8
-        $fixture = @('src\ReleaseUpdates.cs', 'src\UpdateWorker.cs', 'tests\UpdateProcessFixture.cs')
+        $fixture = @('src\WindowsHttp.cs', 'src\ReleaseUpdates.cs', 'src\UpdateWorker.cs', 'tests\UpdateProcessFixture.cs')
         & $compiler $options /target:exe /out:dist\PreviousVersion.exe $references $fixture $oldVersionInfo
         if ($LASTEXITCODE) { throw "Previous version fixture compilation failed: $LASTEXITCODE." }
         & $compiler $options /target:exe /out:dist\UnhealthyVersion.exe $references $fixture $assemblyInfo

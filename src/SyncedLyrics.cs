@@ -32,6 +32,7 @@ internal sealed class SyncedLyrics
     private readonly Dictionary<string, List<Line>> cache = new Dictionary<string, List<Line>>();
     private GlobalSystemMediaTransportControlsSessionManager manager;
     private DateTime nextRead, retryAfter;
+    private string lookupError;
     private string activeTrack;
     private string title, artist;
     private string lyricFont = LatinFont;
@@ -56,7 +57,7 @@ internal sealed class SyncedLyrics
             if (!playing) return "播放已暫停";
             if (HasLyrics) return "背景歌詞同步中";
             if (cache.ContainsKey(activeTrack)) return "找不到這首歌的同步歌詞";
-            if (DateTime.UtcNow < retryAfter) return "歌詞服務暫時連不上";
+            if (DateTime.UtcNow < retryAfter) return lookupError ?? "歌詞服務暫時連不上";
             return "正在查詢同步歌詞…";
         }
     }
@@ -123,21 +124,23 @@ internal sealed class SyncedLyrics
         {
             List<Line> lyrics = await Task.Run(() => ReadLocal(track.Key) ?? Download(track));
             if (cache.ContainsKey(track.Key)) return;
+            lookupError = null;
             Remember(track.Key, lyrics);
             if (latestTrack != null && latestTrack.Key == track.Key) SetTrack(latestTrack, lyrics);
         }
         catch (WebException error)
         {
             retryAfter = DateTime.UtcNow.AddSeconds(30);
-            using (var response = error.Response as HttpWebResponse)
-            {
-                string header = response == null ? null : response.Headers["Retry-After"];
-                int seconds;
-                DateTimeOffset until;
-                if (int.TryParse(header, out seconds)) retryAfter = DateTime.UtcNow.AddSeconds(Math.Max(30, seconds));
-                else if (DateTimeOffset.TryParse(header, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out until)
-                    && until.UtcDateTime > retryAfter) retryAfter = until.UtcDateTime;
-            }
+            var response = error as RequestStatusException;
+            var native = error.InnerException as System.ComponentModel.Win32Exception;
+            lookupError = response != null ? "歌詞服務暫時連不上（HTTP " + (int)response.StatusCode + "）" :
+                native != null ? "歌詞服務暫時連不上（Windows HTTP " + native.NativeErrorCode + "）" : null;
+            string header = response == null ? null : response.RetryAfter;
+            int seconds;
+            DateTimeOffset until;
+            if (int.TryParse(header, out seconds)) retryAfter = DateTime.UtcNow.AddSeconds(Math.Max(30, seconds));
+            else if (DateTimeOffset.TryParse(header, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out until)
+                && until.UtcDateTime > retryAfter) retryAfter = until.UtcDateTime;
         }
         catch (ArgumentException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
         catch (InvalidOperationException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
@@ -299,27 +302,23 @@ internal sealed class SyncedLyrics
         return BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Duration);
     }
 
-    private static T Get<T>(string endpoint)
+    internal static T Get<T>(string endpoint)
     {
-        var request = (HttpWebRequest)WebRequest.Create("https://lrclib.net/api" + endpoint);
-        request.UserAgent = "SpotifyLyricsOverlay/4.0";
-        request.Accept = "application/json";
-        request.Timeout = request.ReadWriteTimeout = 4500;
-        try
+        const int maxBytes = 2 * 1024 * 1024;
+        string agent = "SpotifyLyricsOverlay/" + OverlayRelease.CurrentVersion +
+            " (https://github.com/" + OverlayRelease.Repository + ")";
+        using (var response = new WindowsHttpResponse(new Uri("https://lrclib.net/api" + endpoint),
+            agent, "application/json", 4500))
+        using (var contents = new MemoryStream())
         {
-            using (var response = request.GetResponse())
-            using (var reader = new StreamReader(response.GetResponseStream()))
-            {
-                var serializer = new JavaScriptSerializer { MaxJsonLength = 2 * 1024 * 1024 };
-                return serializer.Deserialize<T>(reader.ReadToEnd());
-            }
-        }
-        catch (WebException error)
-        {
-            var response = error.Response as HttpWebResponse;
-            if (response == null || response.StatusCode != HttpStatusCode.NotFound) throw;
-            response.Dispose();
-            return default(T);
+            if (response.StatusCode == HttpStatusCode.NotFound) return default(T);
+            response.EnsureSuccess();
+            long length = response.ContentLength;
+            if (length > maxBytes) throw new InvalidDataException("歌詞服務的回應過大。");
+            OverlayRelease.CopyLimited(response.Read, contents, maxBytes, (int)Math.Max(0, length), null,
+                System.Diagnostics.Stopwatch.StartNew());
+            var serializer = new JavaScriptSerializer { MaxJsonLength = maxBytes };
+            return serializer.Deserialize<T>(Encoding.UTF8.GetString(contents.ToArray()));
         }
     }
 

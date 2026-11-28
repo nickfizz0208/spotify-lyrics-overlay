@@ -66,13 +66,13 @@ internal sealed class OverlayRelease
         try { return api(); }
         catch (WebException ex)
         {
-            var response = ex.Response as HttpWebResponse;
+            var response = ex as RequestStatusException;
             int status = response == null ? 0 : (int)response.StatusCode;
             bool usableFallback = status == 403 || status == 429 || status >= 500 ||
                 ex.Status == WebExceptionStatus.NameResolutionFailure ||
-                ex.Status == WebExceptionStatus.ConnectFailure || ex.Status == WebExceptionStatus.Timeout;
+                ex.Status == WebExceptionStatus.ConnectFailure || ex.Status == WebExceptionStatus.ConnectionClosed ||
+                ex.Status == WebExceptionStatus.Timeout;
             if (!usableFallback) throw;
-            if (response != null) response.Dispose();
             return releasePage();
         }
     }
@@ -82,11 +82,9 @@ internal sealed class OverlayRelease
         using (var data = new MemoryStream())
         {
             try { Download(new Uri(LatestApi), data, 512 * 1024, 0, null); }
-            catch (WebException ex)
+            catch (RequestStatusException ex)
             {
-                var response = ex.Response as HttpWebResponse;
-                if (response == null || response.StatusCode != HttpStatusCode.NotFound) throw;
-                response.Dispose();
+                if (ex.StatusCode != HttpStatusCode.NotFound) throw;
                 return null;
             }
             return ParseRelease(Encoding.UTF8.GetString(data.ToArray()), CurrentVersion);
@@ -95,12 +93,14 @@ internal sealed class OverlayRelease
 
     internal static OverlayRelease CheckReleasePage()
     {
-        var request = CreateRequest(new Uri(ReleasePage));
-        using (var response = (HttpWebResponse)request.GetResponse())
+        using (var response = OpenResponse(new Uri(ReleasePage)))
         {
             if (!IsRedirect(response.StatusCode))
+            {
+                response.EnsureSuccess();
                 throw new InvalidDataException("GitHub 發布頁未提供最新版的位置。");
-            return ParseReleaseRedirect(response.Headers[HttpResponseHeader.Location], CurrentVersion);
+            }
+            return ParseReleaseRedirect(response.Location, CurrentVersion);
         }
     }
 
@@ -208,25 +208,11 @@ internal sealed class OverlayRelease
                 uri.Host == "release-assets.githubusercontent.com" || uri.Host == "objects.githubusercontent.com");
     }
 
-    internal static void UseWindowsTls()
-    {
-        // This portable build uses the desktop CLR compiler, which can leave
-        // .NET networking on older compatibility defaults. Use OS policy.
-        ServicePointManager.SecurityProtocol = SecurityProtocolType.SystemDefault;
-    }
-
-    private static HttpWebRequest CreateRequest(Uri uri)
+    private static WindowsHttpResponse OpenResponse(Uri uri)
     {
         if (!TrustedUrl(uri)) throw new InvalidDataException("更新連結來源不符。");
-        UseWindowsTls();
-        var request = (HttpWebRequest)WebRequest.Create(uri);
-        request.UserAgent = "SpotifyLyricsOverlay/" + CurrentVersion;
-        request.Accept = uri.Host == "api.github.com" ? "application/vnd.github+json" : "*/*";
-        request.AllowAutoRedirect = false;
-        request.Timeout = 10000;
-        request.ReadWriteTimeout = 10000;
-        request.AutomaticDecompression = DecompressionMethods.None;
-        return request;
+        string accept = uri.Host == "api.github.com" ? "application/vnd.github+json" : "*/*";
+        return new WindowsHttpResponse(uri, "SpotifyLyricsOverlay/" + CurrentVersion, accept, 10000);
     }
 
     private static bool IsRedirect(HttpStatusCode code)
@@ -239,23 +225,22 @@ internal sealed class OverlayRelease
     {
         for (int redirect = 0; redirect <= 5; redirect++)
         {
-            var request = CreateRequest(uri);
             var elapsed = Stopwatch.StartNew();
-            using (var response = (HttpWebResponse)request.GetResponse())
+            using (var response = OpenResponse(uri))
             {
                 if (IsRedirect(response.StatusCode))
                 {
-                    string location = response.Headers[HttpResponseHeader.Location];
+                    string location = response.Location;
                     if (string.IsNullOrEmpty(location) || !Uri.TryCreate(uri, location, out uri))
                         throw new InvalidDataException("更新連結轉址無效。");
                     continue;
                 }
-                if (response.StatusCode != HttpStatusCode.OK || response.ContentLength > limit ||
-                    (expected > 0 && response.ContentLength >= 0 && response.ContentLength != expected))
+                response.EnsureSuccess();
+                long contentLength = response.ContentLength;
+                if (contentLength > limit || (expected > 0 && contentLength >= 0 && contentLength != expected))
                     throw new InvalidDataException("下載的檔案大小不符。");
-                int length = expected > 0 ? expected : (int)Math.Max(0, response.ContentLength);
-                using (var input = response.GetResponseStream())
-                    CopyLimited(input, target, limit, length, report, elapsed);
+                int length = expected > 0 ? expected : (int)Math.Max(0, contentLength);
+                CopyLimited(response.Read, target, limit, length, report, elapsed);
                 if (length == 0 && report != null) report(100);
                 return;
             }
@@ -265,9 +250,14 @@ internal sealed class OverlayRelease
 
     internal static void CopyLimited(Stream input, Stream output, int limit, int expected, Action<int> report, Stopwatch elapsed)
     {
+        CopyLimited(buffer => input.Read(buffer, 0, buffer.Length), output, limit, expected, report, elapsed);
+    }
+
+    internal static void CopyLimited(Func<byte[], int> read, Stream output, int limit, int expected, Action<int> report, Stopwatch elapsed)
+    {
         var buffer = new byte[32 * 1024];
         int total = 0, lastPercent = -1, count;
-        while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+        while ((count = read(buffer)) > 0)
         {
             if (elapsed != null && elapsed.Elapsed > TimeSpan.FromMinutes(2)) throw new TimeoutException("下載逾時。");
             total += count;

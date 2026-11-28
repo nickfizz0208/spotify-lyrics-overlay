@@ -33,7 +33,8 @@ internal static class PublishedUpdateSmoke
         Version old = assembly.GetName().Version;
         try
         {
-            var release = releaseType.GetMethod("Check", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
+            var release = releaseType.GetMethod("Check", BindingFlags.Static | BindingFlags.NonPublic,
+                null, Type.EmptyTypes, null).Invoke(null, null);
             if (release == null) throw new InvalidOperationException("The old updater returned no new release.");
             string tag = (string)releaseType.GetField("Tag", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(release);
             if (tag != expected) throw new InvalidDataException("Unexpected release " + tag);

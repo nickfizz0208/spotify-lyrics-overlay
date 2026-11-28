@@ -1,5 +1,10 @@
 # 更新日誌
 
+## v1.1.3
+
+- GitHub 更新與 LRCLIB 歌詞查詢改用 Windows 原生 HTTPS，沿用系統代理伺服器與憑證設定。
+- 更新視窗與歌詞狀態會顯示 HTTP 或 Windows 網路錯誤碼，方便排查連線。
+
 ## v1.1.2
 
 - 更新檢查採用 Windows 的 TLS 連線設定。GitHub API 暫時無法連線時，會嘗試從官方發布頁確認最新版。
