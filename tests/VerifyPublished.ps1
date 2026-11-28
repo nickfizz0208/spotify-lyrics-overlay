@@ -86,24 +86,47 @@ try {
 
     $command = Get-ItemPropertyValue $startup -Name SpotifyLyricsOverlay
     if ($command -cne ('"' + $target + '" --startup')) { throw 'Windows startup path changed.' }
+    $updateGate = [Threading.Mutex]::new($false, 'Local\SpotifyLyricsOverlay.Update')
+    try {
+        if (-not $updateGate.WaitOne(15000)) { throw 'The update worker did not complete.' }
+        $updateGate.ReleaseMutex()
+    } finally { $updateGate.Dispose() }
+    Write-Output 'PASS Windows startup registration still references the same EXE with --startup.'
+
     $running | Stop-Process
     foreach ($process in $running) {
         if (-not $process.WaitForExit(10000)) { throw 'The isolated overlay did not close.' }
     }
-    Start-Sleep -Seconds 2
-    $loginCommand = Start-Process -FilePath $target -ArgumentList '--startup' -PassThru
-    Start-Sleep -Seconds 2
-    if ($loginCommand.HasExited) { throw 'The Windows startup command did not keep the overlay running.' }
-    Write-Output 'PASS Windows startup registration survived and its command launched the updated overlay.'
+    if ($command -notmatch '^"([^"]+)" (--startup)$') { throw 'Could not parse the registered startup command.' }
+    $launch = [Diagnostics.ProcessStartInfo]::new($Matches[1], $Matches[2])
+    $launch.UseShellExecute = $true
+    $launch.WorkingDirectory = $temp
+    $loginCommand = [Diagnostics.Process]::Start($launch)
+    Start-Sleep -Seconds 3
+    if ($loginCommand.HasExited) {
+        throw "The Windows startup command exited with $($loginCommand.ExitCode)."
+    }
+    if (-not (Get-OverlayProcess)) { throw 'The updated overlay was not found running.' }
+    Write-Output 'PASS the registered startup command launched the updated overlay.'
+} catch {
+    Write-Output "Update verification error: $_"
+    throw
 } finally {
     Get-OverlayProcess | Stop-Process -ErrorAction SilentlyContinue
-    foreach ($key in $state.Keys) {
-        if ($null -eq $state[$key]) { (Get-Item -LiteralPath $settings).DeleteValue($key, $false) }
-        else { Set-ItemProperty $settings -Name $key -Value $state[$key] }
-    }
     if ($state.Count) {
-        if ($null -eq $startupBackup) { (Get-Item -LiteralPath $startup).DeleteValue('SpotifyLyricsOverlay', $false) }
-        else { Set-ItemProperty $startup -Name SpotifyLyricsOverlay -Value $startupBackup }
+        $prefs = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\SpotifyLyricsOverlay', $true)
+        $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run', $true)
+        try {
+            foreach ($key in $state.Keys) {
+                if ($null -eq $state[$key]) { $prefs.DeleteValue($key, $false) }
+                else { $prefs.SetValue($key, $state[$key]) }
+            }
+            if ($null -eq $startupBackup) { $run.DeleteValue('SpotifyLyricsOverlay', $false) }
+            else { $run.SetValue('SpotifyLyricsOverlay', $startupBackup) }
+        } finally {
+            $prefs.Dispose()
+            $run.Dispose()
+        }
     }
     Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
