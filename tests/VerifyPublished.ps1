@@ -92,6 +92,9 @@ try {
         $updateGate.ReleaseMutex()
     } finally { $updateGate.Dispose() }
     Write-Output 'PASS Windows startup registration still references the same EXE with --startup.'
+    $zone = Get-Content -LiteralPath $target -Stream Zone.Identifier -Raw
+    if ($zone -notmatch '(?m)^ZoneId=3\s*$') { throw 'The installed EXE lost its Windows download marker.' }
+    Write-Output 'PASS the installed EXE retains the Windows Internet-zone marker.'
 
     $running | Stop-Process
     foreach ($process in $running) {
@@ -99,7 +102,9 @@ try {
     }
     if ($command -notmatch '^"([^"]+)" (--startup)$') { throw 'Could not parse the registered startup command.' }
     $launch = [Diagnostics.ProcessStartInfo]::new($Matches[1], $Matches[2])
-    $launch.UseShellExecute = $true
+    # Validate the registered command with an isolated process. A hosted
+    # runner has no user to respond to interactive shell security prompts.
+    $launch.UseShellExecute = $false
     $launch.WorkingDirectory = $temp
     $loginCommand = [Diagnostics.Process]::Start($launch)
     Start-Sleep -Seconds 3
