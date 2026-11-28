@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32;
 
 internal static class UpdateWorker
@@ -79,8 +80,13 @@ internal static class UpdateWorker
 
     internal static bool IsChild(string[] args)
     {
-        return args.Length == 2 && (args[0] == "--update-ready" || args[0] == "--update-failed") &&
-            ValidId(args[1]) && Directory.Exists(StageFor(Executable, args[1]));
+        if (args.Length != 2 || !ValidId(args[1]) || !Directory.Exists(StageFor(Executable, args[1])))
+            return false;
+        if (args[0] == "--update-failed") return true;
+        if (args[0] != "--update-ready") return false;
+        EventWaitHandle ready;
+        if (!EventWaitHandle.TryOpenExisting(EventName("healthy", args[1]), out ready)) return false;
+        using (ready) return true;
     }
 
     private static bool ValidId(string id)
@@ -164,9 +170,9 @@ internal static class UpdateWorker
             Authenticode.VerifyUpdate(Executable, candidate);
             MarkInternet(candidate);
             string helper = Path.Combine(stage, HelperName);
+            // CopyFile preserves the installed program's streams. Only the
+            // downloaded candidate receives a fresh Internet zone mark.
             File.Copy(Executable, helper);
-            // The copied program is also launched through the Windows shell.
-            MarkInternet(helper);
             using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, EventName("prepared", id)))
             using (var current = Process.GetCurrentProcess())
             using (var worker = Start(helper, "--update-worker " + id + " " + current.Id + " " + version + " " + digest))
@@ -193,7 +199,17 @@ internal static class UpdateWorker
     private static Process Start(string file, string args)
     {
         var info = new ProcessStartInfo(file, args) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(file) };
-        Process process = Process.Start(info);
+        var start = Task.Run(() => Process.Start(info));
+        if (Task.WhenAny(start, Task.Delay(25000)).GetAwaiter().GetResult() != start)
+        {
+            start.ContinueWith(late =>
+            {
+                if (late.IsFaulted) GC.KeepAlive(late.Exception);
+                else if (late.Result != null) late.Result.Dispose();
+            });
+            throw new TimeoutException("Windows 尚未允許啟動更新中的程式。請查看 Windows 的安全提示。");
+        }
+        Process process = start.GetAwaiter().GetResult();
         if (process == null) throw new IOException("Windows 未傳回程式的啟動狀態。");
         return process;
     }

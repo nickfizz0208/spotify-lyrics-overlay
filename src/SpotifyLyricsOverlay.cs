@@ -477,9 +477,11 @@ internal static class Program
             Environment.ExitCode = UpdateWorker.Run(args);
             return;
         }
+        bool updateChild = UpdateWorker.IsChild(args);
+        if (args.Length > 0 && (args[0] == "--update-ready" || args[0] == "--update-failed") && !updateChild) return;
         using (var single = new System.Threading.Mutex(false, UpdateWorker.InstanceMutex))
         {
-            if (!UpdateWorker.TryEnter(single, UpdateWorker.IsChild(args) ? 2500 : 0)) return;
+            if (!UpdateWorker.TryEnter(single, updateChild ? 2500 : 0)) return;
             try
             {
                 if (!UpdateWorker.AllowsStart(args)) return;
