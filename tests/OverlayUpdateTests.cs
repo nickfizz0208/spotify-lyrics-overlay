@@ -40,6 +40,47 @@ internal static class OverlayUpdateTests
             OverlayRelease.Repository + "/releases/download/" + tag + "/" + file + "\"}";
     }
 
+    private static void CheckReleasePageFallback()
+    {
+        var version = new Version(1, 1, 0);
+        string path = "/" + OverlayRelease.Repository + "/releases/tag/v1.1.1";
+        var latest = OverlayRelease.ParseReleaseRedirect(path, version);
+        Assert(latest.Tag == "v1.1.1", "resolve a stable version from the official release page redirect");
+        Assert(OverlayRelease.ParseReleaseRedirect(path, new Version(1, 1, 1)) == null,
+            "skip a release page version that is already installed");
+        Reject<InvalidDataException>(() => OverlayRelease.ParseReleaseRedirect("https://example.com" + path, version),
+            "reject a release page redirect to another host");
+        Reject<InvalidDataException>(() => OverlayRelease.ParseReleaseRedirect("/example/project/releases/tag/v2.0.0", version),
+            "reject a redirect to another GitHub repository");
+        Reject<InvalidDataException>(() => OverlayRelease.ParseReleaseRedirect(path + "-beta.1", version),
+            "reject a prerelease tag from a redirect");
+
+        Assert(OverlayRelease.Check(delegate { throw new WebException("DNS failed", WebExceptionStatus.NameResolutionFailure); },
+            () => latest) == latest, "use the release page when the API hostname cannot be resolved");
+        Assert(OverlayRelease.Check(delegate { throw new WebException("Timeout", WebExceptionStatus.Timeout); },
+            () => latest) == latest, "use the release page when the API times out");
+        Reject<WebException>(() => OverlayRelease.Check(
+            delegate { throw new WebException("Certificate rejected", WebExceptionStatus.TrustFailure); },
+            delegate { throw new Exception("Certificate errors must remain visible."); }),
+            "report certificate failures without treating the endpoint as unavailable");
+    }
+
+    private static int CheckLiveUpdateNetwork()
+    {
+        try
+        {
+            OverlayRelease.Check();
+            OverlayRelease.CheckReleasePage();
+            Console.WriteLine("PASS Windows reached the updater's GitHub release endpoints");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+    }
+
     private static void CreateArchive(string path, params string[] names)
     {
         using (var file = File.Create(path))
@@ -374,15 +415,19 @@ internal static class OverlayUpdateTests
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         string folder = Path.Combine(Path.GetTempPath(), "Overlay tests " + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try
         {
             bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
             CheckCore(folder);
+            CheckReleasePageFallback();
             CheckReplace(folder, windows);
             if (windows)
             {
+                Assert(ServicePointManager.SecurityProtocol == SecurityProtocolType.SystemDefault,
+                    "Windows chooses the TLS protocol and certificate policy");
                 CheckLyricsTransitions();
                 CheckUpdateFeedback();
                 CheckWindows(args[0]);

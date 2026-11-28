@@ -51,6 +51,10 @@ jobs:
           if (!$notes) { throw "CHANGELOG.md has no notes for v$version." }
           Set-Content -Encoding utf8 -Path dist\release-notes.md -Value $notes
           Set-Content -Encoding ascii -Path dist\VERSION -Value $version
+      - name: 驗證 Windows 更新連線
+        if: steps.notes.outputs.publish_version != ''
+        shell: powershell
+        run: .\dist\OverlayUpdateTests.exe --check-network
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-release-files

@@ -222,8 +222,25 @@ internal sealed class DesktopUpdates : IDisposable
         {
             using (var response = network.Response as HttpWebResponse)
             {
-                if (response != null && ((int)response.StatusCode == 429 || response.StatusCode == HttpStatusCode.Forbidden))
-                    return "GitHub 暫時限制更新請求，請稍後再試。";
+                if (response != null)
+                {
+                    int status = (int)response.StatusCode;
+                    if (status == 429) return "GitHub 暫時限制更新請求，請稍後再試。";
+                    return "GitHub 更新查詢失敗（HTTP " + status + "）。";
+                }
+            }
+            switch (network.Status)
+            {
+                case WebExceptionStatus.SecureChannelFailure:
+                    return "無法與 GitHub 建立 TLS 安全連線。";
+                case WebExceptionStatus.TrustFailure:
+                    return "Windows 無法驗證 GitHub 的連線憑證。";
+                case WebExceptionStatus.NameResolutionFailure:
+                    return "無法解析 GitHub 的網址。";
+                case WebExceptionStatus.ProxyNameResolutionFailure:
+                    return "無法解析 Windows 網路代理伺服器的網址。";
+                case WebExceptionStatus.Timeout:
+                    return "連線到 GitHub 逾時，請稍後再試。";
             }
             return "目前無法連線到 GitHub，請檢查網路後再試。";
         }

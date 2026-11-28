@@ -58,20 +58,66 @@ internal sealed class OverlayRelease
 
     internal static OverlayRelease Check()
     {
+        return Check(CheckApi, CheckReleasePage);
+    }
+
+    internal static OverlayRelease Check(Func<OverlayRelease> api, Func<OverlayRelease> releasePage)
+    {
+        try { return api(); }
+        catch (WebException ex)
+        {
+            var response = ex.Response as HttpWebResponse;
+            int status = response == null ? 0 : (int)response.StatusCode;
+            bool usableFallback = status == 403 || status == 429 || status >= 500 ||
+                ex.Status == WebExceptionStatus.NameResolutionFailure ||
+                ex.Status == WebExceptionStatus.ConnectFailure || ex.Status == WebExceptionStatus.Timeout;
+            if (!usableFallback) throw;
+            if (response != null) response.Dispose();
+            return releasePage();
+        }
+    }
+
+    private static OverlayRelease CheckApi()
+    {
         using (var data = new MemoryStream())
         {
             try { Download(new Uri(LatestApi), data, 512 * 1024, 0, null); }
             catch (WebException ex)
             {
                 var response = ex.Response as HttpWebResponse;
-                if (response != null)
-                {
-                    using (response) if (response.StatusCode == HttpStatusCode.NotFound) return null;
-                }
-                throw;
+                if (response == null || response.StatusCode != HttpStatusCode.NotFound) throw;
+                response.Dispose();
+                return null;
             }
             return ParseRelease(Encoding.UTF8.GetString(data.ToArray()), CurrentVersion);
         }
+    }
+
+    internal static OverlayRelease CheckReleasePage()
+    {
+        var request = CreateRequest(new Uri(ReleasePage));
+        using (var response = (HttpWebResponse)request.GetResponse())
+        {
+            if (!IsRedirect(response.StatusCode))
+                throw new InvalidDataException("GitHub 發布頁未提供最新版的位置。");
+            return ParseReleaseRedirect(response.Headers[HttpResponseHeader.Location], CurrentVersion);
+        }
+    }
+
+    internal static OverlayRelease ParseReleaseRedirect(string location, Version current)
+    {
+        var page = new Uri(ReleasePage);
+        Uri target;
+        const string prefix = "/" + Repository + "/releases/tag/v";
+        if (!Uri.TryCreate(page, location, out target) || !TrustedUrl(target) || target.Host != page.Host ||
+            target.Query.Length != 0 || target.Fragment.Length != 0 ||
+            !target.AbsolutePath.StartsWith(prefix, StringComparison.Ordinal))
+            throw new InvalidDataException("GitHub 發布頁的轉址與預期不同。");
+
+        Version latest = ParseVersion(target.AbsolutePath.Substring(prefix.Length));
+        if (latest == null) throw new InvalidDataException("GitHub 發布頁的版本格式不符。");
+        if (current == null || latest <= current) return null;
+        return new OverlayRelease(latest, "詳細更新內容請見 GitHub 發布頁。", null, null, 0, 0);
     }
 
     internal static OverlayRelease ParseRelease(string json, Version current)
@@ -147,6 +193,7 @@ internal sealed class OverlayRelease
 
         using (var file = new FileStream(archivePath, FileMode.CreateNew, FileAccess.Write))
             Download(AssetUrl(Tag, ArchiveName), file, ArchiveLimit, archiveSize, progress);
+        if (progress != null) progress(100);
         VerifyDigest(HashFile(archivePath), expected);
         Extract(archivePath, newExe);
         File.Delete(archivePath);
@@ -162,34 +209,46 @@ internal sealed class OverlayRelease
                 uri.Host == "release-assets.githubusercontent.com" || uri.Host == "objects.githubusercontent.com");
     }
 
+    private static HttpWebRequest CreateRequest(Uri uri)
+    {
+        if (!TrustedUrl(uri)) throw new InvalidDataException("更新連結來源不符。");
+        var request = (HttpWebRequest)WebRequest.Create(uri);
+        request.UserAgent = "SpotifyLyricsOverlay/" + CurrentVersion;
+        request.Accept = uri.Host == "api.github.com" ? "application/vnd.github+json" : "*/*";
+        request.AllowAutoRedirect = false;
+        request.Timeout = 10000;
+        request.ReadWriteTimeout = 10000;
+        request.AutomaticDecompression = DecompressionMethods.None;
+        return request;
+    }
+
+    private static bool IsRedirect(HttpStatusCode code)
+    {
+        int status = (int)code;
+        return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    }
+
     private static void Download(Uri uri, Stream target, int limit, int expected, Action<int> report)
     {
         for (int redirect = 0; redirect <= 5; redirect++)
         {
-            if (!TrustedUrl(uri)) throw new InvalidDataException("更新連結來源不符。");
-            var request = (HttpWebRequest)WebRequest.Create(uri);
-            request.UserAgent = "SpotifyLyricsOverlay/" + CurrentVersion;
-            request.Accept = uri.Host == "api.github.com" ? "application/vnd.github+json" : "application/octet-stream";
-            request.AllowAutoRedirect = false;
-            request.Timeout = 10000;
-            request.ReadWriteTimeout = 10000;
-            request.AutomaticDecompression = DecompressionMethods.None;
+            var request = CreateRequest(uri);
             var elapsed = Stopwatch.StartNew();
             using (var response = (HttpWebResponse)request.GetResponse())
             {
-                int status = (int)response.StatusCode;
-                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
+                if (IsRedirect(response.StatusCode))
                 {
                     string location = response.Headers[HttpResponseHeader.Location];
                     if (string.IsNullOrEmpty(location) || !Uri.TryCreate(uri, location, out uri))
                         throw new InvalidDataException("更新連結轉址無效。");
                     continue;
                 }
-                if (status != 200 || response.ContentLength > limit ||
+                if (response.StatusCode != HttpStatusCode.OK || response.ContentLength > limit ||
                     (expected > 0 && response.ContentLength >= 0 && response.ContentLength != expected))
                     throw new InvalidDataException("下載的檔案大小不符。");
+                int length = expected > 0 ? expected : (int)Math.Max(0, response.ContentLength);
                 using (var input = response.GetResponseStream())
-                    CopyLimited(input, target, limit, expected, report, elapsed);
+                    CopyLimited(input, target, limit, length, report, elapsed);
                 return;
             }
         }
