@@ -1,0 +1,398 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+internal sealed class DesktopUpdates : IDisposable
+{
+    private readonly NotifyIcon tray;
+    private readonly Action exit;
+    private readonly Timer poll = new Timer { Interval = 6 * 60 * 60 * 1000 };
+    private readonly Timer quiet = new Timer { Interval = 30000 };
+    private readonly ToolStripMenuItem auto = new ToolStripMenuItem("自動檢查更新");
+    private readonly ToolStripMenuItem startup = new ToolStripMenuItem("開機自動啟動");
+    private readonly ToolStripMenuItem check = new ToolStripMenuItem("檢查更新");
+    private OverlayRelease pending;
+    private UpdateDialog dialog;
+    private bool disposed, applying;
+    internal bool IsApplying { get { return applying; } }
+
+    internal DesktopUpdates(NotifyIcon tray, Action exit)
+    {
+        this.tray = tray;
+        this.exit = exit;
+        auto.Checked = Equals(Read("AutoUpdate", 1), 1);
+        auto.Click += delegate { SetAuto(!auto.Checked); };
+        check.Click += async delegate { await Check(true); };
+        startup.Click += delegate { ToggleStartup(); };
+        tray.BalloonTipClicked += ShowNotification;
+        tray.ContextMenuStrip.Opening += delegate { RefreshStartup(); };
+        int index = tray.ContextMenuStrip.Items.Count - 1;
+        tray.ContextMenuStrip.Items.Insert(index++, new ToolStripSeparator());
+        tray.ContextMenuStrip.Items.Insert(index++, check);
+        tray.ContextMenuStrip.Items.Insert(index++, auto);
+        tray.ContextMenuStrip.Items.Insert(index++, startup);
+        tray.ContextMenuStrip.Items.Insert(index, new ToolStripMenuItem("關於", null, delegate { ShowAbout(); }));
+        poll.Tick += async delegate { await Check(false); };
+        quiet.Tick += delegate { NotifyWhenQuiet(); };
+    }
+
+    internal async void Start(bool rolledBack)
+    {
+        if (rolledBack) Notice("更新未完成", "已重新啟動原本的版本。");
+        if (!auto.Checked) return;
+        poll.Start();
+        if (!rolledBack) await Check(false);
+    }
+
+    private void RefreshStartup()
+    {
+        try { startup.Checked = UpdateWorker.StartupEnabled(); }
+        catch (Exception ex) { ReportError(ex); }
+    }
+
+    private void ToggleStartup()
+    {
+        try
+        {
+            UpdateWorker.SetStartup(!UpdateWorker.StartupEnabled());
+            startup.Checked = UpdateWorker.StartupEnabled();
+        }
+        catch (Exception ex) { ReportError(ex); }
+    }
+
+    private void SetAuto(bool enabled)
+    {
+        try
+        {
+            Write("AutoUpdate", enabled ? 1 : 0);
+            auto.Checked = enabled;
+            poll.Enabled = enabled;
+            if (!enabled)
+            {
+                pending = null;
+                quiet.Stop();
+            }
+        }
+        catch (Exception ex) { ReportError(ex); }
+    }
+
+    private async Task Check(bool manual)
+    {
+        if (!check.Enabled || applying || disposed) return;
+        if (dialog != null && !dialog.IsDisposed)
+        {
+            if (manual) dialog.Activate();
+            return;
+        }
+        check.Enabled = false;
+        try
+        {
+            OverlayRelease release = await Task.Run((Func<OverlayRelease>)OverlayRelease.Check);
+            if (disposed) return;
+            if (release == null)
+            {
+                if (manual) Notice("檢查更新", "目前已是最新正式版本（v" + OverlayRelease.CurrentVersion + "）。");
+                return;
+            }
+            if (manual) ShowDialog(release);
+            else if (auto.Checked && !Suppressed(release.Tag))
+            {
+                pending = release;
+                NotifyWhenQuiet();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (manual && !disposed) ReportError(ex);
+        }
+        finally
+        {
+            if (!disposed) check.Enabled = true;
+        }
+    }
+
+    private static bool Suppressed(string tag)
+    {
+        if (Equals(Read("SkippedUpdate", ""), tag)) return true;
+        long until;
+        return Equals(Read("SnoozedUpdate", ""), tag) &&
+            long.TryParse(Read("SnoozeUntil", "") as string, out until) && DateTime.UtcNow.Ticks < until;
+    }
+
+    private void NotifyWhenQuiet()
+    {
+        if (pending == null || disposed) { quiet.Stop(); return; }
+        if (ForegroundIsFullscreen()) { quiet.Start(); return; }
+        quiet.Stop();
+        Notice("歌詞浮窗 · " + pending.Tag, "有新版本可下載。點這裡查看更新內容。");
+    }
+
+    private void ShowNotification(object sender, EventArgs args)
+    {
+        if (!disposed && pending != null && !applying) ShowDialog(pending);
+    }
+
+    private void ShowAbout()
+    {
+        using (var about = new UpdateDialog(null)) about.ShowDialog();
+    }
+
+    private void ShowDialog(OverlayRelease release)
+    {
+        pending = null;
+        quiet.Stop();
+        if (dialog != null && !dialog.IsDisposed) { dialog.Activate(); return; }
+        var window = new UpdateDialog(release);
+        dialog = window;
+        window.UpdateRequested += async delegate
+        {
+            if (applying) return;
+            applying = true;
+            window.SetBusy();
+            try
+            {
+                var progress = new Progress<int>(window.SetProgress);
+                await Task.Run(delegate { UpdateWorker.Begin(release, ((IProgress<int>)progress).Report); });
+                if (disposed) return;
+                applying = false;
+                window.Finish();
+                exit();
+            }
+            catch (Exception ex)
+            {
+                applying = false;
+                if (!disposed) window.ShowFailure(Explain(ex));
+            }
+        };
+        window.Deferred += delegate(bool skip)
+        {
+            try
+            {
+                if (skip) Write("SkippedUpdate", release.Tag);
+                else
+                {
+                    Write("SnoozedUpdate", release.Tag);
+                    Write("SnoozeUntil", DateTime.UtcNow.AddHours(6).Ticks.ToString());
+                }
+                if (!skip && auto.Checked)
+                {
+                    poll.Stop();
+                    poll.Start();
+                }
+                window.Close();
+            }
+            catch (Exception ex) { window.ShowFailure(Explain(ex)); }
+        };
+        window.Show();
+    }
+
+    private void ReportError(Exception error)
+    {
+        Notice("Spotify 歌詞浮窗", Explain(error));
+    }
+
+    private static string Explain(Exception error)
+    {
+        var network = error as WebException;
+        if (network != null)
+        {
+            using (var response = network.Response as HttpWebResponse)
+            {
+                if (response != null && ((int)response.StatusCode == 429 || response.StatusCode == HttpStatusCode.Forbidden))
+                    return "GitHub 暫時限制更新請求，請稍後再試。";
+            }
+            return "目前無法連線到 GitHub，請檢查網路後再試。";
+        }
+        if (error is UnauthorizedAccessException)
+            return "程式資料夾無法寫入。請將程式移至自己的資料夾後再試。";
+        if (error is InvalidDataException || error is IOException || error is TimeoutException)
+            return error.Message;
+        return "更新操作未完成，請稍後再試。";
+    }
+
+    private void Notice(string title, string message)
+    {
+        tray.ShowBalloonTip(5000, title, message, ToolTipIcon.None);
+    }
+
+    private static object Read(string name, object fallback)
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(UpdateWorker.SettingsKey))
+                return key == null ? fallback : key.GetValue(name, fallback);
+        }
+        catch (IOException) { return fallback; }
+        catch (UnauthorizedAccessException) { return fallback; }
+        catch (System.Security.SecurityException) { return fallback; }
+    }
+
+    private static void Write(string name, object value)
+    {
+        using (var key = Registry.CurrentUser.CreateSubKey(UpdateWorker.SettingsKey)) key.SetValue(name, value);
+    }
+
+    private static bool ForegroundIsFullscreen()
+    {
+        IntPtr window = GetForegroundWindow();
+        if (window == IntPtr.Zero || window == GetShellWindow()) return false;
+        Native.Rect rect;
+        if (!GetWindowRect(window, out rect)) return false;
+        Rectangle bounds = Screen.FromHandle(window).Bounds;
+        return rect.Left <= bounds.Left && rect.Top <= bounds.Top && rect.Right >= bounds.Right && rect.Bottom >= bounds.Bottom;
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Native.Rect rect);
+
+    public void Dispose()
+    {
+        disposed = true;
+        poll.Dispose();
+        quiet.Dispose();
+        tray.BalloonTipClicked -= ShowNotification;
+        if (dialog != null) dialog.Dispose();
+    }
+}
+
+internal sealed class UpdateDialog : Form
+{
+    private static readonly Color Surface = Color.FromArgb(25, 25, 25);
+    private static readonly Color Card = Color.FromArgb(37, 37, 37);
+    private static readonly Color Muted = Color.FromArgb(183, 183, 183);
+    private static readonly Color Green = Color.FromArgb(30, 215, 96);
+    private readonly Label status;
+    private readonly ProgressBar progress;
+    private readonly Button apply, later, skip;
+    private bool busy;
+    internal event Action UpdateRequested;
+    internal event Action<bool> Deferred;
+
+    internal UpdateDialog(OverlayRelease release)
+    {
+        string current = "v" + OverlayRelease.CurrentVersion;
+        Text = release == null ? "關於 Spotify 歌詞浮窗" : "Spotify 歌詞浮窗 · 軟體更新";
+        Font = new Font("Microsoft JhengHei UI", 10);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        BackColor = Surface;
+        ForeColor = Color.White;
+        StartPosition = FormStartPosition.CenterScreen;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MinimizeBox = MaximizeBox = false;
+        ClientSize = new Size(520, release == null ? 202 : 434);
+        Padding = new Padding(22);
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
+        Controls.Add(grid);
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        grid.Controls.Add(Heading(release == null ? "Spotify 歌詞浮窗" : "有新版本可以更新", Color.White, 19), 0, 0);
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        grid.Controls.Add(Heading(release == null ? "目前版本  " + current :
+            "目前  " + current + "    →    最新  " + release.Tag, Green, 12), 0, 1);
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+        if (release == null)
+        {
+            var button = MakeButton("查看 GitHub 發布", true, 156);
+            button.Click += delegate
+            {
+                try { Process.Start(new ProcessStartInfo(OverlayRelease.ReleasePage) { UseShellExecute = true }); }
+                catch (Win32Exception) { button.Text = "無法開啟瀏覽器"; }
+            };
+            grid.Controls.Add(button, 0, 2);
+            return;
+        }
+
+        grid.Controls.Add(Heading("本次更新內容", Muted, 10), 0, 2);
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        var notes = new TextBox
+        {
+            Text = string.IsNullOrWhiteSpace(release.Notes) ? "這個版本沒有附上更新說明。" :
+                release.Notes.Replace("\r\n", "\n").Replace("\n", "\r\n"),
+            Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+            BorderStyle = BorderStyle.FixedSingle, BackColor = Card, ForeColor = Color.White, TabStop = false
+        };
+        grid.Controls.Add(notes, 0, 3);
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        status = Heading("更新後會保留字幕位置、字級及個人設定。", Muted, 10);
+        grid.Controls.Add(status, 0, 4);
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+        progress = new ProgressBar { Dock = DockStyle.Fill, Visible = false };
+        grid.Controls.Add(progress, 0, 5);
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 14));
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false };
+        apply = MakeButton("立即更新", true, 144);
+        later = MakeButton("稍後提醒", false, 132);
+        skip = MakeButton("略過此版本", false, 132);
+        actions.Controls.AddRange(new Control[] { apply, later, skip });
+        grid.Controls.Add(actions, 0, 6);
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
+        apply.Click += delegate { if (UpdateRequested != null) UpdateRequested(); };
+        later.Click += delegate { if (Deferred != null) Deferred(false); };
+        skip.Click += delegate { if (Deferred != null) Deferred(true); };
+        ActiveControl = later;
+    }
+
+    internal void SetBusy()
+    {
+        busy = true;
+        apply.Enabled = later.Enabled = skip.Enabled = false;
+        progress.Value = 0;
+        progress.Visible = true;
+        status.Text = "正在準備下載…";
+    }
+
+    internal void SetProgress(int percent)
+    {
+        if (!busy || IsDisposed) return;
+        progress.Value = percent;
+        status.Text = percent < 100 ? "下載中  " + percent + "%" : "正在驗證套件並準備重新啟動…";
+    }
+
+    internal void ShowFailure(string message)
+    {
+        busy = false;
+        progress.Visible = false;
+        status.Text = message;
+        apply.Enabled = later.Enabled = skip.Enabled = true;
+    }
+
+    internal void Finish()
+    {
+        busy = false;
+        Close();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
+        base.OnFormClosing(e);
+    }
+
+    private static Label Heading(string text, Color color, float size)
+    {
+        return new Label
+        {
+            Text = text, ForeColor = color, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font("Microsoft JhengHei UI", size, size >= 12 ? FontStyle.Bold : FontStyle.Regular)
+        };
+    }
+
+    private static Button MakeButton(string text, bool primary, int width)
+    {
+        var button = new Button
+        {
+            Text = text, Width = width, Height = 38, FlatStyle = FlatStyle.Flat,
+            BackColor = primary ? Green : Card, ForeColor = primary ? Color.Black : Color.White,
+            UseVisualStyleBackColor = false
+        };
+        button.FlatAppearance.BorderSize = 0;
+        return button;
+    }
+}

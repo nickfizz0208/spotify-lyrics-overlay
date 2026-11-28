@@ -1,3 +1,10 @@
+[CmdletBinding()]
+param(
+    [switch]$Test,
+    [switch]$Package,
+    [string]$AuthenticodeCertificateThumbprint
+)
+
 $ErrorActionPreference = 'Stop'
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $compiler = Join-Path $framework 'csc.exe'
@@ -9,6 +16,7 @@ $references = @(
     "/r:$($facade.FullName)"
     "/r:$framework\System.Runtime.WindowsRuntime.dll"
     '/r:System.Web.Extensions.dll'
+    '/r:System.IO.Compression.dll'
 )
 $references += 'Foundation','Graphics','Media' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
 if (!(Test-Path -LiteralPath $compiler) -or !$facade) {
@@ -17,19 +25,63 @@ if (!(Test-Path -LiteralPath $compiler) -or !$facade) {
 
 Push-Location -LiteralPath $PSScriptRoot
 try {
+    $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
+    if ($version -cnotmatch '\A(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}\z' -or
+        ($version.Split('.') | Where-Object { [int]$_ -gt 65534 })) {
+        throw 'VERSION must contain a stable SemVer with three numbers in the range 0 to 65534.'
+    }
+
     New-Item -Path 'dist' -ItemType Directory -Force | Out-Null
-    $sources = @(
+    $assemblyInfo = 'dist\AssemblyInfo.cs'
+    @"
+using System.Reflection;
+[assembly: AssemblyTitle("Spotify Lyrics Overlay")]
+[assembly: AssemblyProduct("Spotify Lyrics Overlay")]
+[assembly: AssemblyVersion("$version.0")]
+[assembly: AssemblyFileVersion("$version.0")]
+[assembly: AssemblyInformationalVersion("$version")]
+"@ | Set-Content -LiteralPath $assemblyInfo -Encoding UTF8
+
+    $core = @('src\ReleaseUpdates.cs', 'src\UpdateWorker.cs', $assemblyInfo)
+    $sources = $core + @(
         'src\SpotifyLyricsOverlay.cs'
         'src\LyricsFrame.cs'
         'src\SyncedLyrics.cs'
         'src\PlacementGuide.cs'
+        'src\UpdateUi.cs'
     )
     $icon = @(
         '/win32icon:src\SpotifyLyricsOverlay.ico'
         '/resource:src\SpotifyLyricsOverlay.ico,SpotifyLyricsOverlay.ico'
     )
-    & $compiler /nologo /unsafe /optimize+ /warnaserror+ /target:winexe /out:dist\SpotifyLyricsOverlay.exe $references $icon $sources
+    $options = @('/nologo', '/unsafe', '/platform:x64', '/optimize+', '/warnaserror+', '/codepage:65001')
+    $exe = 'dist\SpotifyLyricsOverlay.exe'
+    & $compiler $options /target:winexe "/out:$exe" $references $icon $sources
     if ($LASTEXITCODE) { throw "C# compilation failed with exit code $LASTEXITCODE." }
-    Get-Item -LiteralPath 'dist\SpotifyLyricsOverlay.exe'
-} finally { Pop-Location }
 
+    if ($AuthenticodeCertificateThumbprint) {
+        $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$AuthenticodeCertificateThumbprint"
+        $signing = @{ FilePath = $exe; Certificate = $certificate; HashAlgorithm = 'SHA256'; TimestampServer = 'http://timestamp.digicert.com' }
+        $signature = Set-AuthenticodeSignature @signing
+        if ($signature.Status -ne 'Valid') { throw "Authenticode signing failed: $($signature.Status)." }
+    }
+
+    if ($Test) {
+        $testExe = 'dist\OverlayUpdateTests.exe'
+        $testRefs = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll')
+        & $compiler $options /target:exe "/out:$testExe" $references $testRefs $sources $icon /main:OverlayUpdateTests 'tests\OverlayUpdateTests.cs'
+        if ($LASTEXITCODE) { throw "Test compilation failed with exit code $LASTEXITCODE." }
+        & ".\$testExe" (Resolve-Path -LiteralPath $exe).Path
+        if ($LASTEXITCODE) { throw "Updater tests failed with exit code $LASTEXITCODE." }
+    }
+
+    if ($Package) {
+        $zip = 'dist\SpotifyLyricsOverlay-win-x64.zip'
+        Compress-Archive -LiteralPath $exe -DestinationPath $zip -CompressionLevel Optimal -Force
+        $checksum = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$checksum  SpotifyLyricsOverlay-win-x64.zip" |
+            Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Encoding ASCII
+        Get-Item -LiteralPath $zip,'dist\SHA256SUMS.txt'
+    }
+    Get-Item -LiteralPath $exe
+} finally { Pop-Location }

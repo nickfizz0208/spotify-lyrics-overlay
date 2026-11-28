@@ -54,6 +54,7 @@ internal static class Native
 internal sealed class Overlay : Form
 {
     private readonly NotifyIcon tray;
+    private readonly DesktopUpdates updates;
     private readonly Icon trayIcon;
     private readonly Timer timer = new Timer();
     private readonly Timer animation = new Timer();
@@ -74,7 +75,7 @@ internal sealed class Overlay : Form
     private static readonly float[] TextScales = { 0.8f, 1f, 1.25f };
     private int textSize = 1, shadowStyle;
 
-    internal Overlay(IntPtr testSource)
+    internal Overlay(IntPtr testSource, string[] args)
     {
         this.testSource = testSource;
         mouseCallback = HandleMouseHook;
@@ -115,6 +116,7 @@ internal sealed class Overlay : Form
             Icon = trayIcon, Text = "Spotify 歌詞浮窗",
             ContextMenuStrip = menu, Visible = true,
         };
+        updates = new DesktopUpdates(tray, Close);
         tray.DoubleClick += delegate { ToggleVisibility(); };
         Shown += delegate
         {
@@ -122,6 +124,9 @@ internal sealed class Overlay : Form
             const int lowLevelMouse = 14;
             mouseHook = Native.SetWindowsHookEx(lowLevelMouse, mouseCallback, Native.GetModuleHandle(null), 0);
             UpdateOverlay();
+            UpdateWorker.SignalReady(args);
+            UpdateWorker.ScheduleCleanup();
+            updates.Start(UpdateWorker.IsChild(args) && args[0] == "--update-failed");
         };
         timer.Interval = 150;
         timer.Tick += delegate { UpdateOverlay(); };
@@ -284,6 +289,7 @@ internal sealed class Overlay : Form
     {
         if (!Visible || IsDisposed || adjusting) return;
         if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
+        timer.Interval = syncedLyrics.IsPlaying ? 150 : 750;
         UpdateSyncedFrame();
     }
 
@@ -439,6 +445,12 @@ internal sealed class Overlay : Form
     }
 
 
+    protected override void OnFormClosing(FormClosingEventArgs args)
+    {
+        if (updates.IsApplying && args.CloseReason == CloseReason.UserClosing) args.Cancel = true;
+        base.OnFormClosing(args);
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs args)
     {
         timer.Stop();
@@ -447,6 +459,7 @@ internal sealed class Overlay : Form
         ClearFrame();
         animation.Dispose();
         if (hotkey) Native.UnregisterHotKey(Handle, 1);
+        updates.Dispose();
         tray.Visible = false;
         tray.Dispose();
         trayIcon.Dispose();
@@ -459,11 +472,24 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        try { Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); }
-        catch (EntryPointNotFoundException) { }
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        IntPtr source = IntPtr.Zero;
-        using (var overlay = new Overlay(source)) Application.Run(overlay);
+        if (args.Length > 0 && args[0] == "--update-worker")
+        {
+            Environment.ExitCode = UpdateWorker.Run(args);
+            return;
+        }
+        using (var single = new System.Threading.Mutex(false, UpdateWorker.InstanceMutex))
+        {
+            if (!UpdateWorker.TryEnter(single, UpdateWorker.IsChild(args) ? 2500 : 0)) return;
+            try
+            {
+                if (!UpdateWorker.AllowsStart(args)) return;
+                try { Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+                catch (EntryPointNotFoundException) { }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var overlay = new Overlay(IntPtr.Zero, args)) Application.Run(overlay);
+            }
+            finally { single.ReleaseMutex(); }
+        }
     }
 }

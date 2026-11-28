@@ -1,0 +1,106 @@
+name: Windows 建置與發布
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish_version:
+        description: '要正式發布的版本，例如 1.0.0。留空只執行建置與測試。'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: 建置、測試及打包
+        shell: powershell
+        run: .\Build.ps1 -Test -Package
+      - name: 準備版本更新日誌
+        shell: pwsh
+        env:
+          PUBLISH_VERSION: ${{ inputs.publish_version }}
+        run: |
+          $version = (Get-Content -Raw VERSION).Trim()
+          if ($env:PUBLISH_VERSION -and ($env:GITHUB_REF -ne 'refs/heads/main' -or $env:PUBLISH_VERSION -cne $version)) {
+            throw 'Run the workflow on main and enter the version in VERSION.'
+          }
+          $changelog = Get-Content -Raw -Encoding UTF8 CHANGELOG.md
+          $pattern = '(?ms)^## v' + [regex]::Escape($version) + '\s*\r?\n(?<notes>.*?)(?=^## |\z)'
+          $notes = [regex]::Match($changelog, $pattern).Groups['notes'].Value.Trim()
+          if (!$notes) { throw "CHANGELOG.md has no notes for v$version." }
+          Set-Content -Encoding utf8 -Path dist\release-notes.md -Value $notes
+          Set-Content -Encoding ascii -Path dist\VERSION -Value $version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-release-files
+          path: |
+            dist/SpotifyLyricsOverlay-win-x64.zip
+            dist/SHA256SUMS.txt
+            dist/release-notes.md
+            dist/VERSION
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_version != '' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: spotify-lyrics-overlay-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-release-files
+          path: release
+      - name: 發布正式版本
+        working-directory: release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_VERSION: ${{ inputs.publish_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(tr -d '\r\n' < VERSION)
+          [[ "$version" == "$PUBLISH_VERSION" && "$version" =~ ^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}$ ]]
+          sha256sum --check SHA256SUMS.txt
+          zip=SpotifyLyricsOverlay-win-x64.zip
+          [[ "$(unzip -Z1 "$zip")" == SpotifyLyricsOverlay.exe ]]
+          tag="v$version"
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          while IFS= read -r stable; do
+            if [[ "$stable" =~ ^v(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$ ]]; then
+              greatest=$(printf '%s\n' "$tag" "$stable" | sort -V | tail -n1)
+              if [[ "$stable" == "$tag" || "$greatest" != "$tag" ]]; then
+                echo "The requested version must be newer than $stable."
+                exit 1
+              fi
+            fi
+          done <<< "$releases"
+          if gh release view "$tag" --json isDraft >/dev/null 2>&1; then
+            echo "A release already exists for $tag. Inspect the draft before proceeding."
+            exit 1
+          fi
+          if git_ref=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha' 2>/dev/null); then
+            [[ "$git_ref" == "$GITHUB_SHA" ]] || { echo "The existing tag points to another commit."; exit 1; }
+          fi
+          gh release create "$tag" "$zip" SHA256SUMS.txt --target "$GITHUB_SHA" --title "$tag" --notes-file release-notes.md --draft
+          mkdir verified
+          gh release download "$tag" --dir verified --pattern "$zip" --pattern SHA256SUMS.txt
+          cmp SHA256SUMS.txt verified/SHA256SUMS.txt
+          (cd verified && sha256sum --check SHA256SUMS.txt)
+          gh release edit "$tag" --draft=false --latest

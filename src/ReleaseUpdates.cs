@@ -1,0 +1,266 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+internal sealed class OverlayRelease
+{
+    internal const string ArchiveName = "SpotifyLyricsOverlay-win-x64.zip";
+    internal const string ChecksumName = "SHA256SUMS.txt";
+    internal const string Repository = "nickfizz0208/spotify-lyrics-overlay";
+    internal const string ReleasePage = "https://github.com/" + Repository + "/releases/latest";
+    internal const string LatestApi = "https://api.github.com/repos/" + Repository + "/releases/latest";
+    private const int ArchiveLimit = 16 * 1024 * 1024;
+    private const int ExecutableLimit = 32 * 1024 * 1024;
+    private const int ChecksumLimit = 4096;
+    internal readonly Version Version;
+    internal readonly string Tag, Notes;
+    private readonly string archiveDigest, checksumDigest;
+    private readonly int archiveSize, checksumSize;
+
+    private OverlayRelease(Version version, string notes, string archiveDigest, string checksumDigest,
+        int archiveSize, int checksumSize)
+    {
+        Version = version;
+        Tag = "v" + version;
+        Notes = notes;
+        this.archiveDigest = archiveDigest;
+        this.checksumDigest = checksumDigest;
+        this.archiveSize = archiveSize;
+        this.checksumSize = checksumSize;
+    }
+
+    internal static Version ParseVersion(string value)
+    {
+        Version version;
+        if (value == null || !Regex.IsMatch(value, @"\A(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}\z") ||
+            !Version.TryParse(value, out version) || version.Major > 65534 || version.Minor > 65534 || version.Build > 65534)
+            return null;
+        return version;
+    }
+
+    internal static Version CurrentVersion
+    {
+        get
+        {
+            var info = (AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(
+                typeof(OverlayRelease).Assembly, typeof(AssemblyInformationalVersionAttribute));
+            return info == null ? null : ParseVersion(info.InformationalVersion);
+        }
+    }
+
+    internal static OverlayRelease Check()
+    {
+        using (var data = new MemoryStream())
+        {
+            try { Download(new Uri(LatestApi), data, 512 * 1024, 0, null); }
+            catch (WebException ex)
+            {
+                var response = ex.Response as HttpWebResponse;
+                if (response != null)
+                {
+                    using (response) if (response.StatusCode == HttpStatusCode.NotFound) return null;
+                }
+                throw;
+            }
+            return ParseRelease(Encoding.UTF8.GetString(data.ToArray()), CurrentVersion);
+        }
+    }
+
+    internal static OverlayRelease ParseRelease(string json, Version current)
+    {
+        var data = new JavaScriptSerializer { MaxJsonLength = 512 * 1024, RecursionLimit = 32 }
+            .DeserializeObject(json) as Dictionary<string, object>;
+        if (data == null || !Equals(Value(data, "draft"), false) || !Equals(Value(data, "prerelease"), false))
+            return null;
+        string tag = Value(data, "tag_name") as string;
+        Version latest = tag != null && tag.StartsWith("v", StringComparison.Ordinal) ? ParseVersion(tag.Substring(1)) : null;
+        if (latest == null || current == null || latest <= current) return null;
+
+        var assets = Value(data, "assets") as object[];
+        var zip = FindAsset(assets, tag, ArchiveName, ArchiveLimit);
+        var sums = FindAsset(assets, tag, ChecksumName, ChecksumLimit);
+        string notes = Value(data, "body") as string ?? "";
+        return new OverlayRelease(latest, notes.Length <= 12000 ? notes : notes.Substring(0, 12000),
+            AssetDigest(zip), AssetDigest(sums), (int)zip["size"], (int)sums["size"]);
+    }
+
+    private static object Value(Dictionary<string, object> data, string key)
+    {
+        object value;
+        return data.TryGetValue(key, out value) ? value : null;
+    }
+
+    private static Uri AssetUrl(string tag, string name)
+    {
+        return new Uri("https://github.com/" + Repository + "/releases/download/" + tag + "/" + name);
+    }
+
+    private static Dictionary<string, object> FindAsset(object[] assets, string tag, string name, int limit)
+    {
+        Dictionary<string, object> result = null;
+        foreach (object value in assets ?? new object[0])
+        {
+            var asset = value as Dictionary<string, object>;
+            if (asset == null || !Equals(Value(asset, "name"), name)) continue;
+            object size = Value(asset, "size");
+            if (result != null || !Equals(Value(asset, "browser_download_url"), AssetUrl(tag, name).AbsoluteUri) ||
+                !Equals(Value(asset, "state"), "uploaded") || !(size is int) || (int)size <= 0 || (int)size > limit)
+                throw new InvalidDataException("GitHub 發布檔案資訊無效。");
+            result = asset;
+        }
+        if (result == null) throw new InvalidDataException("GitHub 尚未提供完整的更新檔案。");
+        return result;
+    }
+
+    private static string AssetDigest(Dictionary<string, object> asset)
+    {
+        object value = Value(asset, "digest");
+        if (value == null) return null;
+        string digest = value as string;
+        if (digest == null || !Regex.IsMatch(digest, @"\Asha256:[a-fA-F0-9]{64}\z"))
+            throw new InvalidDataException("GitHub 檔案的校驗資訊無效。");
+        return digest.Substring(7);
+    }
+
+    internal string Prepare(string folder, Action<int> progress)
+    {
+        string archivePath = Path.Combine(folder, "release.zip");
+        string newExe = Path.Combine(folder, UpdateWorker.NewName);
+        byte[] checksum;
+        using (var data = new MemoryStream())
+        {
+            Download(AssetUrl(Tag, ChecksumName), data, ChecksumLimit, checksumSize, null);
+            checksum = data.ToArray();
+        }
+        if (checksumDigest != null)
+            using (var hash = SHA256.Create()) VerifyDigest(Hex(hash.ComputeHash(checksum)), checksumDigest);
+        string expected = ParseChecksum(Encoding.UTF8.GetString(checksum).TrimStart('\uFEFF'));
+        if (archiveDigest != null) VerifyDigest(expected, archiveDigest);
+
+        using (var file = new FileStream(archivePath, FileMode.CreateNew, FileAccess.Write))
+            Download(AssetUrl(Tag, ArchiveName), file, ArchiveLimit, archiveSize, progress);
+        VerifyDigest(HashFile(archivePath), expected);
+        Extract(archivePath, newExe);
+        File.Delete(archivePath);
+        VerifyExecutable(newExe, Version);
+        return HashFile(newExe);
+    }
+
+    internal static bool TrustedUrl(Uri uri)
+    {
+        return uri != null && uri.IsAbsoluteUri && uri.Scheme == Uri.UriSchemeHttps &&
+            uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+            (uri.Host == "api.github.com" || uri.Host == "github.com" ||
+                uri.Host == "release-assets.githubusercontent.com" || uri.Host == "objects.githubusercontent.com");
+    }
+
+    private static void Download(Uri uri, Stream target, int limit, int expected, Action<int> report)
+    {
+        for (int redirect = 0; redirect <= 5; redirect++)
+        {
+            if (!TrustedUrl(uri)) throw new InvalidDataException("更新連結來源不符。");
+            var request = (HttpWebRequest)WebRequest.Create(uri);
+            request.UserAgent = "SpotifyLyricsOverlay/" + CurrentVersion;
+            request.Accept = uri.Host == "api.github.com" ? "application/vnd.github+json" : "application/octet-stream";
+            request.AllowAutoRedirect = false;
+            request.Timeout = 10000;
+            request.ReadWriteTimeout = 10000;
+            request.AutomaticDecompression = DecompressionMethods.None;
+            var elapsed = Stopwatch.StartNew();
+            using (var response = (HttpWebResponse)request.GetResponse())
+            {
+                int status = (int)response.StatusCode;
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
+                {
+                    string location = response.Headers[HttpResponseHeader.Location];
+                    if (string.IsNullOrEmpty(location) || !Uri.TryCreate(uri, location, out uri))
+                        throw new InvalidDataException("更新連結轉址無效。");
+                    continue;
+                }
+                if (status != 200 || response.ContentLength > limit ||
+                    (expected > 0 && response.ContentLength >= 0 && response.ContentLength != expected))
+                    throw new InvalidDataException("下載的檔案大小不符。");
+                using (var input = response.GetResponseStream())
+                    CopyLimited(input, target, limit, expected, report, elapsed);
+                return;
+            }
+        }
+        throw new InvalidDataException("更新連結轉址次數過多。");
+    }
+
+    internal static void CopyLimited(Stream input, Stream output, int limit, int expected, Action<int> report, Stopwatch elapsed)
+    {
+        var buffer = new byte[32 * 1024];
+        int total = 0, lastPercent = -1, count;
+        while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            if (elapsed != null && elapsed.Elapsed > TimeSpan.FromMinutes(2)) throw new TimeoutException("下載逾時。");
+            total += count;
+            if (total > limit || (expected > 0 && total > expected))
+                throw new InvalidDataException("下載或解壓縮的檔案超過預期大小。");
+            output.Write(buffer, 0, count);
+            if (report == null || expected <= 0) continue;
+            int percent = (int)(total * 100L / expected);
+            if (lastPercent != percent) report(percent);
+            lastPercent = percent;
+        }
+        if (expected > 0 && total != expected) throw new InvalidDataException("下載或解壓縮中斷，檔案不完整。");
+    }
+
+    internal static void Extract(string archivePath, string output)
+    {
+        using (var file = File.OpenRead(archivePath))
+        using (var archive = new ZipArchive(file, ZipArchiveMode.Read))
+        {
+            if (archive.Entries.Count != 1) throw new InvalidDataException("更新套件必須包含單一程式檔。");
+            var entry = archive.Entries[0];
+            if (entry.FullName != UpdateWorker.ExeName || entry.Length <= 0 || entry.Length > ExecutableLimit)
+                throw new InvalidDataException("更新套件包含無效的檔名或檔案大小。");
+            using (var input = entry.Open())
+            using (var destination = new FileStream(output, FileMode.CreateNew))
+                CopyLimited(input, destination, ExecutableLimit, (int)entry.Length, null, null);
+        }
+    }
+
+    internal static void VerifyExecutable(string path, Version version)
+    {
+        FileVersionInfo details = FileVersionInfo.GetVersionInfo(path);
+        var wanted = new Version(version.Major, version.Minor, version.Build, 0);
+        if (ParseVersion(details.ProductVersion) != version ||
+            new Version(details.FileMajorPart, details.FileMinorPart, details.FileBuildPart, details.FilePrivatePart) != wanted ||
+            AssemblyName.GetAssemblyName(path).Version != wanted)
+            throw new InvalidDataException("下載檔案內的版本與 GitHub 發布版本不符。");
+    }
+
+    internal static string ParseChecksum(string value)
+    {
+        Match match = Regex.Match(value, @"\A([0-9a-fA-F]{64}) [ *]" + Regex.Escape(ArchiveName) + @"(?:\r?\n)?\z");
+        if (!match.Success) throw new InvalidDataException("SHA-256 校驗檔格式不符。");
+        return match.Groups[1].Value;
+    }
+
+    internal static string HashFile(string path)
+    {
+        using (var input = File.OpenRead(path))
+        using (var hash = SHA256.Create()) return Hex(hash.ComputeHash(input));
+    }
+
+    private static string Hex(byte[] hash)
+    {
+        return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
+    }
+
+    internal static void VerifyDigest(string actual, string expected)
+    {
+        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("SHA-256 校驗失敗。");
+    }
+}

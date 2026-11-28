@@ -75,6 +75,8 @@ internal sealed class SyncedLyrics
         internal string Key { get { return Title + "\n" + Artist + "\n" + Album + "\n" + Math.Round(Duration); } }
     }
 
+    internal bool IsPlaying { get { return playing; } }
+
     internal async void Refresh()
     {
         DateTime now = DateTime.UtcNow;

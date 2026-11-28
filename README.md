@@ -1,39 +1,55 @@
 # Spotify 歌詞浮窗
 
-**Windows 10／11｜Spotify 桌面版｜免安裝**
+**Windows 10／11（x64）｜Spotify 桌面版｜免安裝**
 
-### [⬇️ 下載 Windows 歌詞浮窗 ZIP](https://raw.githubusercontent.com/nickfizz0208/spotify-lyrics-overlay/main/downloads/Spotify-Lyrics-Transparent-Overlay.zip)
+### [⬇️ 下載最新 Windows 版](https://github.com/nickfizz0208/spotify-lyrics-overlay/releases/latest/download/SpotifyLyricsOverlay-win-x64.zip)
 
-## 下載後怎麼開？
+[查看 GitHub Releases 和校驗碼](https://github.com/nickfizz0208/spotify-lyrics-overlay/releases) · [原本的下載入口（舊版 ZIP）](https://raw.githubusercontent.com/nickfizz0208/spotify-lyrics-overlay/main/downloads/Spotify-Lyrics-Transparent-Overlay.zip)
 
-1. 在「下載」資料夾找到 `Spotify-Lyrics-Transparent-Overlay.zip`，按右鍵選「**解壓縮全部**」。
-2. 開啟解壓後的資料夾，雙擊 **`SpotifyLyricsOverlay.exe`**。
-3. 用 **Spotify 桌面版**播歌。找到同步歌詞後，字幕會自動出現，Spotify 可以留在背景。暫停時字幕會收起。
+## 第一次使用
 
-> 程式啟動後會待在 Windows 右下角通知區。找不到綠色字幕圖示時，可以點 **˄** 展開。
+1. 下載 Windows 版 ZIP，在檔案上按右鍵選「**解壓縮全部**」。解壓到自己可以寫入的固定資料夾，例如「文件」內的 `SpotifyLyricsOverlay`。
+2. 從解壓後的資料夾雙擊 **`SpotifyLyricsOverlay.exe`**。程式會待在 Windows 右下角通知區，可點 **˄** 找到綠色圖示。
+3. 用 **Spotify 桌面版**播放歌曲。找到同步歌詞後，字幕會自動出現，Spotify 可以留在背景。暫停時字幕會收起。
 
-**下載頁出錯？** 用[備用 ZIP](https://github.com/nickfizz0208/spotify-lyrics-overlay/archive/refs/heads/main.zip)。解開後進入 `downloads` 資料夾，再解開裡面的 `Spotify-Lyrics-Transparent-Overlay.zip`，雙擊 `SpotifyLyricsOverlay.exe`。
+舊版使用者可以關閉浮窗，從 Releases 下載最新版並解壓到原本的資料夾。換版後可在通知區選「關於」確認版本，之前的字幕位置、字級、陰影和匯入的 LRC 會沿用。
 
-## 常用操作
+## 更新與開機啟動
 
-- **移動或縮放**：在字幕上按滑鼠中鍵，拖曳預覽框後按「套用」。位置和大小會記住。
-- **顯示或隱藏**：按 `Ctrl + Alt + L`。字級、陰影和同步狀態在通知區綠色圖示的右鍵選單。
-- **遊戲裡看不到**：將遊戲切換成無邊框視窗或視窗模式。
-- **某首歌沒有歌詞**：在通知區右鍵查看同步狀態。若手上有這首歌的時間戳 `.lrc` 檔，可選「為目前歌曲匯入 LRC」。
+在通知區的綠色圖示上按右鍵。
 
-<details>
-<summary>功能、歌詞來源與原始碼建置</summary>
+- **檢查更新**可立即查詢 GitHub 正式版本。「關於」可查看目前版本及發布頁。
+- **自動檢查更新**預設開啟，在程式啟動時及其後每六小時檢查。全螢幕使用期間會延後通知，點擊通知才會開啟更新視窗。
+- **立即更新**會下載及驗證 ZIP，關閉浮窗並重新開啟新版。**稍後提醒**會延後同版本的提醒，**略過此版本**會停用該版本的自動提醒。手動檢查仍可查看最新版本。
+- **開機自動啟動**預設關閉，開啟後每次登入 Windows 會在背景執行，只有一個浮窗執行個體。同一位置的程式更新會保留啟動路徑。若自行移動 EXE，從新位置開啟並重新勾選。
 
-透明背景、白字黑影。播放歌詞時最多顯示三行，換句會滑動。前奏顯示歌名和歌手，長名稱會自動換行。續播時會從當前進度顯示歌詞。
+一鍵更新需要可寫入且支援 Windows 下載安全標記的本機 NTFS 資料夾。未設定程式碼簽章的公開版本會以 GitHub 來源和 SHA-256 驗證，Windows 仍可依安全設定顯示警告或封鎖啟動。若更新後的新程式無法啟動，更新程式會嘗試回復並重開舊版。若 Windows 持續鎖定檔案或更新時突然斷電，舊檔可能留在程式旁以 `.SpotifyLyricsOverlay-update-` 開頭的資料夾內，檔名為 `previous.exe`。
 
-程式透過 Windows 讀取 Spotify 的播放進度，並將目前歌曲的名稱、歌手，以及可用的專輯名稱與時長送至 LRCLIB 查詢同步歌詞。同步歌詞的覆蓋範圍依曲目而異。
+## 歌詞與快捷鍵
 
-在 Windows PowerShell 進入專案資料夾後執行：
+- **移動或縮放**可在字幕上按滑鼠中鍵，拖曳預覽框後按「套用」。
+- **顯示或隱藏**用 `Ctrl + Alt + L`。字級、陰影和同步狀態可從通知區右鍵選單查看。
+- **遊戲顯示**建議使用無邊框視窗或視窗模式。
+- **匯入 LRC**可從通知區選「為目前歌曲匯入 LRC」，選取含時間戳的歌詞檔。
+
+透明浮窗以白字黑影呈現歌詞，最多三行並滑動換句。前奏顯示歌名和歌手，長名稱會換行。Windows 提供 Spotify 播放進度，程式以歌曲名稱、歌手、可用的專輯及時長向 LRCLIB 查詢同步歌詞，覆蓋範圍依曲目而異。
+
+字幕位置、字級、陰影與更新偏好存於 `HKCU\Software\SpotifyLyricsOverlay`，匯入的 LRC 位於 `%LOCALAPPDATA%\SpotifyLyricsOverlay\Lyrics`。登入啟動使用目前使用者的 Windows 啟動設定。
+
+## 建置與正式發布
+
+在 Windows PowerShell 中執行下列指令。需要 Windows 的 .NET Framework 編譯器和 Windows Runtime 參考資料。
 
 ```powershell
-.\Build.ps1
+.\Build.ps1 -Test -Package
 ```
 
-輸出為 `dist\SpotifyLyricsOverlay.exe`。編譯使用 Windows 的 .NET Framework C# 編譯器與 Windows Runtime 參考資料。
+建置產生 `dist\SpotifyLyricsOverlay.exe`、`dist\SpotifyLyricsOverlay-win-x64.zip`、`dist\SHA256SUMS.txt`。EXE 的檔案與組件版本來自 `VERSION`。有可信的程式碼簽章憑證時，可用 `-AuthenticodeCertificateThumbprint` 在打包前簽署。已有簽章的版本只接受相同簽章憑證的自動更新。更換憑證時，使用者需先手動安裝可信的新版本。
 
-</details>
+發布新版本的步驟如下。
+
+1. 將 `VERSION` 改成新的 `主版.次版.修補版`，例如 `1.0.1`。在 [更新日誌](CHANGELOG.md) 新增對應的 `## v1.0.1` 小節，提交到 `main`。
+2. 到 [GitHub Actions](https://github.com/nickfizz0208/spotify-lyrics-overlay/actions)，選 **Windows 建置與發布 → Run workflow**，選 `main` 並填入 `1.0.1`。
+3. Windows runner 會建置、測試及打包。發布工作會建立草稿、重新下載並核對附件，最後將它發布成正式版本。完成後，在 [Releases](https://github.com/nickfizz0208/spotify-lyrics-overlay/releases) 確認 ZIP、校驗碼及更新日誌。
+
+一般提交、PR 或手動執行但未填版本時，只會跑建置、測試與打包。若發布在驗證途中失敗，先在 GitHub 檢查同版本的草稿與附件。刪除失敗草稿後，可從同一提交重跑工作流程。

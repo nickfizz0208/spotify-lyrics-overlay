@@ -1,0 +1,203 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Threading;
+using Microsoft.Win32;
+
+internal static class OverlayUpdateTests
+{
+    private static int assertions;
+
+    private static void Assert(bool value, string behavior)
+    {
+        if (!value) throw new Exception("Failed: " + behavior);
+        assertions++;
+        Console.WriteLine("PASS " + behavior);
+    }
+
+    private static void Reject<T>(Action action, string behavior) where T : Exception
+    {
+        try { action(); }
+        catch (T) { Assert(true, behavior); return; }
+        Assert(false, behavior);
+    }
+
+    private static string ApiResult(string tag, bool draft, bool prerelease)
+    {
+        return "{\"tag_name\":\"" + tag + "\",\"draft\":" + (draft ? "true" : "false") +
+            ",\"prerelease\":" + (prerelease ? "true" : "false") + ",\"body\":\"release notes\",\"assets\":[" +
+            Asset(tag, OverlayRelease.ArchiveName) + "," + Asset(tag, OverlayRelease.ChecksumName) + "]}";
+    }
+
+    private static string Asset(string tag, string file)
+    {
+        return "{\"name\":\"" + file + "\",\"size\":200,\"state\":\"uploaded\",\"browser_download_url\":\"https://github.com/" +
+            OverlayRelease.Repository + "/releases/download/" + tag + "/" + file + "\"}";
+    }
+
+    private static void CreateArchive(string path, params string[] names)
+    {
+        using (var file = File.Create(path))
+        using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+            foreach (string name in names)
+                using (var entry = zip.CreateEntry(name).Open()) entry.WriteByte(42);
+    }
+
+    private sealed class BrokenDownload : MemoryStream
+    {
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (Position != 0) throw new WebException("Connection lost.");
+            buffer[offset] = 42;
+            Position = 1;
+            return 1;
+        }
+    }
+
+    private static void CheckCore(string folder)
+    {
+        Version current = new Version(1, 9, 0);
+        Assert(OverlayRelease.ParseVersion("1.10.0") > current, "numeric SemVer ordering");
+        Assert(OverlayRelease.ParseVersion("01.0.0") == null &&
+            OverlayRelease.ParseVersion("1.0") == null && OverlayRelease.ParseVersion("1.0.0-beta") == null &&
+            OverlayRelease.ParseVersion("65535.1.2") == null,
+            "reject unsupported and non-stable versions");
+        Assert(OverlayRelease.ParseRelease(ApiResult("v2.3.4", false, false), current).Version == new Version(2, 3, 4),
+            "allow update across major and minor versions");
+        Assert(OverlayRelease.ParseRelease(ApiResult("v1.8.0", false, false), current) == null &&
+            OverlayRelease.ParseRelease(ApiResult("v1.9.0", false, false), current) == null &&
+            OverlayRelease.ParseRelease(ApiResult("v2.0.0", true, false), current) == null &&
+            OverlayRelease.ParseRelease(ApiResult("v2.0.0", false, true), current) == null,
+            "reject older, equal, draft and prerelease releases");
+        Reject<InvalidDataException>(() => OverlayRelease.ParseRelease(
+            ApiResult("v2.3.4", false, false).Replace("https://github.com/", "https://example.com/"), current),
+            "reject off-origin release assets");
+        Assert(OverlayRelease.TrustedUrl(new Uri("https://release-assets.githubusercontent.com/asset")) &&
+            !OverlayRelease.TrustedUrl(new Uri("http://github.com/asset")) &&
+            !OverlayRelease.TrustedUrl(new Uri("https://github.com.example.com/asset")) &&
+            !OverlayRelease.TrustedUrl(new Uri("https://example@github.com/asset")) &&
+            !OverlayRelease.TrustedUrl(new Uri("https://github.com:444/asset")), "restrict redirect protocol and host");
+
+        string expected = new string('a', 64);
+        Assert(OverlayRelease.ParseChecksum(expected + "  " + OverlayRelease.ArchiveName + "\r\n") == expected,
+            "read the published SHA-256 checksum");
+        Reject<InvalidDataException>(() => OverlayRelease.ParseChecksum(expected + "  another.zip"), "reject checksum for another file");
+        Reject<InvalidDataException>(() => OverlayRelease.VerifyDigest(new string('b', 64), expected), "detect corrupted downloaded bytes");
+        using (var output = new MemoryStream())
+        {
+            Reject<WebException>(() => OverlayRelease.CopyLimited(new BrokenDownload(), output, 10, 2, null, null),
+                "propagate interrupted download without accepting partial bytes");
+            Reject<InvalidDataException>(() => OverlayRelease.CopyLimited(new MemoryStream(new byte[] { 42 }), output, 10, 2, null, null),
+                "reject incomplete response");
+            Reject<InvalidDataException>(() => OverlayRelease.CopyLimited(new MemoryStream(new byte[11]), output, 10, 0, null, null),
+                "reject oversized response");
+        }
+
+        string zip = Path.Combine(folder, "release.zip");
+        string extracted = Path.Combine(folder, "candidate.exe");
+        CreateArchive(zip, UpdateWorker.ExeName);
+        OverlayRelease.Extract(zip, extracted);
+        Assert(File.ReadAllBytes(extracted)[0] == 42, "extract exactly one expected EXE");
+        File.Delete(extracted);
+        foreach (string bad in new[] { "../SpotifyLyricsOverlay.exe", "/SpotifyLyricsOverlay.exe", "C:\\SpotifyLyricsOverlay.exe", UpdateWorker.ExeName + ":Bad" })
+        {
+            File.Delete(zip);
+            CreateArchive(zip, bad);
+            Reject<InvalidDataException>(() => OverlayRelease.Extract(zip, extracted), "reject archive path " + bad);
+        }
+        File.Delete(zip);
+        CreateArchive(zip, UpdateWorker.ExeName, UpdateWorker.ExeName);
+        Reject<InvalidDataException>(() => OverlayRelease.Extract(zip, extracted), "reject duplicate archive entry");
+        File.Delete(zip);
+        File.WriteAllText(zip, "broken");
+        Reject<InvalidDataException>(() => OverlayRelease.Extract(zip, extracted), "reject corrupted ZIP structure");
+    }
+
+    private static void CheckReplace(string folder, bool windows)
+    {
+        string target = Path.Combine(folder, "installed.exe");
+        string candidate = Path.Combine(folder, "candidate.exe");
+        string backup = Path.Combine(folder, "backup.exe");
+        string settings = Path.Combine(folder, "settings");
+        File.WriteAllText(settings, "position=20,40;size=large");
+        File.WriteAllText(target, "old");
+        File.WriteAllText(candidate, "new");
+        if (windows)
+        {
+            using (File.Open(target, FileMode.Open, FileAccess.Read, FileShare.None))
+                Reject<IOException>(() => UpdateWorker.ReplaceAndConfirm(target, candidate, backup, delegate { }, delegate { }),
+                    "Windows rejects replacement while another process holds an exclusive lock");
+            Assert(File.ReadAllText(target) == "old" && !File.Exists(backup), "locked installation keeps its old version");
+        }
+        Reject<InvalidOperationException>(() => UpdateWorker.ReplaceAndConfirm(target, candidate, backup,
+            delegate { throw new InvalidOperationException("Launch failed."); }, delegate { }), "detect failed restart");
+        Assert(File.ReadAllText(target) == "old" && !File.Exists(backup), "restore original after failed restart");
+
+        File.WriteAllText(candidate, "new");
+        UpdateWorker.ReplaceAndConfirm(target, candidate, backup,
+            delegate { Assert(File.ReadAllText(target) == "new", "launch sees replaced executable"); }, delegate { });
+        Assert(File.ReadAllText(backup) == "old", "retain old executable through successful acknowledgement");
+        Assert(File.ReadAllText(settings) == "position=20,40;size=large", "leave personal files alone");
+        Assert(UpdateWorker.StartupCommand(Path.Combine(folder, "name with spaces.exe")) ==
+            "\"" + Path.Combine(folder, "name with spaces.exe") + "\" --startup", "quote startup path correctly");
+    }
+
+    private static void CheckWindows(string executable)
+    {
+        OverlayRelease.VerifyExecutable(executable, OverlayRelease.CurrentVersion);
+        Reject<InvalidDataException>(() => OverlayRelease.VerifyExecutable(executable, new Version(0, 0, 0)),
+            "detect an EXE whose file or assembly version disagrees with package tag");
+        Authenticode.VerifyUpdate(executable, executable);
+        Assert(true, "Windows evaluates release Authenticode policy");
+
+        using (var key = Registry.CurrentUser.CreateSubKey(UpdateWorker.RunKey))
+        {
+            object original = key.GetValue(UpdateWorker.RunValue, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            RegistryValueKind kind = original == null ? RegistryValueKind.String : key.GetValueKind(UpdateWorker.RunValue);
+            try
+            {
+                UpdateWorker.SetStartup(false);
+                Assert(!UpdateWorker.StartupEnabled(), "disable startup in the current user's registry");
+                UpdateWorker.SetStartup(true);
+                Assert(UpdateWorker.StartupEnabled(), "enable startup without administrator rights");
+                Assert((string)key.GetValue(UpdateWorker.RunValue) == UpdateWorker.StartupCommand(UpdateWorker.Executable),
+                    "startup registers the quoted executable path");
+            }
+            finally
+            {
+                if (original == null) key.DeleteValue(UpdateWorker.RunValue, false);
+                else key.SetValue(UpdateWorker.RunValue, original, kind);
+            }
+        }
+
+        using (var active = new Mutex(false, UpdateWorker.InstanceMutex))
+        {
+            Assert(UpdateWorker.TryEnter(active), "first process can reserve the single-instance mutex");
+            try
+            {
+                using (var duplicate = Process.Start(new ProcessStartInfo(executable, "--startup") { UseShellExecute = false }))
+                    Assert(duplicate.WaitForExit(6000) && duplicate.ExitCode == 0, "second process exits before starting another overlay");
+            }
+            finally { active.ReleaseMutex(); }
+        }
+    }
+
+    private static int Main(string[] args)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "Overlay tests " + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+            CheckCore(folder);
+            CheckReplace(folder, windows);
+            if (windows) CheckWindows(args[0]);
+            Console.WriteLine("Assertions: " + assertions);
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        finally { Directory.Delete(folder, true); }
+    }
+}
