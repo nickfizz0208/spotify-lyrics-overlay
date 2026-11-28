@@ -400,10 +400,10 @@ internal static class OverlayUpdateTests
         return control.Text.Contains(text) || control.Controls.Cast<Control>().Any(child => ContainsText(child, text));
     }
 
-    private static void PumpWindowsForms(Task task)
+    private static void PumpWindowsForms(Task task, int seconds = 10)
     {
         var timer = Stopwatch.StartNew();
-        while (!task.IsCompleted && timer.Elapsed < TimeSpan.FromSeconds(10))
+        while (!task.IsCompleted && timer.Elapsed < TimeSpan.FromSeconds(seconds))
         {
             Application.DoEvents();
             Thread.Sleep(10);
@@ -416,6 +416,22 @@ internal static class OverlayUpdateTests
     private static int Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
+        if (args.Length == 1 && args[0] == "--check-current")
+        {
+            Application.EnableVisualStyles();
+            using (var menu = new ContextMenuStrip())
+            using (var tray = new NotifyIcon { ContextMenuStrip = menu })
+            {
+                menu.Items.Add("結束");
+                using (var updates = new DesktopUpdates(tray, delegate { }))
+                {
+                    PumpWindowsForms(updates.Check(true), 35);
+                    var status = Application.OpenForms.OfType<UpdateDialog>().Single();
+                    Assert(ContainsText(status, "目前已是最新正式版本。"), "published latest version shows the current-version message");
+                }
+            }
+            return 0;
+        }
         string folder = Path.Combine(Path.GetTempPath(), "Overlay tests " + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try

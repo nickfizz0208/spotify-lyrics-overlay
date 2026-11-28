@@ -2,6 +2,7 @@
 param(
     [switch]$Test,
     [switch]$Package,
+    [switch]$PublishedSmoke,
     [string]$AuthenticodeCertificateThumbprint
 )
 
@@ -66,9 +67,9 @@ using System.Reflection;
         if ($signature.Status -ne 'Valid') { throw "Authenticode signing failed: $($signature.Status)." }
     }
 
+    $testRefs = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll')
     if ($Test) {
         $testExe = 'dist\OverlayUpdateTests.exe'
-        $testRefs = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll')
         & $compiler $options /target:exe "/out:$testExe" $references $testRefs $sources $icon /main:OverlayUpdateTests 'tests\OverlayUpdateTests.cs'
         if ($LASTEXITCODE) { throw "Test compilation failed with exit code $LASTEXITCODE." }
         $oldVersionInfo = 'dist\PreviousVersion.cs'
@@ -80,10 +81,29 @@ using System.Reflection;
         & $compiler $options /target:exe /out:dist\UnhealthyVersion.exe $references $fixture $assemblyInfo
         if ($LASTEXITCODE) { throw "Unhealthy version fixture compilation failed: $LASTEXITCODE." }
         $testArgs = $exe,'dist\PreviousVersion.exe','dist\UnhealthyVersion.exe' | ForEach-Object {
-            (Resolve-Path -LiteralPath $_).Path
+            '"' + (Resolve-Path -LiteralPath $_).Path + '"'
         }
-        & ".\$testExe" @testArgs
-        if ($LASTEXITCODE) { throw "Updater tests failed with exit code $LASTEXITCODE." }
+        $testLog = 'dist\update-tests.log'
+        $testErrors = 'dist\update-errors.log'
+        $testProcess = Start-Process -FilePath (Resolve-Path -LiteralPath $testExe).Path -ArgumentList $testArgs -PassThru -NoNewWindow -RedirectStandardOutput $testLog -RedirectStandardError $testErrors
+        $finished = $testProcess.WaitForExit(150000)
+        if (!$finished) { $testProcess.Kill() }
+        Get-Content -LiteralPath $testLog,$testErrors
+        if (!$finished) { throw 'Updater tests timed out.' }
+        if ($testProcess.ExitCode) { throw "Updater tests failed with exit code $($testProcess.ExitCode)." }
+    }
+
+    if ($PublishedSmoke) {
+        $smokeInfo = 'dist\SmokeBaseline.cs'
+        (Get-Content -Raw -LiteralPath $assemblyInfo).Replace('"' + $version, '"0.0.0') |
+            Set-Content -LiteralPath $smokeInfo -Encoding UTF8
+        $smokeSources = $sources | Where-Object { $_ -ne $assemblyInfo }
+        & $compiler $options /target:exe /out:dist\PublishedUpdateSmoke.exe $references $testRefs $smokeSources $smokeInfo /main:PublishedUpdateSmoke 'tests\PublishedUpdateSmoke.cs'
+        if ($LASTEXITCODE) { throw "Smoke test compilation failed: $LASTEXITCODE." }
+        if (-not $Test) {
+            & $compiler $options /target:exe /out:dist\OverlayUpdateTests.exe $references $testRefs $sources $icon /main:OverlayUpdateTests 'tests\OverlayUpdateTests.cs'
+            if ($LASTEXITCODE) { throw "Update test compilation failed: $LASTEXITCODE." }
+        }
     }
 
     if ($Package) {

@@ -14,6 +14,8 @@ internal sealed class DesktopUpdates : IDisposable
     private readonly NotifyIcon tray;
     private readonly Action exit;
     private readonly Func<OverlayRelease> findRelease;
+    private readonly Action<OverlayRelease, Action<int>> install;
+    private readonly Action<string, string> notify;
     private readonly Timer poll = new Timer { Interval = 6 * 60 * 60 * 1000 };
     private readonly Timer quiet = new Timer { Interval = 30000 };
     private readonly ToolStripMenuItem auto = new ToolStripMenuItem("自動檢查更新");
@@ -24,11 +26,14 @@ internal sealed class DesktopUpdates : IDisposable
     private bool disposed, applying, checking;
     internal bool IsApplying { get { return applying; } }
 
-    internal DesktopUpdates(NotifyIcon tray, Action exit, Func<OverlayRelease> findRelease = null)
+    internal DesktopUpdates(NotifyIcon tray, Action exit, Func<OverlayRelease> findRelease = null,
+        Action<OverlayRelease, Action<int>> install = null, Action<string, string> notify = null)
     {
         this.tray = tray;
         this.exit = exit;
         this.findRelease = findRelease ?? (Func<OverlayRelease>)OverlayRelease.Check;
+        this.install = install ?? (Action<OverlayRelease, Action<int>>)UpdateWorker.Begin;
+        this.notify = notify ?? ((title, message) => tray.ShowBalloonTip(5000, title, message, ToolTipIcon.None));
         auto.Checked = Equals(Read("AutoUpdate", 1), 1);
         auto.Click += delegate { SetAuto(!auto.Checked); };
         check.Click += async delegate { await Check(true); };
@@ -176,7 +181,7 @@ internal sealed class DesktopUpdates : IDisposable
             try
             {
                 var progress = new Progress<int>(window.SetProgress);
-                await Task.Run(delegate { UpdateWorker.Begin(release, ((IProgress<int>)progress).Report); });
+                await Task.Run(delegate { install(release, ((IProgress<int>)progress).Report); });
                 if (disposed) return;
                 applying = false;
                 window.Finish();
@@ -256,7 +261,7 @@ internal sealed class DesktopUpdates : IDisposable
 
     private void Notice(string title, string message)
     {
-        tray.ShowBalloonTip(5000, title, message, ToolTipIcon.None);
+        notify(title, message);
     }
 
     private static object Read(string name, object fallback)

@@ -17,6 +17,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event_name != 'push' || github.event.head_commit.message != 'Verify published update'
     runs-on: windows-2022
     timeout-minutes: 15
     outputs:
@@ -118,3 +119,20 @@ jobs:
           cmp SHA256SUMS.txt verified/SHA256SUMS.txt
           (cd verified && sha256sum --check SHA256SUMS.txt)
           gh release edit "$tag" --draft=false --latest
+
+
+  published-update:
+    needs: release
+    if: always() && (needs.release.result == 'success' || (github.event_name == 'push' && github.event.head_commit.message == 'Verify published update'))
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: 準備 Windows 更新驗證
+        shell: powershell
+        run: .\Build.ps1 -PublishedSmoke
+      - name: 測試公開版本更新流程
+        shell: pwsh
+        run: .\tests\VerifyPublished.ps1
