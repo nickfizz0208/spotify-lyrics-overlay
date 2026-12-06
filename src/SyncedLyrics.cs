@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -29,15 +29,16 @@ internal sealed class SyncedLyrics
     private const string LatinFont = "Segoe UI";
     private static readonly string JapaneseFont = ResolveFont("Yu Gothic UI Semibold", "Yu Gothic UI");
     private static readonly string ChineseFont = ResolveFont("Noto Sans TC Medium", "Microsoft JhengHei UI");
-    private readonly Dictionary<string, List<Line>> cache = new Dictionary<string, List<Line>>();
+    private readonly Dictionary<string, CachedLyrics> cache = new Dictionary<string, CachedLyrics>();
     private GlobalSystemMediaTransportControlsSessionManager manager;
     private DateTime nextRead, retryAfter;
     private string lookupError;
     private string activeTrack;
     private string title, artist;
     private string lyricFont = LatinFont;
-    private Track latestTrack;
-    private bool pending, lookupPending, unavailable, playing;
+    private Track latestTrack, lastAcceptedTrack;
+    private bool pending, lookupPending, unavailable, playing, waitingForTimeline;
+    private DateTimeOffset timelineRestarted;
     internal const int Intro = -1;
     internal const int Hidden = int.MinValue;
     private const double LongGapSeconds = 12;
@@ -53,10 +54,12 @@ internal sealed class SyncedLyrics
         get
         {
             if (unavailable) return "Windows 無法讀取 Spotify 播放進度";
+            if (waitingForTimeline) return "已偵測到換歌，等待新曲的播放進度…";
             if (!HasTrack) return "等待 Spotify 播放";
             if (!playing) return "播放已暫停";
-            if (HasLyrics) return "背景歌詞同步中";
-            if (cache.ContainsKey(activeTrack)) return "找不到這首歌的同步歌詞";
+            if (HasLyrics) return index == Hidden ? "已載入歌詞，目前沒有可顯示的句子" : "背景歌詞同步中";
+            List<Line> lyrics;
+            if (TryGetCachedLyrics(activeTrack, DateTime.UtcNow, out lyrics)) return "找不到這首歌的同步歌詞";
             if (DateTime.UtcNow < retryAfter) return lookupError ?? "歌詞服務暫時連不上";
             return "正在查詢同步歌詞…";
         }
@@ -70,14 +73,21 @@ internal sealed class SyncedLyrics
         internal string Text;
     }
 
-    private sealed class Track
+    internal sealed class Track
     {
         internal string Title, Artist, Album;
         internal double Position, Duration;
         internal DateTimeOffset Updated;
         internal bool Playing;
         internal double Rate;
-        internal string Key { get { return Title + "\n" + Artist + "\n" + Album + "\n" + Math.Round(Duration); } }
+        internal string Song { get { return Title + "\n" + Artist + "\n" + Album; } }
+        internal string Key { get { return Song + "\n" + Math.Round(Duration); } }
+    }
+
+    private sealed class CachedLyrics
+    {
+        internal List<Line> Lines;
+        internal DateTime Expires;
     }
 
     internal bool IsPlaying { get { return playing; } }
@@ -91,15 +101,10 @@ internal sealed class SyncedLyrics
         try
         {
             Track track = await Task.Run((Func<Track>)ReadSpotify);
-            latestTrack = track;
-            if (track == null)
-            {
-                SetTrack(null, null);
-                return;
-            }
+            if (!AcceptTimeline(track)) return;
 
             List<Line> lyrics;
-            if (!cache.TryGetValue(track.Key, out lyrics))
+            if (!TryGetCachedLyrics(track.Key, DateTime.UtcNow, out lyrics))
             {
                 SetTrack(track, null);
                 if (!lookupPending && DateTime.UtcNow >= retryAfter) Lookup(track);
@@ -109,12 +114,41 @@ internal sealed class SyncedLyrics
             SetTrack(track, lyrics);
         }
         catch (TimeoutException) { nextRead = DateTime.UtcNow.AddSeconds(2); }
-        catch (UnauthorizedAccessException) { unavailable = true; SetTrack(null, null); }
-        catch (TypeLoadException) { unavailable = true; SetTrack(null, null); }
-        catch (ExternalException) { manager = null; nextRead = DateTime.UtcNow.AddSeconds(2); SetTrack(null, null); }
+        catch (UnauthorizedAccessException) { unavailable = true; AcceptTimeline(null); }
+        catch (TypeLoadException) { unavailable = true; AcceptTimeline(null); }
+        catch (ExternalException) { manager = null; nextRead = DateTime.UtcNow.AddSeconds(2); AcceptTimeline(null); }
         catch (ArgumentException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
         catch (InvalidOperationException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
         finally { pending = false; }
+    }
+
+    internal bool AcceptTimeline(Track track)
+    {
+        // Windows can expose the next song's metadata while the timeline still belongs to the old song.
+        bool newSong = track != null && lastAcceptedTrack != null && track.Song != lastAcceptedTrack.Song;
+        bool recentRestart = track != null && track.Updated == timelineRestarted &&
+            (DateTimeOffset.UtcNow - timelineRestarted).TotalSeconds < 3;
+        waitingForTimeline = newSong && track.Updated <= lastAcceptedTrack.Updated &&
+            !recentRestart;
+        if (track == null || waitingForTimeline)
+        {
+            SetTrack(null, null);
+            return false;
+        }
+
+        // The opposite ordering also occurs. Keep a recent reset available for the matching metadata.
+        if (newSong) timelineRestarted = default(DateTimeOffset);
+        else if (lastAcceptedTrack != null && track.Updated > lastAcceptedTrack.Updated)
+        {
+            double previousPosition = lastAcceptedTrack.Position;
+            if (lastAcceptedTrack.Playing)
+                previousPosition += (track.Updated - lastAcceptedTrack.Updated).TotalSeconds * lastAcceptedTrack.Rate;
+            timelineRestarted = track.Position <= 2 && previousPosition - track.Position >= 3
+                ? track.Updated : default(DateTimeOffset);
+        }
+
+        lastAcceptedTrack = latestTrack = track;
+        return true;
     }
 
     private async void Lookup(Track track)
@@ -125,7 +159,7 @@ internal sealed class SyncedLyrics
             List<Line> lyrics = await Task.Run(() => ReadLocal(track.Key) ?? Download(track));
             if (cache.ContainsKey(track.Key)) return;
             lookupError = null;
-            Remember(track.Key, lyrics);
+            Remember(track.Key, lyrics, DateTime.UtcNow);
             if (latestTrack != null && latestTrack.Key == track.Key) SetTrack(latestTrack, lyrics);
         }
         catch (WebException error)
@@ -148,10 +182,24 @@ internal sealed class SyncedLyrics
         finally { lookupPending = false; Notify(); }
     }
 
-    private void Remember(string key, List<Line> lyrics)
+    internal bool TryGetCachedLyrics(string key, DateTime now, out List<Line> lyrics)
+    {
+        lyrics = null;
+        CachedLyrics entry;
+        if (!cache.TryGetValue(key, out entry)) return false;
+        if (entry.Expires <= now)
+        {
+            cache.Remove(key);
+            return false;
+        }
+        lyrics = entry.Lines;
+        return true;
+    }
+
+    internal void Remember(string key, List<Line> lyrics, DateTime now)
     {
         if (cache.Count >= 64 && !cache.ContainsKey(key)) cache.Clear();
-        cache[key] = lyrics;
+        cache[key] = new CachedLyrics { Lines = lyrics, Expires = lyrics == null ? now.AddMinutes(1) : DateTime.MaxValue };
     }
 
     internal bool Import(string key, string path)
@@ -172,7 +220,7 @@ internal sealed class SyncedLyrics
                 else File.Move(temporary, target);
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
-            Remember(key, lyrics);
+            Remember(key, lyrics, DateTime.UtcNow);
             SetTrack(latestTrack, lyrics);
             return true;
         }

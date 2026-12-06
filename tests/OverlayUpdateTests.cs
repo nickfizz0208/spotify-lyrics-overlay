@@ -319,6 +319,48 @@ internal static class OverlayUpdateTests
     private static extern Microsoft.Win32.SafeHandles.SafeFileHandle OpenStream(string name, uint access,
         uint share, IntPtr security, uint disposition, uint attributes, IntPtr template);
 
+    private static void CheckTrackChanges()
+    {
+        var sync = new SyncedLyrics();
+        var now = DateTimeOffset.UtcNow;
+        var previous = new SyncedLyrics.Track
+        {
+            Title = "First", Artist = "Artist", Album = "Album", Position = 179, Duration = 180,
+            Updated = now.AddSeconds(-1), Playing = true, Rate = 1,
+        };
+        var next = new SyncedLyrics.Track
+        {
+            Title = "Second", Artist = "Artist", Album = "Album", Position = 179, Duration = 180,
+            Updated = previous.Updated, Playing = true, Rate = 1,
+        };
+        Assert(sync.AcceptTimeline(previous), "accept the initial Spotify track");
+        Assert(!sync.AcceptTimeline(null) && !sync.AcceptTimeline(next) && !sync.AcceptTimeline(next),
+            "do not look up the new title with the previous song's timeline, even after a transient empty sample");
+        next.Updated = now;
+        next.Position = 0;
+        next.Duration = 210;
+        Assert(sync.AcceptTimeline(next), "accept the new song as soon as its timeline is updated");
+
+        sync = new SyncedLyrics();
+        var earlyTimeline = new SyncedLyrics.Track
+        {
+            Title = previous.Title, Artist = previous.Artist, Album = previous.Album, Position = 0, Duration = 210,
+            Updated = now, Playing = true, Rate = 1,
+        };
+        Assert(sync.AcceptTimeline(previous) && sync.AcceptTimeline(earlyTimeline) && sync.AcceptTimeline(next),
+            "accept new metadata even when the timeline reset arrives first");
+
+        var lyrics = SyncedLyrics.Parse("[00:04.00]First");
+        System.Collections.Generic.List<SyncedLyrics.Line> cached;
+        sync.Remember(next.Key, null, now.UtcDateTime);
+        Assert(sync.TryGetCachedLyrics(next.Key, now.UtcDateTime.AddSeconds(59), out cached) && cached == null &&
+            !sync.TryGetCachedLyrics(next.Key, now.UtcDateTime.AddMinutes(1), out cached),
+            "retry a missing lyric lookup after its cooldown instead of remembering the miss until exit");
+        sync.Remember(next.Key, lyrics, now.UtcDateTime.AddMinutes(1));
+        Assert(sync.TryGetCachedLyrics(next.Key, now.UtcDateTime.AddMinutes(2), out cached) && cached == lyrics,
+            "keep a successful lyric lookup cached");
+    }
+
     private static void CheckLyricsTransitions()
     {
         var lyrics = SyncedLyrics.Parse("[00:00.00]\n[00:04.00]First\n[00:08.00]Second\n" +
@@ -471,6 +513,12 @@ internal static class OverlayUpdateTests
     private static int Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
+        if (args.Length == 1 && args[0] == "--check-lyrics")
+        {
+            CheckTrackChanges();
+            CheckLyricsTransitions();
+            return 0;
+        }
         if (args.Length == 1 && args[0] == "--check-current")
         {
             RunWindowsForms(async delegate
@@ -499,6 +547,7 @@ internal static class OverlayUpdateTests
             CheckReplace(folder, windows);
             if (windows)
             {
+                CheckTrackChanges();
                 CheckLyricsTransitions();
                 CheckUpdateFeedback();
                 CheckPendingNotification();
