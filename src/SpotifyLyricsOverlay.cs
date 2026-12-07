@@ -67,6 +67,7 @@ internal sealed class Overlay : Form
     private readonly IntPtr testSource;
     private readonly ToolStripMenuItem syncStatus;
     private bool hasFrame;
+    private bool retryFrame;
     private bool hotkey;
     private readonly Native.MouseHookCallback mouseCallback;
     private IntPtr mouseHook;
@@ -335,11 +336,16 @@ internal sealed class Overlay : Form
     private void UpdateSyncedFrame()
     {
         if (IsDisposed) return;
-        syncStatus.Text = syncedLyrics.Status;
+        syncStatus.Text = retryFrame && syncedLyrics.LineIndex != SyncedLyrics.Hidden
+            ? "已載入歌詞，正在重新顯示字幕…" : syncedLyrics.Status;
         if (!Visible || adjusting) return;
         bool changedTrack = shownSyncedTrack != syncedLyrics.Lines;
         int line = syncedLyrics.LineIndex;
-        if (!changedTrack && line == shownSyncedLine) return;
+        if (!changedTrack && line == shownSyncedLine)
+        {
+            if (retryFrame) DrawFrame();
+            return;
+        }
 
         long difference = (long)line - shownSyncedLine;
         bool adjacent = !changedTrack && line >= 0 && shownSyncedLine >= 0 && Math.Abs(difference) == 1;
@@ -425,8 +431,9 @@ internal sealed class Overlay : Form
         if (!Visible || (!hasFrame && shownFrame == null)) return;
         float scale = TextScales[textSize];
         Bitmap visibleFrame = opacity == 0 ? null : shownFrame;
-        if (!LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
-            scale, shadowStyle == 1, true, opacity)) return;
+        retryFrame = !LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
+            scale, shadowStyle == 1, true, opacity);
+        if (retryFrame) return;
         hasFrame = visibleFrame != null;
         if (!hasFrame)
         {

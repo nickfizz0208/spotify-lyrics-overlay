@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -78,6 +78,7 @@ internal sealed class SyncedLyrics
         internal string Title, Artist, Album;
         internal double Position, Duration;
         internal DateTimeOffset Updated;
+        internal DateTimeOffset PositionTime;
         internal bool Playing;
         internal double Rate;
         internal string Song { get { return Title + "\n" + Artist + "\n" + Album; } }
@@ -126,23 +127,33 @@ internal sealed class SyncedLyrics
     {
         // Windows can expose the next song's metadata while the timeline still belongs to the old song.
         bool newSong = track != null && lastAcceptedTrack != null && track.Song != lastAcceptedTrack.Song;
-        bool recentRestart = track != null && track.Updated == timelineRestarted &&
+        bool sameStamp = track != null && lastAcceptedTrack != null && track.Updated == lastAcceptedTrack.Updated;
+        bool positionChanged = sameStamp && track.Position != lastAcceptedTrack.Position;
+        bool resetWithOldStamp = positionChanged && track.Position <= 2 && lastAcceptedTrack.Position - track.Position >= 3;
+        bool recentRestart = sameStamp &&
             (DateTimeOffset.UtcNow - timelineRestarted).TotalSeconds < 3;
         waitingForTimeline = newSong && track.Updated <= lastAcceptedTrack.Updated &&
-            !recentRestart;
+            !recentRestart && !resetWithOldStamp;
         if (track == null || waitingForTimeline)
         {
             SetTrack(null, null);
             return false;
         }
 
+        // Some reports move the position but retain the timestamp of the previous position.
+        // Anchor that position once and keep advancing between identical polls.
+        track.PositionTime = sameStamp
+            ? (positionChanged ? DateTimeOffset.UtcNow : lastAcceptedTrack.PositionTime)
+            : track.Updated;
+
         // The opposite ordering also occurs. Keep a recent reset available for the matching metadata.
         if (newSong) timelineRestarted = default(DateTimeOffset);
+        else if (resetWithOldStamp) timelineRestarted = DateTimeOffset.UtcNow;
         else if (lastAcceptedTrack != null && track.Updated > lastAcceptedTrack.Updated)
         {
             double previousPosition = lastAcceptedTrack.Position;
             if (lastAcceptedTrack.Playing)
-                previousPosition += (track.Updated - lastAcceptedTrack.Updated).TotalSeconds * lastAcceptedTrack.Rate;
+                previousPosition += Math.Max(0, (track.Updated - lastAcceptedTrack.PositionTime).TotalSeconds) * lastAcceptedTrack.Rate;
             timelineRestarted = track.Position <= 2 && previousPosition - track.Position >= 3
                 ? track.Updated : default(DateTimeOffset);
         }
@@ -267,7 +278,7 @@ internal sealed class SyncedLyrics
         bool isPlaying = track != null && track.Playing;
         if (isPlaying && lyrics != null)
         {
-            double elapsed = (DateTimeOffset.UtcNow - track.Updated).TotalSeconds;
+            double elapsed = (DateTimeOffset.UtcNow - track.PositionTime).TotalSeconds;
             double position = track.Position + Math.Max(0, elapsed) * track.Rate;
             if (track.Duration > 0) position = Math.Min(position, track.Duration);
             nextIndex = DisplayIndex(lyrics, position, track.Duration);

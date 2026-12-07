@@ -350,6 +350,29 @@ internal static class OverlayUpdateTests
         Assert(sync.AcceptTimeline(previous) && sync.AcceptTimeline(earlyTimeline) && sync.AcceptTimeline(next),
             "accept new metadata even when the timeline reset arrives first");
 
+        sync = new SyncedLyrics();
+        previous.Updated = now.AddMinutes(-10);
+        next.Updated = previous.Updated;
+        Assert(sync.AcceptTimeline(previous) && sync.AcceptTimeline(next) &&
+            next.PositionTime >= now, "anchor a new song at its observed reset despite an unchanged timestamp");
+        var progress = new SyncedLyrics.Track
+        {
+            Title = next.Title, Artist = next.Artist, Album = next.Album, Position = 4, Duration = next.Duration,
+            Updated = next.Updated, Playing = true, Rate = 1,
+        };
+        Assert(sync.AcceptTimeline(progress) && progress.PositionTime >= now,
+            "anchor updated position without adding the age of a stale timestamp");
+        var anchor = progress.PositionTime;
+        Assert(sync.AcceptTimeline(progress) && progress.PositionTime == anchor,
+            "keep the clock advancing between identical position samples");
+        var fresh = new SyncedLyrics.Track
+        {
+            Title = next.Title, Artist = next.Artist, Album = next.Album, Position = 6, Duration = next.Duration,
+            Updated = DateTimeOffset.UtcNow, Playing = true, Rate = 1,
+        };
+        Assert(sync.AcceptTimeline(fresh) && fresh.PositionTime == fresh.Updated,
+            "resume using the provider timestamp when it updates");
+
         var lyrics = SyncedLyrics.Parse("[00:04.00]First");
         System.Collections.Generic.List<SyncedLyrics.Line> cached;
         sync.Remember(next.Key, null, now.UtcDateTime);
