@@ -21,7 +21,9 @@ using Size = System.Drawing.Size;
 
 internal sealed class SyncedLyrics
 {
-    private static readonly Regex TimeTag = new Regex(@"\[(\d{1,4}):([0-5]?\d)(?:\.(\d{1,3}))?\]", RegexOptions.Compiled);
+    private const string Timestamp = @"([0-9]{1,4}):([0-5]?[0-9])(?:[.,:]([0-9]{1,3}))?";
+    private static readonly Regex TimeTag = new Regex(@"\[" + Timestamp + @"\]", RegexOptions.Compiled);
+    private static readonly Regex WordTag = new Regex("<" + Timestamp + ">");
     private static readonly Regex OffsetTag = new Regex(@"\[offset:\s*([+-]?\d+)\]", RegexOptions.IgnoreCase);
     private static readonly Regex ArtistSeparator = new Regex(@",\s*|;\s*|\s+(?:feat\.?|ft\.?)\s+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -146,6 +148,7 @@ internal sealed class SyncedLyrics
     internal void Resync()
     {
         reconnect = true;
+        timeline.Resync();
         nextRead = retryAfter = DateTime.MinValue;
         unavailable = false;
         lookupError = null;
@@ -223,7 +226,8 @@ internal sealed class SyncedLyrics
         try
         {
             // Imported LRCs remain available offline and during a server cooldown.
-            List<Line> lyrics = await Task.Run(() => readLocal(key), token);
+            List<Line> lyrics = await Task.Run(() => readLocal(key) ??
+                (track.Length > 0 ? readLocal(track.Song + "\n0") : null), token);
             if (lyrics == null)
             {
                 if (DateTime.UtcNow < serviceRetryAfter)
@@ -387,8 +391,16 @@ internal sealed class SyncedLyrics
         title = track == null ? null : track.Title;
         artist = track == null ? null : track.Artist;
         if (changedTrack)
-            lyricFont = ChooseFont(title + "\n" + artist + (lyrics == null ? "" :
-                "\n" + string.Join("\n", lyrics.Select(line => line.Text))));
+        {
+            var sample = new StringBuilder().AppendLine(title).AppendLine(artist);
+            if (lyrics != null)
+                foreach (var row in lyrics)
+                {
+                    if (sample.Length >= 8192) break;
+                    sample.Append(row.Text, 0, Math.Min(row.Text.Length, 8192 - sample.Length));
+                }
+            lyricFont = ChooseFont(sample.ToString());
+        }
         Lines = lyrics;
         index = nextIndex;
         Notify();
@@ -402,16 +414,25 @@ internal sealed class SyncedLyrics
     private Track ReadSpotify()
     {
         if (manager == null) manager = Await(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
-        var session = manager.GetSessions().FirstOrDefault(candidate =>
-            candidate.SourceAppUserModelId.IndexOf("spotify", StringComparison.OrdinalIgnoreCase) >= 0);
+        GlobalSystemMediaTransportControlsSession session = null;
+        GlobalSystemMediaTransportControlsSessionPlaybackInfo playback = null;
+        foreach (var candidate in manager.GetSessions())
+        {
+            if (candidate.SourceAppUserModelId.IndexOf("spotify", StringComparison.OrdinalIgnoreCase) < 0) continue;
+            var info = candidate.GetPlaybackInfo();
+            if (info == null || info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed ||
+                info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped) continue;
+            if (session != null && info.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                continue;
+            session = candidate;
+            playback = info;
+            if (info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing) break;
+        }
         if (session == null) return null;
         var properties = Await(session.TryGetMediaPropertiesAsync());
         var timeline = session.GetTimelineProperties();
-        var playback = session.GetPlaybackInfo();
-        if (properties == null || timeline == null || playback == null ||
-            string.IsNullOrWhiteSpace(properties.Title) || string.IsNullOrWhiteSpace(properties.Artist) ||
-            playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed ||
-            playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped) return null;
+        if (properties == null || timeline == null || string.IsNullOrWhiteSpace(properties.Title) ||
+            string.IsNullOrWhiteSpace(properties.Artist)) return null;
         double duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;
         return new Track
         {
@@ -445,11 +466,21 @@ internal sealed class SyncedLyrics
     {
         string titleQuery = "track_name=" + Uri.EscapeDataString(track.Title);
         string signature = titleQuery + "&artist_name=" + Uri.EscapeDataString(track.Artist);
-        if (track.Album.Length > 0) signature += "&album_name=" + Uri.EscapeDataString(track.Album);
+        if (!string.IsNullOrEmpty(track.Album)) signature += "&album_name=" + Uri.EscapeDataString(track.Album);
         if (track.Length >= 1 && track.Length <= 3600)
         {
             signature += "&duration=" + Math.Round(track.Length).ToString(CultureInfo.InvariantCulture);
-            Record exact = Get<Record>("/get?" + signature);
+            Record exact = null;
+            try { exact = Get<Record>("/get?" + signature); }
+            catch (WebException error)
+            {
+                // An incomplete signature or slow exact match need not prevent
+                // the catalog search. Leave service-wide failures to the backoff.
+                var status = error as RequestStatusException;
+                if (error.Status != WebExceptionStatus.Timeout &&
+                    (status == null || status.StatusCode != HttpStatusCode.BadRequest ||
+                     !string.IsNullOrEmpty(status.RetryAfter))) throw;
+            }
             token.ThrowIfCancellationRequested();
             List<Line> lyrics = BestLyrics(new[] { exact }, track.Title, track.Artist, track.Album, track.Length);
             if (lyrics != null) return lyrics;
@@ -529,12 +560,13 @@ internal sealed class SyncedLyrics
         Match adjustment = OffsetTag.Match(lyrics);
         if (adjustment.Success) int.TryParse(adjustment.Groups[1].Value, out offset);
         var result = new List<Line>();
-        foreach (string entry in lyrics.Split('\n'))
+        foreach (string entry in lyrics.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
         {
             MatchCollection tags = TimeTag.Matches(entry);
             if (tags.Count == 0) continue;
             Match last = tags[tags.Count - 1];
-            string text = entry.Substring(last.Index + last.Length).Trim();
+            string text = WordTag.Replace(entry.Substring(last.Index + last.Length), "")
+                .Replace("\u200b", "").Replace("\ufeff", "").Trim();
             foreach (Match tag in tags)
             {
                 double seconds = double.Parse(tag.Groups[1].Value, CultureInfo.InvariantCulture) * 60 +
@@ -543,7 +575,11 @@ internal sealed class SyncedLyrics
                 result.Add(new Line { Seconds = Math.Max(0, seconds + offset / 1000.0), Text = text });
             }
         }
-        return result.Any(line => line.Text.Length > 0) ? result.OrderBy(line => line.Seconds).ToList() : null;
+        if (!result.Any(line => line.Text.Length > 0)) return null;
+        // When timestamps collide, a trailing empty marker must not hide a sung line.
+        return result.GroupBy(line => line.Seconds)
+            .Select(group => group.LastOrDefault(line => line.Text.Length > 0) ?? group.First())
+            .OrderBy(line => line.Seconds).ToList();
     }
 
     internal static int FindLine(List<Line> lines, double position)
@@ -626,7 +662,16 @@ internal sealed class SyncedLyrics
 
     private static Bitmap RenderRows(Size size, string[] text, float textScale, bool intro, string family)
     {
+        // Bound work on very long imported lines. Always leave the active row
+        // readable even if one of its neighbours would otherwise shrink it to zero.
+        for (int i = 0; i < text.Length; i++)
+            if (text[i].Length > 1024)
+            {
+                int limit = char.IsHighSurrogate(text[i][1023]) ? 1023 : 1024;
+                text[i] = text[i].Substring(0, limit) + "…";
+            }
         int requested = (int)Math.Round(Math.Max(16, Math.Min(32, size.Height / 12f)) * 1.25f * textScale);
+        int minimum = Math.Min(requested, 12);
         FontStyle weight = family == "Yu Gothic UI" || family == "Microsoft JhengHei UI" || family == "Malgun Gothic"
             ? FontStyle.Bold : FontStyle.Regular;
         using (var measuring = new Bitmap(1, 1))
@@ -661,10 +706,17 @@ internal sealed class SyncedLyrics
                         artistTop = 3 + titleHeight + 5;
                         height = artistTop + artistHeight + 6;
                     }
+                    bool trim = !intro && pixels == minimum && width > size.Width - 8;
+                    if (trim)
+                    {
+                        width = size.Width - 8;
+                        format.Trimming = StringTrimming.EllipsisCharacter;
+                    }
                     if (width > size.Width - 8 || height > size.Height - 8)
                     {
                         double fit = Math.Min((size.Width - 8.0) / width, (size.Height - 8.0) / height);
-                        pixels = intro ? pixels - 1 : Math.Min(pixels - 1, (int)(pixels * fit));
+                        int fitted = Math.Min(pixels - 1, (int)(pixels * fit));
+                        pixels = intro ? pixels - 1 : (pixels > minimum ? Math.Max(minimum, fitted) : fitted);
                         continue;
                     }
                     var frame = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
@@ -683,8 +735,14 @@ internal sealed class SyncedLyrics
                         {
                             int padding = (int)Math.Round((slot - primary.GetHeight(graphics)) / 2);
                             for (int i = 0; i < text.Length; i++)
-                                graphics.DrawString(text[i], primary, i == 1 ? Brushes.White : dim,
-                                    new PointF(6, i * slot + padding), format);
+                            {
+                                Brush brush = i == 1 ? Brushes.White : dim;
+                                int top = i * slot + padding;
+                                if (trim)
+                                    graphics.DrawString(text[i], primary, brush,
+                                        new RectangleF(6, top, width - 12, slot - padding), format);
+                                else graphics.DrawString(text[i], primary, brush, new PointF(6, top), format);
+                            }
                         }
                     }
                     return frame;

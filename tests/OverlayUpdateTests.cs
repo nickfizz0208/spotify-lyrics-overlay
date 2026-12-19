@@ -518,6 +518,93 @@ internal static class OverlayUpdateTests
         });
     }
 
+    private static bool CenterHasInk(System.Drawing.Bitmap frame)
+    {
+        if (frame == null) return false;
+        for (int y = frame.Height / 3; y < frame.Height * 2 / 3; y++)
+            for (int x = 0; x < frame.Width; x++)
+                if (frame.GetPixel(x, y).A > 64) return true;
+        return false;
+    }
+
+    private static void CheckLoadedLyrics()
+    {
+        var rows = SyncedLyrics.Parse("[00:01.00]<00:01.10>一<00:01.50>句\r[00:01,00]\u200b\r" +
+            "[00:05.00]\r[00:08.00][00:11.00]Next");
+        Assert(rows.Count == 4 && rows[0].Text == "一句" && rows[2].Text == "Next" && rows[3].Text == "Next",
+            "same-time blanks do not erase enhanced LRC text, repeated timestamps remain separate");
+        Assert(SyncedLyrics.DisplayIndex(rows, 1.1, 15) == 0 &&
+            SyncedLyrics.DisplayIndex(rows, 5, 15) == SyncedLyrics.Hidden &&
+            SyncedLyrics.DisplayIndex(rows, 8, 15) == 2, "preserve genuine instrumental markers");
+        var track = Sample("Long", 1, DateTimeOffset.UtcNow);
+        var sync = new SyncedLyrics();
+        var longLines = SyncedLyrics.Parse("[00:00]" + new string('歌', 1700) + "\n[00:08]Visible");
+        sync.Remember(track.Key, longLines, DateTime.UtcNow);
+        sync.ApplyTrack(track).GetAwaiter().GetResult();
+        using (var frame = sync.Render(new System.Drawing.Size(300, 150), 1.25f))
+            Assert(CenterHasInk(frame) && frame.Width <= 300 && frame.Height <= 150,
+                "a long active line still paints nontransparent text at minimum window size");
+        sync.Tick(track.Updated.AddSeconds(9));
+        using (var frame = sync.Render(new System.Drawing.Size(300, 150), 1.25f))
+            Assert(CenterHasInk(frame), "an oversized previous row cannot blank the current line");
+
+        var now = DateTimeOffset.UtcNow;
+        var clock = new SpotifyTimeline();
+        clock.Accept(Sample("Repeat", 0, now), now);
+        var loop = Sample("Repeat", 0, now.AddSeconds(180));
+        Assert(clock.Accept(loop, now.AddSeconds(180)) && loop.PositionAt(now.AddSeconds(181)) == 1,
+            "a fresh start at the same position restarts a finished song");
+        clock.Resync();
+        var forced = Sample("Repeat", 0, loop.Updated);
+        Assert(clock.Accept(forced, now.AddSeconds(380)) && forced.PositionAt(now.AddSeconds(381)) == 1,
+            "resync repairs a frozen clock that already passed the end");
+        clock = new SpotifyTimeline();
+        clock.Accept(Sample("A", 175, now), now);
+        Assert(!clock.Accept(Sample("B", 175, now, 210), now) &&
+            !clock.Accept(null, now.AddSeconds(1)) && !clock.Waiting, "a changed duration alone cannot validate the old position");
+        var recovered = Sample("B", 175, now, 210);
+        Assert(clock.Accept(recovered, now.AddSeconds(2)) && recovered.Estimated && recovered.PositionAt(now.AddSeconds(2)) == 2,
+            "an empty poll does not reset the two-second recovery timer");
+    }
+
+    private static void CheckRepeatedSongLookup()
+    {
+        RunWindowsForms(async delegate
+        {
+            using (var started = new ManualResetEventSlim())
+            using (var release = new ManualResetEventSlim())
+            {
+                int attempts = 0;
+                var oldRows = SyncedLyrics.Parse("[00:00]obsolete");
+                var currentRows = SyncedLyrics.Parse("[00:00]current");
+                var sync = new SyncedLyrics((track, token) =>
+                {
+                    if (Interlocked.Increment(ref attempts) == 1)
+                    {
+                        started.Set();
+                        if (!release.Wait(6000)) throw new TimeoutException();
+                        return oldRows;
+                    }
+                    return currentRows;
+                }, key => null);
+                var now = DateTimeOffset.UtcNow;
+                var first = sync.ApplyTrack(Sample("A", 150, now));
+                try
+                {
+                    Assert(await Task.Run(() => started.Wait(3000)), "slow A is in flight before A-B-A");
+                    await sync.ApplyTrack(Sample("A", 151, now));
+                    Assert(attempts == 1, "skip duplicate lookups for the same song while one is pending");
+                    await sync.ApplyTrack(Sample("B", 0, now.AddMilliseconds(1), 230));
+                    await sync.ApplyTrack(Sample("A", 1, now.AddMilliseconds(2)));
+                }
+                finally { release.Set(); }
+                await first;
+                Assert(attempts == 3 && sync.Lines == currentRows && sync.LineIndex == 0,
+                    "late successful A cannot replace the new A after A-B-A");
+            }
+        });
+    }
+
     private static async Task WaitForFrame(Overlay overlay, bool visible, string behavior)
     {
         var wait = Stopwatch.StartNew();
@@ -701,17 +788,24 @@ internal static class OverlayUpdateTests
         if (failure != null) throw failure;
     }
 
+    private static void CheckAllLyrics()
+    {
+        CheckTrackChanges();
+        CheckPlaybackClock();
+        CheckLyricsTransitions();
+        CheckLoadedLyrics();
+        CheckLyricsRequests();
+        CheckRepeatedSongLookup();
+        CheckOverlayFrames();
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-lyrics")
         {
-            CheckTrackChanges();
-            CheckPlaybackClock();
-            CheckLyricsTransitions();
-            CheckLyricsRequests();
-            CheckOverlayFrames();
+            CheckAllLyrics();
             return 0;
         }
         if (args.Length == 1 && args[0] == "--check-current")
@@ -742,11 +836,7 @@ internal static class OverlayUpdateTests
             CheckReplace(folder, windows);
             if (windows)
             {
-                CheckTrackChanges();
-                CheckPlaybackClock();
-                CheckLyricsTransitions();
-                CheckLyricsRequests();
-                CheckOverlayFrames();
+                CheckAllLyrics();
                 CheckUpdateFeedback();
                 CheckPendingNotification();
                 CheckWindows(args[0]);

@@ -9,15 +9,18 @@ internal sealed class SpotifyTimeline
     private Track previous;
     private string pendingSong;
     private DateTimeOffset pendingSince, restartedAt;
-    internal bool Waiting { get { return pendingSong != null; } }
+    private bool refreshAnchor;
+    internal bool Waiting { get; private set; }
+
+    internal void Resync()
+    {
+        refreshAnchor = true;
+    }
 
     internal bool Accept(Track track, DateTimeOffset now)
     {
-        if (track == null)
-        {
-            pendingSong = null;
-            return false;
-        }
+        Waiting = false;
+        if (track == null) return false;
 
         if (!(track.Rate > 0) || double.IsInfinity(track.Rate)) track.Rate = 1;
         bool changed = previous != null && (track.Title != previous.Title || track.Artist != previous.Artist ||
@@ -28,13 +31,16 @@ internal sealed class SpotifyTimeline
         bool reset = previous != null && !samePosition && track.Position <= 2 &&
             previous.PositionAt(now) - track.Position >= 3;
         bool earlyReset = sameStamp && (now - restartedAt).TotalSeconds < 3;
+        bool expired = !changed && previous != null && previous.Length > 0 &&
+            previous.PositionAt(now) >= previous.Length && track.Position < previous.Length;
+        bool restartClock = expired && (refreshAnchor || (track.Updated > previous.Updated && track.Position <= 2));
 
         // A near-identical sample can still be the previous song even if Windows
         // has just refreshed its timestamp. Never query with that song's duration.
         bool oldTimeline = changed && !earlyReset && !reset &&
             ((track.Updated <= previous.Updated && track.Duration == previous.Duration &&
               Math.Abs(track.Position - previous.Position) < 3) ||
-             (sameValues && track.Position > 2));
+             (samePosition && track.Position > 2 && (sameValues || sameStamp)));
         if (oldTimeline)
         {
             if (pendingSong != track.Song)
@@ -42,20 +48,24 @@ internal sealed class SpotifyTimeline
                 pendingSong = track.Song;
                 pendingSince = now;
             }
-            if ((now - pendingSince).TotalSeconds < GraceSeconds) return false;
+            if ((now - pendingSince).TotalSeconds < GraceSeconds)
+            {
+                Waiting = true;
+                return false;
+            }
         }
         pendingSong = null;
 
         // If Windows stays frozen, start at the observed song change with unknown
         // duration. The next distinct timeline replaces this estimate immediately.
-        track.Estimated = oldTimeline || (!changed && sameValues && previous.Estimated &&
-            (sameStamp || track.Position > 2));
+        track.Estimated = oldTimeline || (!changed && samePosition && previous.Estimated &&
+            ((sameValues && sameStamp) || track.Position > 2));
         if (oldTimeline)
         {
             track.Anchor = 0;
             track.PositionTime = track.Playing ? pendingSince : now;
         }
-        else if (!changed && samePosition && track.Estimated == previous.Estimated &&
+        else if ((!changed || earlyReset) && !restartClock && samePosition && track.Estimated == previous.Estimated &&
             (sameStamp || (track.Playing && previous.Playing)))
         {
             if (track.Playing == previous.Playing && track.Rate == previous.Rate)
@@ -77,6 +87,7 @@ internal sealed class SpotifyTimeline
             // A stale timestamp can already put the very first poll past the
             // outro. Re-anchor only once, never once per unchanged sample.
             if (sameStamp || track.Updated.Year < 2000 || track.Updated > now ||
+                (previous != null && track.Updated < previous.Updated) ||
                 (track.Duration > 0 && track.Position < track.Duration && track.PositionAt(now) >= track.Duration))
                 track.PositionTime = now;
         }
@@ -84,6 +95,7 @@ internal sealed class SpotifyTimeline
         if (changed) restartedAt = default(DateTimeOffset);
         else if (reset) restartedAt = now;
         else if (!samePosition && track.Position > 2) restartedAt = default(DateTimeOffset);
+        refreshAnchor = false;
         previous = track;
         return true;
     }
