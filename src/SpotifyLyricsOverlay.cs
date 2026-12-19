@@ -63,7 +63,7 @@ internal sealed class Overlay : Form
     private const int FadeInMilliseconds = 330;
     private const int FadeOutMilliseconds = 440;
     private const int ReplacementFadeMilliseconds = 170;
-    private readonly SyncedLyrics syncedLyrics = new SyncedLyrics();
+    private readonly SyncedLyrics syncedLyrics;
     private readonly IntPtr testSource;
     private readonly ToolStripMenuItem syncStatus;
     private bool hasFrame;
@@ -82,9 +82,10 @@ internal sealed class Overlay : Form
     private static readonly float[] TextScales = { 0.8f, 1f, 1.25f };
     private int textSize = 1, shadowStyle;
 
-    internal Overlay(IntPtr testSource, string[] args)
+    internal Overlay(IntPtr testSource, string[] args, SyncedLyrics source = null)
     {
         this.testSource = testSource;
+        syncedLyrics = source ?? new SyncedLyrics();
         mouseCallback = HandleMouseHook;
         Text = "Spotify 歌詞浮窗";
         FormBorderStyle = FormBorderStyle.None;
@@ -114,6 +115,7 @@ internal sealed class Overlay : Form
         menu.Items.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
         syncStatus = new ToolStripMenuItem(syncedLyrics.Status) { Enabled = false };
         menu.Items.Add(syncStatus);
+        menu.Items.Add("重新同步並顯示歌詞", null, delegate { ResyncLyrics(); });
         menu.Items.Add("為目前歌曲匯入 LRC", null, delegate { ImportLyrics(); });
         menu.Items.Add("結束", null, delegate { Close(); });
         using (var iconStream = typeof(Overlay).Assembly.GetManifestResourceStream("SpotifyLyricsOverlay.ico"))
@@ -127,6 +129,7 @@ internal sealed class Overlay : Form
         tray.DoubleClick += delegate { ToggleVisibility(); };
         Shown += delegate
         {
+            if (testSource != IntPtr.Zero) { UpdateOverlay(); return; }
             hotkey = Native.RegisterHotKey(Handle, 1, 0x4003, (uint)Keys.L);
             const int lowLevelMouse = 14;
             mouseHook = Native.SetWindowsHookEx(lowLevelMouse, mouseCallback, Native.GetModuleHandle(null), 0);
@@ -278,12 +281,21 @@ internal sealed class Overlay : Form
     {
         base.OnHandleCreated(args);
         LyricsFrame.Present(Handle, ClientSize, null);
+        retryFrame = shownFrame != null;
     }
 
     protected override void WndProc(ref Message message)
     {
         if (message.Msg == 0x0312 && message.WParam.ToInt32() == 1) ToggleVisibility();
         base.WndProc(ref message);
+        const int displayChange = 0x007e, compositionChange = 0x031e, powerBroadcast = 0x0218;
+        if (message.Msg == displayChange || message.Msg == compositionChange ||
+            (message.Msg == powerBroadcast && message.WParam.ToInt64() == 18))
+        {
+            // The layered surface can be lost without a change to the current lyric.
+            retryFrame = shownFrame != null;
+            if (message.Msg == powerBroadcast) syncedLyrics.Resync();
+        }
     }
 
     private void ToggleVisibility()
@@ -292,15 +304,26 @@ internal sealed class Overlay : Form
         {
             Hide();
             ClearFrame();
+            UpdateSyncedFrame();
         }
         else { Show(); UpdateOverlay(); }
+    }
+
+    internal bool HasVisibleLyrics { get { return Visible && hasFrame && !lyricHitArea.IsEmpty; } }
+
+    internal void ResyncLyrics()
+    {
+        syncedLyrics.Resync();
+        if (!Visible) Show();
+        ClearFrame();
+        UpdateOverlay();
     }
 
     private void UpdateOverlay()
     {
         if (!Visible || IsDisposed || adjusting) return;
         if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
-        timer.Interval = syncedLyrics.IsPlaying ? 150 : 750;
+        timer.Interval = syncedLyrics.Tick(DateTimeOffset.UtcNow);
         UpdateSyncedFrame();
     }
 
@@ -330,13 +353,14 @@ internal sealed class Overlay : Form
         ReplaceFrame(null, 0);
         lyricHitArea = Rectangle.Empty;
         shownSyncedLine = SyncedLyrics.Hidden;
+        retryFrame = false;
         if (hasFrame && LyricsFrame.Present(Handle, ClientSize, null)) hasFrame = false;
     }
 
     private void UpdateSyncedFrame()
     {
         if (IsDisposed) return;
-        syncStatus.Text = retryFrame && syncedLyrics.LineIndex != SyncedLyrics.Hidden
+        syncStatus.Text = !Visible ? "浮窗已隱藏" : retryFrame && syncedLyrics.LineIndex != SyncedLyrics.Hidden
             ? "已載入歌詞，正在重新顯示字幕…" : syncedLyrics.Status;
         if (!Visible || adjusting) return;
         bool changedTrack = shownSyncedTrack != syncedLyrics.Lines;
@@ -507,6 +531,8 @@ internal sealed class Overlay : Form
 
     protected override void OnFormClosed(FormClosedEventArgs args)
     {
+        syncedLyrics.Changed -= UpdateSyncedFrame;
+        syncedLyrics.Resync();
         timer.Stop();
         timer.Dispose();
         if (mouseHook != IntPtr.Zero) Native.UnhookWindowsHookEx(mouseHook);
