@@ -1,0 +1,90 @@
+using System;
+using Track = SyncedLyrics.Track;
+
+// Spotify's metadata, playback state and timeline are not an atomic snapshot.
+// Keep raw Windows values for comparison and a separate anchor for the lyric clock.
+internal sealed class SpotifyTimeline
+{
+    private const double GraceSeconds = 2;
+    private Track previous;
+    private string pendingSong;
+    private DateTimeOffset pendingSince, restartedAt;
+    internal bool Waiting { get { return pendingSong != null; } }
+
+    internal bool Accept(Track track, DateTimeOffset now)
+    {
+        if (track == null)
+        {
+            pendingSong = null;
+            return false;
+        }
+
+        if (!(track.Rate > 0) || double.IsInfinity(track.Rate)) track.Rate = 1;
+        bool changed = previous != null && (track.Title != previous.Title || track.Artist != previous.Artist ||
+            (track.Album != previous.Album && !string.IsNullOrEmpty(track.Album) && !string.IsNullOrEmpty(previous.Album)));
+        bool sameStamp = previous != null && track.Updated == previous.Updated;
+        bool samePosition = previous != null && track.Position == previous.Position;
+        bool sameValues = samePosition && track.Duration == previous.Duration;
+        bool reset = previous != null && !samePosition && track.Position <= 2 &&
+            previous.PositionAt(now) - track.Position >= 3;
+        bool earlyReset = sameStamp && (now - restartedAt).TotalSeconds < 3;
+
+        // A near-identical sample can still be the previous song even if Windows
+        // has just refreshed its timestamp. Never query with that song's duration.
+        bool oldTimeline = changed && !earlyReset && !reset &&
+            ((track.Updated <= previous.Updated && track.Duration == previous.Duration &&
+              Math.Abs(track.Position - previous.Position) < 3) ||
+             (sameValues && track.Position > 2));
+        if (oldTimeline)
+        {
+            if (pendingSong != track.Song)
+            {
+                pendingSong = track.Song;
+                pendingSince = now;
+            }
+            if ((now - pendingSince).TotalSeconds < GraceSeconds) return false;
+        }
+        pendingSong = null;
+
+        // If Windows stays frozen, start at the observed song change with unknown
+        // duration. The next distinct timeline replaces this estimate immediately.
+        track.Estimated = oldTimeline || (!changed && sameValues && previous.Estimated &&
+            (sameStamp || track.Position > 2));
+        if (oldTimeline)
+        {
+            track.Anchor = 0;
+            track.PositionTime = track.Playing ? pendingSince : now;
+        }
+        else if (!changed && samePosition && track.Estimated == previous.Estimated &&
+            (sameStamp || (track.Playing && previous.Playing)))
+        {
+            if (track.Playing == previous.Playing && track.Rate == previous.Rate)
+            {
+                track.Anchor = previous.Anchor;
+                track.PositionTime = previous.PositionTime;
+            }
+            else
+            {
+                // A pause with no timeline update freezes the projected position.
+                track.Anchor = previous.PositionAt(now);
+                track.PositionTime = now;
+            }
+        }
+        else
+        {
+            track.Anchor = track.Position;
+            track.PositionTime = track.Updated;
+            // A stale timestamp can already put the very first poll past the
+            // outro. Re-anchor only once, never once per unchanged sample.
+            if (sameStamp || track.Updated.Year < 2000 || track.Updated > now ||
+                (track.Duration > 0 && track.Position < track.Duration && track.PositionAt(now) >= track.Duration))
+                track.PositionTime = now;
+        }
+
+        if (changed) restartedAt = default(DateTimeOffset);
+        else if (reset) restartedAt = now;
+        else if (!samePosition && track.Position > 2) restartedAt = default(DateTimeOffset);
+        previous = track;
+        return true;
+    }
+}

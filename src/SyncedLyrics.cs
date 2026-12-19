@@ -30,20 +30,31 @@ internal sealed class SyncedLyrics
     private static readonly string JapaneseFont = ResolveFont("Yu Gothic UI Semibold", "Yu Gothic UI");
     private static readonly string ChineseFont = ResolveFont("Noto Sans TC Medium", "Microsoft JhengHei UI");
     private readonly Dictionary<string, CachedLyrics> cache = new Dictionary<string, CachedLyrics>();
+    private readonly SpotifyTimeline timeline = new SpotifyTimeline();
+    private readonly SemaphoreSlim networkSlots = new SemaphoreSlim(2, 2);
+    private readonly Func<Track, CancellationToken, List<Line>> download;
+    private readonly Func<string, List<Line>> readLocal;
     private GlobalSystemMediaTransportControlsSessionManager manager;
-    private DateTime nextRead, retryAfter;
+    private DateTime nextRead, retryAfter, serviceRetryAfter;
+    private CancellationTokenSource lookup;
     private string lookupError;
     private string activeTrack;
     private string title, artist;
     private string lyricFont = LatinFont;
-    private Track latestTrack, lastAcceptedTrack;
-    private bool pending, lookupPending, unavailable, playing, waitingForTimeline;
-    private DateTimeOffset timelineRestarted;
+    private Track latestTrack;
+    private bool pending, unavailable, playing, reconnect;
     internal const int Intro = -1;
     internal const int Hidden = int.MinValue;
     private const double LongGapSeconds = 12;
     private const double LineHoldSeconds = 6;
     private int index = Hidden;
+
+    internal SyncedLyrics(Func<Track, CancellationToken, List<Line>> download = null,
+        Func<string, List<Line>> readLocal = null)
+    {
+        this.download = download ?? (Func<Track, CancellationToken, List<Line>>)Download;
+        this.readLocal = readLocal ?? (Func<string, List<Line>>)ReadLocal;
+    }
 
     internal event Action Changed;
     internal bool HasLyrics { get { return Lines != null; } }
@@ -53,13 +64,24 @@ internal sealed class SyncedLyrics
     {
         get
         {
-            if (unavailable) return "Windows 無法讀取 Spotify 播放進度";
-            if (waitingForTimeline) return "已偵測到換歌，等待新曲的播放進度…";
+            if (unavailable) return "暫時無法讀取 Spotify，會自動重連";
+            if (timeline.Waiting) return "已偵測到換歌，等待新曲的播放進度…";
             if (!HasTrack) return "等待 Spotify 播放";
             if (!playing) return "播放已暫停";
-            if (HasLyrics) return index == Hidden ? "已載入歌詞，目前沒有可顯示的句子" : "背景歌詞同步中";
+            if (HasLyrics)
+            {
+                if (latestTrack.Estimated) return "暫用估計進度，等待 Spotify 校正";
+                if (index != Hidden) return "背景歌詞同步中";
+                double position = latestTrack.PositionAt(DateTimeOffset.UtcNow);
+                int next = FindLine(Lines, position) + 1;
+                while (next < Lines.Count && Lines[next].Text.Length == 0) next++;
+                return next == Lines.Count ? "已到歌曲尾段，等待換歌" :
+                    "間奏中，約 " + Math.Ceiling((Lines[next].Seconds - position) / latestTrack.Rate) + " 秒後顯示下一句";
+            }
             List<Line> lyrics;
-            if (TryGetCachedLyrics(activeTrack, DateTime.UtcNow, out lyrics)) return "找不到這首歌的同步歌詞";
+            if (TryGetCachedLyrics(activeTrack, DateTime.UtcNow, out lyrics)) return "找不到同步歌詞，稍後會重試";
+            if (lookup != null) return "正在查詢同步歌詞…";
+            if (DateTime.UtcNow < serviceRetryAfter) return "歌詞服務暫時限制查詢，稍後會重試";
             if (DateTime.UtcNow < retryAfter) return lookupError ?? "歌詞服務暫時連不上";
             return "正在查詢同步歌詞…";
         }
@@ -79,118 +101,186 @@ internal sealed class SyncedLyrics
         internal double Position, Duration;
         internal DateTimeOffset Updated;
         internal DateTimeOffset PositionTime;
-        internal bool Playing;
-        internal double Rate;
+        internal bool Playing, Estimated;
+        internal double Rate, Anchor;
+        internal double Length { get { return Estimated ? 0 : Duration; } }
         internal string Song { get { return Title + "\n" + Artist + "\n" + Album; } }
-        internal string Key { get { return Song + "\n" + Math.Round(Duration); } }
+        internal string Key { get { return Song + "\n" + Math.Round(Length); } }
+
+        internal double PositionAt(DateTimeOffset now)
+        {
+            return Anchor + (Playing ? Math.Max(0, (now - PositionTime).TotalSeconds) * Rate : 0);
+        }
     }
 
     private sealed class CachedLyrics
     {
         internal List<Line> Lines;
-        internal DateTime Expires;
+        internal DateTime Expires, Used;
     }
 
-    internal bool IsPlaying { get { return playing; } }
+    internal bool IsPlaying { get { return playing || timeline.Waiting; } }
+
+    // Advance previously loaded lyrics independently of slow Windows calls.
+    // Wake near a timestamp without polling the media session any more often.
+    internal int Tick(DateTimeOffset now)
+    {
+        if (!IsPlaying) return 750;
+        if (!HasLyrics || latestTrack == null) return 150;
+        double position = latestTrack.PositionAt(now);
+        int nextIndex = DisplayIndex(Lines, position, latestTrack.Length);
+        if (nextIndex != index)
+        {
+            index = nextIndex;
+            Notify();
+        }
+        int next = FindLine(Lines, position) + 1;
+        double boundary = next < Lines.Count ? Lines[next].Seconds : latestTrack.Length;
+        if (nextIndex >= 0 && (next == Lines.Count || Lines[next].Text.Length > 0) &&
+            IsLongGap(Lines[nextIndex].Seconds, boundary))
+            boundary = Lines[nextIndex].Seconds + LineHoldSeconds;
+        return boundary <= position ? 150 :
+            (int)Math.Max(16, Math.Min(150, Math.Ceiling((boundary - position) * 1000 / latestTrack.Rate)));
+    }
+
+    internal void Resync()
+    {
+        reconnect = true;
+        nextRead = retryAfter = DateTime.MinValue;
+        unavailable = false;
+        lookupError = null;
+        if (activeTrack != null && !HasLyrics) cache.Remove(activeTrack);
+        CancelLookup();
+    }
 
     internal async void Refresh()
     {
-        DateTime now = DateTime.UtcNow;
-        if (pending || unavailable || now < nextRead) return;
-        nextRead = now.AddMilliseconds(300);
+        if (pending || DateTime.UtcNow < nextRead) return;
+        if (reconnect)
+        {
+            manager = null;
+            reconnect = false;
+        }
+        nextRead = DateTime.UtcNow.AddMilliseconds(300);
         pending = true;
+        Track track;
         try
         {
-            Track track = await Task.Run((Func<Track>)ReadSpotify);
-            if (!AcceptTimeline(track)) return;
-
-            List<Line> lyrics;
-            if (!TryGetCachedLyrics(track.Key, DateTime.UtcNow, out lyrics))
-            {
-                SetTrack(track, null);
-                if (!lookupPending && DateTime.UtcNow >= retryAfter) Lookup(track);
-                return;
-            }
-
-            SetTrack(track, lyrics);
+            track = await Task.Run((Func<Track>)ReadSpotify);
+            unavailable = false;
         }
-        catch (TimeoutException) { nextRead = DateTime.UtcNow.AddSeconds(2); }
-        catch (UnauthorizedAccessException) { unavailable = true; AcceptTimeline(null); }
-        catch (TypeLoadException) { unavailable = true; AcceptTimeline(null); }
-        catch (ExternalException) { manager = null; nextRead = DateTime.UtcNow.AddSeconds(2); AcceptTimeline(null); }
-        catch (ArgumentException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
-        catch (InvalidOperationException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
+        catch (Exception error)
+        {
+            if (!(error is TimeoutException || error is UnauthorizedAccessException || error is TypeLoadException ||
+                error is ExternalException || error is ArgumentException || error is InvalidOperationException ||
+                error is NotSupportedException || error is InvalidCastException)) throw;
+            // A disconnected WinRT session or permission change must not disable
+            // every subsequent poll until the user quits the overlay.
+            manager = null;
+            unavailable = true;
+            nextRead = DateTime.UtcNow.AddSeconds(error is UnauthorizedAccessException || error is TypeLoadException ? 30 : 2);
+            AcceptTimeline(null);
+            return;
+        }
         finally { pending = false; }
+        if (!reconnect) await ApplyTrack(track);
     }
 
     internal bool AcceptTimeline(Track track)
     {
-        // Windows can expose the next song's metadata while the timeline still belongs to the old song.
-        bool newSong = track != null && lastAcceptedTrack != null && track.Song != lastAcceptedTrack.Song;
-        bool sameStamp = track != null && lastAcceptedTrack != null && track.Updated == lastAcceptedTrack.Updated;
-        bool positionChanged = sameStamp && track.Position != lastAcceptedTrack.Position;
-        bool resetWithOldStamp = positionChanged && track.Position <= 2 && lastAcceptedTrack.Position - track.Position >= 3;
-        bool recentRestart = sameStamp &&
-            (DateTimeOffset.UtcNow - timelineRestarted).TotalSeconds < 3;
-        waitingForTimeline = newSong && track.Updated <= lastAcceptedTrack.Updated &&
-            !recentRestart && !resetWithOldStamp;
-        if (track == null || waitingForTimeline)
+        if (!timeline.Accept(track, DateTimeOffset.UtcNow))
         {
             SetTrack(null, null);
             return false;
         }
-
-        // Some reports move the position but retain the timestamp of the previous position.
-        // Anchor that position once and keep advancing between identical polls.
-        track.PositionTime = sameStamp
-            ? (positionChanged ? DateTimeOffset.UtcNow : lastAcceptedTrack.PositionTime)
-            : track.Updated;
-
-        // The opposite ordering also occurs. Keep a recent reset available for the matching metadata.
-        if (newSong) timelineRestarted = default(DateTimeOffset);
-        else if (resetWithOldStamp) timelineRestarted = DateTimeOffset.UtcNow;
-        else if (lastAcceptedTrack != null && track.Updated > lastAcceptedTrack.Updated)
-        {
-            double previousPosition = lastAcceptedTrack.Position;
-            if (lastAcceptedTrack.Playing)
-                previousPosition += Math.Max(0, (track.Updated - lastAcceptedTrack.PositionTime).TotalSeconds) * lastAcceptedTrack.Rate;
-            timelineRestarted = track.Position <= 2 && previousPosition - track.Position >= 3
-                ? track.Updated : default(DateTimeOffset);
-        }
-
-        lastAcceptedTrack = latestTrack = track;
+        latestTrack = track;
         return true;
     }
 
-    private async void Lookup(Track track)
+    internal async Task ApplyTrack(Track track)
     {
-        lookupPending = true;
+        if (!AcceptTimeline(track)) return;
+        List<Line> lyrics;
+        bool cached = TryGetCachedLyrics(track.Key, DateTime.UtcNow, out lyrics);
+        SetTrack(track, lyrics);
+        if (cached || lookup != null || DateTime.UtcNow < retryAfter) return;
+        await Lookup(track);
+    }
+
+    private void CancelLookup()
+    {
+        if (lookup == null) return;
+        lookup.Cancel();
+        lookup = null;
+    }
+
+    private async Task Lookup(Track track)
+    {
+        var request = new CancellationTokenSource();
+        lookup = request;
+        CancellationToken token = request.Token;
+        string key = track.Key;
         try
         {
-            List<Line> lyrics = await Task.Run(() => ReadLocal(track.Key) ?? Download(track));
-            if (cache.ContainsKey(track.Key)) return;
-            lookupError = null;
-            Remember(track.Key, lyrics, DateTime.UtcNow);
-            if (latestTrack != null && latestTrack.Key == track.Key) SetTrack(latestTrack, lyrics);
+            // Imported LRCs remain available offline and during a server cooldown.
+            List<Line> lyrics = await Task.Run(() => readLocal(key), token);
+            if (lyrics == null)
+            {
+                if (DateTime.UtcNow < serviceRetryAfter)
+                {
+                    if (lookup == request) retryAfter = serviceRetryAfter;
+                    return;
+                }
+                await networkSlots.WaitAsync(token);
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (DateTime.UtcNow < serviceRetryAfter)
+                    {
+                        retryAfter = serviceRetryAfter;
+                        return;
+                    }
+                    lyrics = await Task.Run(() => download(track, token), token);
+                }
+                finally { networkSlots.Release(); }
+            }
+
+            // Requests for A can finish after A -> B -> A, or after an import.
+            if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
+            Remember(key, lyrics, DateTime.UtcNow);
+            SetTrack(latestTrack, lyrics);
         }
-        catch (WebException error)
+        catch (OperationCanceledException) { if (!token.IsCancellationRequested) throw; }
+        catch (Exception error)
         {
-            retryAfter = DateTime.UtcNow.AddSeconds(30);
+            if (!(error is WebException || error is IOException || error is InvalidDataException ||
+                error is ArgumentException || error is InvalidOperationException || error is TimeoutException ||
+                error is FormatException || error is OverflowException || error is UnauthorizedAccessException)) throw;
             var response = error as RequestStatusException;
+            DateTime now = DateTime.UtcNow;
+            if (response != null && ((int)response.StatusCode == 429 || !string.IsNullOrEmpty(response.RetryAfter)))
+                serviceRetryAfter = RetryUntil(response.RetryAfter, now);
+            if (lookup != request) return;
+            retryAfter = now.AddSeconds(30);
             var native = error.InnerException as System.ComponentModel.Win32Exception;
             lookupError = response != null ? "歌詞服務暫時連不上（HTTP " + (int)response.StatusCode + "）" :
                 native != null ? "歌詞服務暫時連不上（Windows HTTP " + native.NativeErrorCode + "）" : null;
-            string header = response == null ? null : response.RetryAfter;
-            int seconds;
-            DateTimeOffset until;
-            if (int.TryParse(header, out seconds)) retryAfter = DateTime.UtcNow.AddSeconds(Math.Max(30, seconds));
-            else if (DateTimeOffset.TryParse(header, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out until)
-                && until.UtcDateTime > retryAfter) retryAfter = until.UtcDateTime;
         }
-        catch (ArgumentException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
-        catch (InvalidOperationException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
-        catch (IOException) { retryAfter = DateTime.UtcNow.AddSeconds(30); }
-        finally { lookupPending = false; Notify(); }
+        finally
+        {
+            if (lookup == request) { lookup = null; Notify(); }
+            request.Dispose();
+        }
+    }
+
+    private static DateTime RetryUntil(string header, DateTime now)
+    {
+        int seconds;
+        DateTimeOffset until;
+        if (int.TryParse(header, out seconds)) return now.AddSeconds(Math.Max(30, seconds));
+        if (DateTimeOffset.TryParse(header, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out until)
+            && until.UtcDateTime > now.AddSeconds(30)) return until.UtcDateTime;
+        return now.AddSeconds(30);
     }
 
     internal bool TryGetCachedLyrics(string key, DateTime now, out List<Line> lyrics)
@@ -203,14 +293,19 @@ internal sealed class SyncedLyrics
             cache.Remove(key);
             return false;
         }
+        entry.Used = now;
         lyrics = entry.Lines;
         return true;
     }
 
     internal void Remember(string key, List<Line> lyrics, DateTime now)
     {
-        if (cache.Count >= 64 && !cache.ContainsKey(key)) cache.Clear();
-        cache[key] = new CachedLyrics { Lines = lyrics, Expires = lyrics == null ? now.AddMinutes(1) : DateTime.MaxValue };
+        if (cache.Count >= 64 && !cache.ContainsKey(key))
+        {
+            var oldest = cache.OrderBy(pair => pair.Value.Expires > now).ThenBy(pair => pair.Value.Used).First();
+            cache.Remove(oldest.Key);
+        }
+        cache[key] = new CachedLyrics { Lines = lyrics, Used = now, Expires = lyrics == null ? now.AddMinutes(1) : DateTime.MaxValue };
     }
 
     internal bool Import(string key, string path)
@@ -231,6 +326,7 @@ internal sealed class SyncedLyrics
                 else File.Move(temporary, target);
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            CancelLookup();
             Remember(key, lyrics, DateTime.UtcNow);
             SetTrack(latestTrack, lyrics);
             return true;
@@ -276,13 +372,14 @@ internal sealed class SyncedLyrics
         string key = track == null ? null : track.Key;
         int nextIndex = Hidden;
         bool isPlaying = track != null && track.Playing;
-        if (isPlaying && lyrics != null)
+        if (activeTrack != key)
         {
-            double elapsed = (DateTimeOffset.UtcNow - track.PositionTime).TotalSeconds;
-            double position = track.Position + Math.Max(0, elapsed) * track.Rate;
-            if (track.Duration > 0) position = Math.Min(position, track.Duration);
-            nextIndex = DisplayIndex(lyrics, position, track.Duration);
+            CancelLookup();
+            retryAfter = DateTime.MinValue;
+            lookupError = null;
         }
+        if (isPlaying && lyrics != null)
+            nextIndex = DisplayIndex(lyrics, track.PositionAt(DateTimeOffset.UtcNow), track.Length);
         bool changedTrack = activeTrack != key || Lines != lyrics;
         if (!changedTrack && index == nextIndex && playing == isPlaying) return;
         activeTrack = key;
@@ -313,7 +410,6 @@ internal sealed class SyncedLyrics
         var playback = session.GetPlaybackInfo();
         if (properties == null || timeline == null || playback == null ||
             string.IsNullOrWhiteSpace(properties.Title) || string.IsNullOrWhiteSpace(properties.Artist) ||
-            timeline.LastUpdatedTime.Year < 2000 ||
             playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed ||
             playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped) return null;
         double duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;
@@ -345,20 +441,24 @@ internal sealed class SyncedLyrics
         }
     }
 
-    private static List<Line> Download(Track track)
+    private static List<Line> Download(Track track, CancellationToken token)
     {
         string titleQuery = "track_name=" + Uri.EscapeDataString(track.Title);
         string signature = titleQuery + "&artist_name=" + Uri.EscapeDataString(track.Artist);
         if (track.Album.Length > 0) signature += "&album_name=" + Uri.EscapeDataString(track.Album);
-        if (track.Duration >= 1 && track.Duration <= 3600)
-            signature += "&duration=" + Math.Round(track.Duration).ToString(CultureInfo.InvariantCulture);
-        Record exact = Get<Record>("/get?" + signature);
-        List<Line> lyrics = BestLyrics(new[] { exact }, track.Title, track.Artist, track.Album, track.Duration);
-        if (lyrics != null) return lyrics;
+        if (track.Length >= 1 && track.Length <= 3600)
+        {
+            signature += "&duration=" + Math.Round(track.Length).ToString(CultureInfo.InvariantCulture);
+            Record exact = Get<Record>("/get?" + signature);
+            token.ThrowIfCancellationRequested();
+            List<Line> lyrics = BestLyrics(new[] { exact }, track.Title, track.Artist, track.Album, track.Length);
+            if (lyrics != null) return lyrics;
+        }
 
+        token.ThrowIfCancellationRequested();
         string search = titleQuery + "&artist_name=" + Uri.EscapeDataString(ArtistSeparator.Split(track.Artist)[0].Trim());
         var candidates = Get<List<Record>>("/search?" + search);
-        return BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Duration);
+        return BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length);
     }
 
     internal static T Get<T>(string endpoint)

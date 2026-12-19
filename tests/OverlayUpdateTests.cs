@@ -384,6 +384,175 @@ internal static class OverlayUpdateTests
             "keep a successful lyric lookup cached");
     }
 
+    private static SyncedLyrics.Track Sample(string title, double position, DateTimeOffset updated,
+        double duration = 180, bool playing = true, double rate = 1)
+    {
+        return new SyncedLyrics.Track
+        {
+            Title = title, Artist = "Artist", Album = "Album", Position = position, Duration = duration,
+            Updated = updated, Playing = playing, Rate = rate,
+        };
+    }
+
+    private static void CheckPlaybackClock()
+    {
+        var clock = new SpotifyTimeline();
+        var now = DateTimeOffset.UtcNow;
+        var stale = now.AddMinutes(-10);
+        var first = Sample("A", 12, stale);
+        Assert(clock.Accept(first, now) && first.PositionAt(now) == 12,
+            "a stale first sample does not skip to the end of the song");
+        var same = Sample("A", 12, stale);
+        Assert(clock.Accept(same, now.AddSeconds(2)) && same.PositionAt(now.AddSeconds(2)) == 14,
+            "advance a repaired clock between equal reports");
+        var paused = Sample("A", 12, stale, playing: false);
+        Assert(clock.Accept(paused, now.AddSeconds(3)) && paused.PositionAt(now.AddSeconds(60)) == 15,
+            "freeze the projected position on pause without a fresh report");
+        var resumed = Sample("A", 12, stale, rate: 0);
+        Assert(clock.Accept(resumed, now.AddSeconds(60)) && resumed.PositionAt(now.AddSeconds(62)) == 17,
+            "resume without counting paused time even when Spotify reports zero rate");
+        var seek = Sample("A", 95, stale);
+        Assert(clock.Accept(seek, now.AddSeconds(64)) && seek.PositionAt(now.AddSeconds(65)) == 96,
+            "immediately follow a seek with a frozen timestamp");
+
+        clock = new SpotifyTimeline();
+        clock.Accept(Sample("A", 179, now), now);
+        Assert(!clock.Accept(Sample("B", 179, now), now) && clock.Waiting &&
+            !clock.Accept(Sample("B", 179, now), now.AddMilliseconds(1900)),
+            "wait briefly while metadata belongs to B and the playhead to A");
+        var estimate = Sample("B", 179, now);
+        Assert(clock.Accept(estimate, now.AddSeconds(2)) && !clock.Waiting && estimate.Estimated &&
+            estimate.Length == 0 && estimate.PositionAt(now.AddSeconds(2)) == 2,
+            "recover from a permanently frozen timeline without using the previous duration");
+        var held = Sample("B", 179, now);
+        Assert(clock.Accept(held, now.AddSeconds(6)) && held.Estimated && held.PositionAt(now.AddSeconds(6)) == 6,
+            "keep advancing from the observed track change across more frozen polls");
+        var actual = Sample("B", 9, now.AddSeconds(7), 231);
+        Assert(clock.Accept(actual, now.AddSeconds(7)) && !actual.Estimated && actual.Length == 231 &&
+            actual.PositionAt(now.AddSeconds(7)) == 9, "replace the estimate as soon as genuine progress arrives");
+
+        clock = new SpotifyTimeline();
+        clock.Accept(Sample("A", 0, now), now);
+        Assert(!clock.Accept(Sample("B", 0, now), now.AddSeconds(1)) &&
+            !clock.Accept(Sample("C", 0, now), now.AddSeconds(2)) &&
+            !clock.Accept(Sample("C", 0, now), now.AddSeconds(3)), "rapid skips start separate grace periods");
+        var third = Sample("C", 0, now.AddSeconds(3), 202);
+        Assert(clock.Accept(third, now.AddSeconds(3)) && !third.Estimated && third.Length == 202,
+            "use the correct timeline for the last rapid skip");
+
+        clock = new SpotifyTimeline();
+        var missing = Sample("D", 4, default(DateTimeOffset));
+        Assert(clock.Accept(missing, now) && missing.PositionAt(now.AddSeconds(1)) == 5,
+            "usable position with no provider timestamp starts from observation");
+        var fresh = Sample("E", 4, now.AddSeconds(-5), 200);
+        Assert(clock.Accept(fresh, now) && fresh.PositionAt(now) == 9,
+            "retain the provider's elapsed time for a valid initial sample");
+    }
+
+    private static void CheckLyricsRequests()
+    {
+        RunWindowsForms(async delegate
+        {
+            var now = DateTimeOffset.UtcNow;
+            var lyrics = SyncedLyrics.Parse("[00:00.00]Current\n[00:08.00]Next");
+            using (var started = new ManualResetEventSlim())
+            using (var unblock = new ManualResetEventSlim())
+            {
+                int calls = 0;
+                var sync = new SyncedLyrics((track, token) =>
+                {
+                    Interlocked.Increment(ref calls);
+                    if (track.Title == "A")
+                    {
+                        started.Set();
+                        if (!unblock.Wait(6000)) throw new TimeoutException();
+                        throw new WebException("Late network failure");
+                    }
+                    return lyrics;
+                }, key => null);
+                Task old = sync.ApplyTrack(Sample("A", 160, now));
+                try
+                {
+                    Assert(await Task.Run(() => started.Wait(3000)), "first request starts on a worker");
+                    Task current = sync.ApplyTrack(Sample("B", 1, now.AddMilliseconds(1), 210));
+                    Assert(await Task.WhenAny(current, Task.Delay(3000)) == current,
+                        "the next song does not wait behind a slow previous download");
+                    await current;
+                    Assert(sync.Lines == lyrics && sync.LineIndex == 0, "display the correct next track immediately");
+                    await sync.ApplyTrack(Sample("B", 2, now.AddMilliseconds(1), 210));
+                    Assert(calls == 2, "identical track polls reuse the loaded lyric list");
+                }
+                finally { unblock.Set(); }
+                await old;
+                await sync.ApplyTrack(Sample("C", 0, now.AddMilliseconds(2), 220));
+                Assert(calls == 3 && sync.Lines == lyrics, "ignore a late error instead of blocking the next song");
+                sync.Tick(now.AddSeconds(9));
+                Assert(sync.LineIndex == 1, "advance a lyric without a new Windows sample");
+            }
+
+            int attempts = 0;
+            var retry = new SyncedLyrics((track, token) =>
+            {
+                if (Interlocked.Increment(ref attempts) == 1) return null;
+                return lyrics;
+            }, key => null);
+            await retry.ApplyTrack(Sample("Song", 1, now));
+            await retry.ApplyTrack(Sample("Song", 1, now));
+            Assert(attempts == 1 && !retry.HasLyrics, "do not repeat missing searches on every poll");
+            retry.Resync();
+            await retry.ApplyTrack(Sample("Song", 1, now));
+            Assert(attempts == 2 && retry.HasLyrics, "manual resync retries a miss without a restart");
+
+            int requests = 0;
+            var local = new SyncedLyrics((track, token) =>
+            {
+                Interlocked.Increment(ref requests);
+                throw new RequestStatusException((HttpStatusCode)429, "120");
+            }, key => key.StartsWith("Local\n") ? lyrics : null);
+            await local.ApplyTrack(Sample("Busy", 70, now));
+            local.Resync();
+            await local.ApplyTrack(Sample("Other", 0, now.AddMilliseconds(1)));
+            Assert(requests == 1 && local.Status.Contains("限制"), "honor server retry limits after a manual retry");
+            await local.ApplyTrack(Sample("Local", 1, now.AddMilliseconds(2), 210));
+            Assert(requests == 1 && local.Lines == lyrics, "load a local LRC even during a server cooldown");
+        });
+    }
+
+    private static async Task WaitForFrame(Overlay overlay, bool visible, string behavior)
+    {
+        var wait = Stopwatch.StartNew();
+        while (overlay.HasVisibleLyrics != visible && wait.ElapsedMilliseconds < 3500)
+            await Task.Delay(35);
+        Assert(overlay.HasVisibleLyrics == visible, behavior);
+    }
+
+    private static void CheckOverlayFrames()
+    {
+        RunWindowsForms(async delegate
+        {
+            var sync = new SyncedLyrics((track, token) => SyncedLyrics.Parse("[00:00]測試字幕\n[00:10]Next"),
+                key => null);
+            using (var window = new Overlay(new IntPtr(1), new string[0], sync))
+            {
+                window.Show();
+                try
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    await sync.ApplyTrack(Sample("First", 1, now.AddMinutes(-10)));
+                    await WaitForFrame(window, true, "Windows presents a visible overlay despite a stale first timestamp");
+                    await sync.ApplyTrack(Sample("First", 1, now.AddMinutes(-10), playing: false));
+                    await WaitForFrame(window, false, "pause clears the rendered surface");
+                    await sync.ApplyTrack(Sample("Second", 0, DateTimeOffset.UtcNow, 210));
+                    await WaitForFrame(window, true, "a new song redraws after a pause");
+                    window.Hide();
+                    window.ResyncLyrics();
+                    await WaitForFrame(window, true, "manual resync restores a hidden overlay with cached lyrics");
+                }
+                finally { window.Close(); }
+            }
+        });
+    }
+
     private static void CheckLyricsTransitions()
     {
         var lyrics = SyncedLyrics.Parse("[00:00.00]\n[00:04.00]First\n[00:08.00]Second\n" +
@@ -539,7 +708,10 @@ internal static class OverlayUpdateTests
         if (args.Length == 1 && args[0] == "--check-lyrics")
         {
             CheckTrackChanges();
+            CheckPlaybackClock();
             CheckLyricsTransitions();
+            CheckLyricsRequests();
+            CheckOverlayFrames();
             return 0;
         }
         if (args.Length == 1 && args[0] == "--check-current")
@@ -571,7 +743,10 @@ internal static class OverlayUpdateTests
             if (windows)
             {
                 CheckTrackChanges();
+                CheckPlaybackClock();
                 CheckLyricsTransitions();
+                CheckLyricsRequests();
+                CheckOverlayFrames();
                 CheckUpdateFeedback();
                 CheckPendingNotification();
                 CheckWindows(args[0]);
