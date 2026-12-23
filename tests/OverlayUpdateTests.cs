@@ -457,7 +457,7 @@ internal static class OverlayUpdateTests
         track.Album = "834.194";
         var album = new SyncedLyrics.Record {
             trackName = track.Title, artistName = "サカナクション", albumName = track.Album,
-            duration = 238, syncedLyrics = "[00:14.50]Album\n[00:18]Next"
+            duration = 238, syncedLyrics = "[00:12.98]Album\n[00:18]Next"
         };
         var video = new SyncedLyrics.Record {
             trackName = track.Title, artistName = "sakanaction", albumName = track.Album,
@@ -472,6 +472,7 @@ internal static class OverlayUpdateTests
         }, endpoint => new List<SyncedLyrics.Record> { video, album });
         Assert(found != null && found[SyncedLyrics.DisplayIndex(found, 15, track.Length)].Text == "Album" &&
             track.Key == key, "match the timed 238-second version without changing Spotify metadata or local keys");
+        CheckLocalizedFrames(found);
         album.artistName = "SAKANACTION";
         Assert(SyncedLyrics.BestLyrics(new[] { album }, track.Title, "魚韻", "", 238) != null,
             "the English band name also matches when Spotify has no album");
@@ -785,8 +786,6 @@ internal static class OverlayUpdateTests
                 {
                     menu.ApplyScale(dpi);
                     menu.PerformLayout();
-                    Console.WriteLine("Tray {0} DPI: {1}, header {2}, last row {3}", dpi,
-                        menu.Size, menu.Items[0].Bounds, menu.Quit.Bounds);
                     Assert(menu.Width == 168 * dpi / 96 && menu.Quit.Height == 32 * dpi / 96 &&
                         menu.Quit.Bounds.Bottom <= menu.Height && menu.Quit.Bounds.Top >= menu.Resync.Bounds.Bottom,
                         "tray rows stay inside the menu at " + dpi + " DPI");

@@ -54,6 +54,8 @@
 .\Build.ps1 -Test -Package
 ```
 
+一般測試以固定資料驗證歌手別名、曲長和字幕顯示。需要連線比對 LRCLIB 時，可在建置後另執行 `.\dist\OverlayUpdateTests.exe --check-catalog`，使用魚韻的五首歌曲檢查時間軸，並在第 9、15 秒驗證《忘れられないの》的浮窗顯示。
+
 建置產生 `dist\SpotifyLyricsOverlay.exe`、`dist\SpotifyLyricsOverlay-win-x64.zip`、`dist\SHA256SUMS.txt`。EXE 的檔案與組件版本來自 `VERSION`。有可信的程式碼簽章憑證時，可用 `-AuthenticodeCertificateThumbprint` 在打包前簽署。已有簽章的版本只接受相同簽章憑證的自動更新。更換憑證時，使用者需先手動安裝可信的新版本。
 
 發布新版本的步驟如下。
