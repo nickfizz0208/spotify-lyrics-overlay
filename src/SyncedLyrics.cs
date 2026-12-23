@@ -717,7 +717,7 @@ internal sealed partial class SyncedLyrics
         {
             if (j == i || lines[j].Text.Length == 0) continue;
             double span = lines[j + 1].Seconds - lines[j].Seconds;
-            if (span > 0 && span < gap) hold = Math.Max(hold, span);
+            if (span > 0 && span < 16) hold = Math.Max(hold, span);
         }
         if (gap < hold * 1.55) return end;
         return line.Seconds + hold;
