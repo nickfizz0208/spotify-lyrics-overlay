@@ -43,7 +43,7 @@ internal sealed class DesktopUpdates : IDisposable
         this.notify = notify ?? ((title, message) => tray.ShowBalloonTip(5000, title, message, ToolTipIcon.None));
         auto.Checked = Equals(Read("AutoUpdate", 1), 1);
         auto.Click += delegate { SetAuto(!auto.Checked); };
-        menu.Update.Click += async delegate
+        menu.UpdateAction.Click += async delegate
         {
             if (applying || pending != null) ShowNotification(null, EventArgs.Empty);
             else await Check(true);
@@ -160,8 +160,8 @@ internal sealed class DesktopUpdates : IDisposable
     private void SetPending(OverlayRelease release)
     {
         pending = release;
-        menu.Update.Text = release == null ? "檢查更新" : "立即更新  " + release.Tag;
-        menu.Update.ToolTipText = release == null ? "" : "查看 " + release.Tag + " 的更新內容";
+        menu.UpdateAction.Text = release == null ? "檢查更新" : "立即更新  " + release.Tag;
+        menu.UpdateAction.ToolTipText = release == null ? "" : "查看 " + release.Tag + " 的更新內容";
         tray.Text = release == null ? trayText : trayText + " · 有新版本 " + release.Tag;
         if (release == null) quiet.Stop();
     }
@@ -204,8 +204,8 @@ internal sealed class DesktopUpdates : IDisposable
             menu.Quit.Enabled = auto.Enabled = false;
             window.SetBusy();
             window.Hide();
-            menu.Update.Text = "正在準備下載…";
-            menu.Update.ToolTipText = "查看更新進度";
+            menu.UpdateAction.Text = "正在準備下載…";
+            menu.UpdateAction.ToolTipText = "查看更新進度";
             try
             {
                 Notice("Spotify 歌詞浮窗 更新", "正在下載版本 " + release.Version +
@@ -214,7 +214,7 @@ internal sealed class DesktopUpdates : IDisposable
                 {
                     if (!applying || disposed) return;
                     window.SetProgress(percent);
-                    menu.Update.Text = percent < 100 ? "下載中  " + percent + "%" : "正在驗證更新…";
+                    menu.UpdateAction.Text = percent < 100 ? "下載中  " + percent + "%" : "正在驗證更新…";
                 });
                 await Task.Run(delegate { install(release, ((IProgress<int>)progress).Report); });
                 if (disposed) return;

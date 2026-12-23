@@ -11,7 +11,7 @@ internal sealed class TrayMenu : ContextMenuStrip
     private readonly ToolStripLabel header = new ToolStripLabel { AutoToolTip = false };
     internal readonly ToolStripMenuItem OverlayControls = new ToolStripMenuItem("浮窗控制");
     internal readonly ToolStripMenuItem Settings = new ToolStripMenuItem("設定");
-    internal readonly ToolStripMenuItem Update = new ToolStripMenuItem("檢查更新");
+    internal readonly ToolStripMenuItem UpdateAction = new ToolStripMenuItem("檢查更新");
     internal readonly ToolStripMenuItem Resync = new ToolStripMenuItem("重新同步歌詞");
     internal readonly ToolStripMenuItem Quit = new ToolStripMenuItem("結束（v" + OverlayRelease.CurrentVersion + "）");
     private MenuRenderer theme;
@@ -19,7 +19,7 @@ internal sealed class TrayMenu : ContextMenuStrip
     internal TrayMenu()
     {
         ShowItemToolTips = true;
-        Items.AddRange(new ToolStripItem[] { header, OverlayControls, Settings, Update, Resync, Quit });
+        Items.AddRange(new ToolStripItem[] { header, OverlayControls, Settings, UpdateAction, Resync, Quit });
         SetStatus(null, null, "等待 Spotify 播放");
     }
 
@@ -109,8 +109,7 @@ internal sealed class TrayMenu : ContextMenuStrip
                 height += row;
                 var command = item as ToolStripMenuItem;
                 if (command != null && command.HasDropDownItems)
-                    Style((ToolStripDropDownMenu)command.DropDown,
-                        menu is TrayMenu ? 168 : 104);
+                    Style((ToolStripDropDownMenu)command.DropDown, menu is TrayMenu ? 168 : 104);
             }
             menu.Size = new Size(Px(width), height + menu.Padding.Vertical);
             menu.ResumeLayout(true);

@@ -751,9 +751,9 @@ internal static class OverlayUpdateTests
                     Assert(!dialog.Visible && updates.IsApplying && !menu.Quit.Enabled &&
                         notice.Contains("正在下載版本 65534.0.0") && notice.Contains("自動重新啟動"),
                         "confirmation hides the dialog and requests a native download notification");
-                    for (int i = 0; i < 100 && !menu.Update.Text.Contains("42%"); i++) await Task.Delay(20);
-                    menu.Update.PerformClick();
-                    Assert(dialog.Visible && menu.Update.Text.Contains("42%") && attempts == 1,
+                    for (int i = 0; i < 100 && !menu.UpdateAction.Text.Contains("42%"); i++) await Task.Delay(20);
+                    menu.UpdateAction.PerformClick();
+                    Assert(dialog.Visible && menu.UpdateAction.Text.Contains("42%") && attempts == 1,
                         "the tray opens ongoing progress without starting another download");
                     dialog.Close();
                     Assert(!dialog.Visible && !dialog.IsDisposed && updates.IsApplying,
@@ -762,7 +762,7 @@ internal static class OverlayUpdateTests
                 finally { finish.Set(); }
                 for (int i = 0; i < 100 && updates.IsApplying; i++) await Task.Delay(20);
                 Assert(dialog.Visible && ContainsText(dialog, "test failure") && install.Enabled &&
-                    menu.Quit.Enabled && menu.Update.Text.Contains(release.Tag) && exits == 0,
+                    menu.Quit.Enabled && menu.UpdateAction.Text.Contains(release.Tag) && exits == 0,
                     "show a failed background update and restore retry and exit controls");
             }
         });
@@ -771,7 +771,7 @@ internal static class OverlayUpdateTests
     private static void ProbeCatalog()
     {
         // Report only public track metadata, never lyric text.
-        foreach (string title in new[] { "忘れられないの", "Wasurerarenaino", "新宝島" })
+        foreach (string title in new[] { "忘れられないの", "Wasurerarenaino", "新宝島", "Kaiju" })
         {
             try
             {
