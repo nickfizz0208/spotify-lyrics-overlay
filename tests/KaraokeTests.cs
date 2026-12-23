@@ -54,7 +54,9 @@ internal static partial class OverlayUpdateTests
             using (var frame = source.Render(size, 1))
             {
                 var mask = (KaraokeMask)frame.Tag;
-                var bands = ReadBands(frame);
+                // Include the entire antialiased fringe of the fully lit row.
+                mask.Advance(frame, 8);
+                var bands = ReadBands(frame, 1);
                 var active = bands[single ? 0 : 1];
                 double held = mask.Fraction(4.5);
                 Assert(held > 0.55 && held < 0.91 && held == mask.Fraction(6) &&
@@ -75,7 +77,9 @@ internal static partial class OverlayUpdateTests
                             if (x < active.Left + active.Width / 2 && original < 160 && a > 220) bright++;
                             if (x >= active.Right - active.Width / 6 && a == original && a >= 110) dim++;
                         }
-                    Assert(bright > 0 && dim > 0 && outside == 0, "only the sung part of the active row turns white");
+                    Assert(bright > 0 && dim > 0 && outside == 0, "only the sung part of the active row turns white" +
+                        " bright=" + bright + " dim=" + dim + " outside=" + outside + " active=" + active +
+                        " rows=" + bands.Count + " ratio=" + held);
                     Assert(mask.Advance(frame, 8) && mask.Complete && mask.Advance(frame, 3) &&
                         !mask.Complete && SamePixels(frame, before), "repeated backwards seeks restore the original dim pixels");
                 }
