@@ -66,6 +66,7 @@ internal sealed class Overlay : Form
     private readonly SyncedLyrics syncedLyrics;
     private readonly IntPtr testSource;
     private readonly TrayMenu menu = new TrayMenu();
+    private readonly ToolStripMenuItem alignmentMenu;
     private bool hasFrame;
     private bool retryFrame;
     private bool hotkey;
@@ -77,6 +78,8 @@ internal sealed class Overlay : Form
     private byte fadeFrom, fadeTarget;
     private int fadeDuration;
     private object shownSyncedTrack;
+    private string shownTranslation;
+    internal TrayMenu MenuView { get { return menu; } }
     private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
     private const string SettingsKey = @"Software\SpotifyLyricsOverlay";
     private static readonly float[] TextScales = { 0.8f, 1f, 1.25f };
@@ -114,6 +117,34 @@ internal sealed class Overlay : Form
             }
         }));
         menu.Settings.DropDownItems.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
+        menu.Settings.DropDownItems.Add(AppearanceMenu("歌詞行數", new[] { "單行", "三行" }, syncedLyrics.Single ? 0 : 1, value =>
+        {
+            syncedLyrics.Single = value == 0;
+            ClearFrame();
+            UpdateSyncedFrame();
+        }));
+        alignmentMenu = AppearanceMenu("歌詞對齊", new[] { "靠左", "置中" }, syncedLyrics.Centered ? 1 : 0, value =>
+        {
+            syncedLyrics.Centered = value == 1;
+            ClearFrame();
+            UpdateSyncedFrame();
+        });
+        menu.Settings.DropDownItems.Add(alignmentMenu);
+        menu.Settings.DropDownItems.Add(AppearanceMenu("歌詞來源", SyncedLyrics.Providers, syncedLyrics.Provider, value =>
+        {
+            syncedLyrics.Provider = value;
+            syncedLyrics.ReloadLyrics();
+            UpdateOverlay();
+        }));
+        menu.Settings.DropDownItems.Add(AppearanceMenu("繁中翻譯", new[] { "關閉", "僅現成譯文", "含線上翻譯" },
+            syncedLyrics.Translation, value =>
+            {
+                syncedLyrics.Translation = value;
+                syncedLyrics.ReloadLyrics();
+                UpdateOverlay();
+            }, value => value != SyncedLyrics.OnlineTranslation ||
+                MessageBox.Show("缺少譯文時，會把線上歌詞送到 Google 翻譯。匯入的 LRC 不會送出。要開啟嗎？",
+                    "線上翻譯", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes));
         menu.Resync.Click += delegate { ResyncLyrics(); };
         menu.Quit.Click += delegate { Close(); };
         menu.Opening += delegate
@@ -149,7 +180,8 @@ internal sealed class Overlay : Form
         timer.Start();
     }
 
-    private ToolStripMenuItem AppearanceMenu(string label, string[] values, int selected, Action<int> select)
+    private ToolStripMenuItem AppearanceMenu(string label, string[] values, int selected, Action<int> select,
+        Func<int, bool> confirm = null)
     {
         var menu = new ToolStripMenuItem(label);
         for (int i = 0; i < values.Length; i++)
@@ -158,6 +190,7 @@ internal sealed class Overlay : Form
             var item = new ToolStripMenuItem(values[i]) { Checked = value == selected };
             item.Click += delegate
             {
+                if (item.Checked || (confirm != null && !confirm(value))) return;
                 foreach (ToolStripMenuItem choice in menu.DropDownItems) choice.Checked = choice == item;
                 select(value);
                 SaveAppearance();
@@ -180,6 +213,12 @@ internal sealed class Overlay : Form
                 int size = storedSize is int ? (int)storedSize : 1;
                 if (size >= 0 && size < TextScales.Length) textSize = size;
                 shadowStyle = object.Equals(key.GetValue("ShadowStyle"), 1) ? 1 : 0;
+                syncedLyrics.Single = object.Equals(key.GetValue("LyricRows"), 1);
+                syncedLyrics.Centered = !object.Equals(key.GetValue("LyricAlignment"), 0);
+                int provider = key.GetValue("LyricProvider") as int? ?? 0;
+                int translation = key.GetValue("Translation") as int? ?? 0;
+                if (provider >= 0 && provider < SyncedLyrics.Providers.Length) syncedLyrics.Provider = provider;
+                if (translation >= 0 && translation <= SyncedLyrics.OnlineTranslation) syncedLyrics.Translation = translation;
                 var saved = key.GetValue("Position") as string;
                 if (saved == null) return;
                 string[] coordinates = saved.Split(',');
@@ -212,6 +251,10 @@ internal sealed class Overlay : Form
             using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey))
             {
                 if (key == null) return;
+                key.SetValue("LyricRows", syncedLyrics.Single ? 1 : 3);
+                key.SetValue("LyricAlignment", syncedLyrics.Centered ? 1 : 0);
+                key.SetValue("LyricProvider", syncedLyrics.Provider);
+                key.SetValue("Translation", syncedLyrics.Translation);
                 key.SetValue("TextSize", textSize);
                 key.SetValue("ShadowStyle", shadowStyle);
             }
@@ -375,18 +418,20 @@ internal sealed class Overlay : Form
         if (!Visible || adjusting) return;
         bool changedTrack = shownSyncedTrack != syncedLyrics.Lines;
         int line = syncedLyrics.LineIndex;
-        if (!changedTrack && line == shownSyncedLine)
+        if (!changedTrack && line == shownSyncedLine && shownTranslation == syncedLyrics.CurrentTranslation)
         {
             if (retryFrame) DrawFrame();
             return;
         }
 
         long difference = (long)line - shownSyncedLine;
-        bool adjacent = !changedTrack && line >= 0 && shownSyncedLine >= 0 && Math.Abs(difference) == 1;
+        bool adjacent = !syncedLyrics.Single && !changedTrack && shownTranslation == null &&
+            syncedLyrics.CurrentTranslation == null && line >= 0 && shownSyncedLine >= 0 && Math.Abs(difference) == 1;
         bool switchesTitle = (line == SyncedLyrics.Intro && shownSyncedLine >= 0) ||
             (line >= 0 && shownSyncedLine == SyncedLyrics.Intro);
         shownSyncedTrack = syncedLyrics.Lines;
         shownSyncedLine = line;
+        shownTranslation = syncedLyrics.CurrentTranslation;
         Bitmap frame = syncedLyrics.Render(ClientSize, TextScales[textSize]);
         ShowFrame(frame, adjacent ? Math.Sign(difference) : 0, changedTrack || switchesTitle);
     }
@@ -466,7 +511,7 @@ internal sealed class Overlay : Form
         float scale = TextScales[textSize];
         Bitmap visibleFrame = opacity == 0 ? null : shownFrame;
         retryFrame = !LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
-            scale, shadowStyle == 1, true, opacity);
+            scale, shadowStyle == 1, true, opacity, syncedLyrics.Centered);
         if (retryFrame) return;
         hasFrame = visibleFrame != null;
         if (!hasFrame)
@@ -474,17 +519,18 @@ internal sealed class Overlay : Form
             lyricHitArea = Rectangle.Empty;
             return;
         }
-        Rectangle hit = LyricsFrame.Fit(ClientSize, visibleFrame, scale, true);
+        Rectangle hit = LyricsFrame.Fit(ClientSize, visibleFrame, scale, true, syncedLyrics.Centered);
         if (previousFrame != null)
-            hit = Rectangle.Union(hit, LyricsFrame.Fit(ClientSize, previousFrame, scale, true));
+            hit = Rectangle.Union(hit, LyricsFrame.Fit(ClientSize, previousFrame, scale, true, syncedLyrics.Centered));
         hit.Inflate(6, 6);
         lyricHitArea = RectangleToScreen(hit);
     }
 
-    private void PlaceOverlay()
+    internal void PlaceOverlay()
     {
         if (adjusting || IsDisposed) return;
         Rectangle original = Bounds;
+        bool originalAlignment = syncedLyrics.Centered;
         bool wasVisible = Visible;
         adjusting = true;
         bool applied = false;
@@ -492,19 +538,36 @@ internal sealed class Overlay : Form
         {
             showingPlacementSample = syncedLyrics.LineIndex == SyncedLyrics.Hidden || shownFrame == null || !wasVisible;
             if (!wasVisible) Show();
-            using (var guide = new PlacementGuide(original, MinimumSize, Font))
+            using (var guide = new PlacementGuide(original, MinimumSize, originalAlignment))
             {
-                guide.LocationChanged += delegate { PreviewPlacement(guide.Bounds, false); };
-                guide.SizeChanged += delegate { PreviewPlacement(guide.Bounds, true); };
+                guide.PreviewChanged += delegate
+                {
+                    bool render = ClientSize != guide.Target.Size || syncedLyrics.Centered != guide.Centered;
+                    syncedLyrics.Centered = guide.Centered;
+                    PreviewPlacement(guide.Target, render);
+                };
                 PreviewPlacement(original, true);
                 applied = guide.ShowDialog(this) == DialogResult.OK;
-                if (applied) Bounds = guide.Bounds;
+                if (applied) Bounds = guide.Target;
             }
         }
         finally
         {
-            if (!applied) Bounds = original;
-            else SavePosition();
+            if (!applied)
+            {
+                syncedLyrics.Centered = originalAlignment;
+                Bounds = original;
+            }
+            else
+            {
+                SavePosition();
+                if (originalAlignment != syncedLyrics.Centered)
+                {
+                    for (int i = 0; i < alignmentMenu.DropDownItems.Count; i++)
+                        ((ToolStripMenuItem)alignmentMenu.DropDownItems[i]).Checked = (i == 1) == syncedLyrics.Centered;
+                    SaveAppearance();
+                }
+            }
             if (showingPlacementSample || !applied) ClearFrame();
             showingPlacementSample = false;
             adjusting = false;
@@ -519,7 +582,7 @@ internal sealed class Overlay : Form
         if (renderText)
         {
             float scale = TextScales[textSize];
-            Bitmap frame = showingPlacementSample ? SyncedLyrics.RenderPreview(ClientSize, scale) :
+            Bitmap frame = showingPlacementSample ? syncedLyrics.RenderPreview(ClientSize, scale) :
                 (syncedLyrics.HasLyrics ? syncedLyrics.Render(ClientSize, scale) : null);
             if (frame != null)
             {

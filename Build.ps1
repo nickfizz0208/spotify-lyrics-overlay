@@ -48,8 +48,11 @@ using System.Reflection;
         'src\SpotifyLyricsOverlay.cs'
         'src\LyricsFrame.cs'
         'src\SyncedLyrics.cs'
+        'src\LyricSources.cs'
+        'src\LyricTranslation.cs'
         'src\SpotifyTimeline.cs'
         'src\PlacementGuide.cs'
+        'src\PlacementArtwork.cs'
         'src\UpdateUi.cs'
         'src\TrayMenu.cs'
     )
@@ -70,9 +73,10 @@ using System.Reflection;
     }
 
     $testRefs = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll')
+    $testSources = @('tests\OverlayUpdateTests.cs', 'tests\LyricOptionTests.cs', 'tests\PlacementTests.cs')
     if ($Test) {
         $testExe = 'dist\OverlayUpdateTests.exe'
-        & $compiler $options /target:exe "/out:$testExe" $references $testRefs $sources $icon /main:OverlayUpdateTests 'tests\OverlayUpdateTests.cs'
+        & $compiler $options /target:exe "/out:$testExe" $references $testRefs $sources $icon /main:OverlayUpdateTests $testSources
         if ($LASTEXITCODE) { throw "Test compilation failed with exit code $LASTEXITCODE." }
         $oldVersionInfo = 'dist\PreviousVersion.cs'
         (Get-Content -Raw -LiteralPath $assemblyInfo).Replace('"' + $version, '"0.0.0') |
@@ -92,6 +96,7 @@ using System.Reflection;
         if (!$finished) { $testProcess.Kill() }
         Get-Content -Encoding UTF8 -LiteralPath $testLog,$testErrors
         if (!$finished) { throw 'Updater tests timed out.' }
+        if (!(Select-String -Quiet -Path $testLog -Pattern '^Assertions: [1-9][0-9]*$')) { throw 'Tests did not reach the assertion summary.' }
         if ($testProcess.ExitCode) { throw "Updater tests failed with exit code $($testProcess.ExitCode)." }
     }
 
@@ -103,7 +108,7 @@ using System.Reflection;
         & $compiler $options /target:exe /out:dist\PublishedUpdateSmoke.exe $references $testRefs $smokeSources $smokeInfo /main:PublishedUpdateSmoke 'tests\PublishedUpdateSmoke.cs'
         if ($LASTEXITCODE) { throw "Smoke test compilation failed: $LASTEXITCODE." }
         if (-not $Test) {
-            & $compiler $options /target:exe /out:dist\OverlayUpdateTests.exe $references $testRefs $sources $icon /main:OverlayUpdateTests 'tests\OverlayUpdateTests.cs'
+            & $compiler $options /target:exe /out:dist\OverlayUpdateTests.exe $references $testRefs $sources $icon /main:OverlayUpdateTests $testSources
             if ($LASTEXITCODE) { throw "Update test compilation failed: $LASTEXITCODE." }
         }
     }

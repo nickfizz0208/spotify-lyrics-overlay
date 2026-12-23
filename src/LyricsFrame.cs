@@ -10,7 +10,37 @@ internal static class LyricsFrame
 
 
     internal static bool Present(IntPtr window, Size size, Bitmap mask, Bitmap previous = null, float progress = 1,
-        int direction = 1, float textScale = 1, bool deeperShadow = false, bool nativeText = false, byte opacity = 255)
+        int direction = 1, float textScale = 1, bool deeperShadow = false, bool nativeText = false, byte opacity = 255,
+        bool centered = true)
+    {
+        Rectangle area = mask == null ? Rectangle.Empty : Fit(size, mask, textScale, nativeText, centered);
+        Rectangle oldArea = previous == null ? Rectangle.Empty : Fit(size, previous, textScale, nativeText, centered);
+        return PresentLayer(window, size, opacity, graphics =>
+        {
+            if (mask == null) return;
+            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            using (var attributes = new ImageAttributes())
+            {
+                attributes.SetWrapMode(WrapMode.TileFlipXY);
+                if (previous != null)
+                    DrawTransition(graphics, size, previous, mask, oldArea, area, progress, direction, nativeText, attributes);
+                else if (area.Size == mask.Size) graphics.DrawImageUnscaled(mask, area.Location);
+                else graphics.DrawImage(mask, area, 0, 0, mask.Width, mask.Height, GraphicsUnit.Pixel, attributes);
+            }
+        }, pixels =>
+        {
+            if (mask == null) return;
+            bool scaledCapture = !nativeText && (area.Size != mask.Size || (previous != null && oldArea.Size != previous.Size));
+            Rectangle shadow = previous == null ? area : Rectangle.Union(area, oldArea);
+            shadow.Inflate(6, 6);
+            AddShadow(pixels, size, Rectangle.Intersect(shadow, new Rectangle(Point.Empty, size)), deeperShadow, scaledCapture);
+        });
+    }
+
+    // The overlay and the placement guide both use per-pixel alpha. Only text needs a shadow pass.
+    internal static bool PresentLayer(IntPtr window, Size size, byte opacity, Action<Graphics> paint,
+        Action<IntPtr> finish = null)
     {
         IntPtr dc = Native.CreateCompatibleDC(IntPtr.Zero);
         if (dc == IntPtr.Zero) return false;
@@ -33,41 +63,10 @@ internal static class LyricsFrame
             {
                 graphics.CompositingMode = CompositingMode.SourceCopy;
                 graphics.Clear(Color.Transparent);
-                if (mask != null)
-                {
-                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    graphics.PixelOffsetMode = PixelOffsetMode.Half;
-                    using (var attributes = new ImageAttributes())
-                    {
-                        attributes.SetWrapMode(WrapMode.TileFlipXY);
-                        if (previous == null)
-                        {
-                            Rectangle area = Fit(size, mask, textScale, nativeText);
-                            if (area.Size == mask.Size) graphics.DrawImageUnscaled(mask, area.Location);
-                            else graphics.DrawImage(mask, area, 0, 0, mask.Width, mask.Height, GraphicsUnit.Pixel, attributes);
-                        }
-                        else
-                        {
-                            DrawTransition(graphics, size, previous, mask, progress, direction, textScale, nativeText, attributes);
-                        }
-                    }
-                }
+                paint(graphics);
                 graphics.Flush(FlushIntention.Sync);
             }
-            if (mask != null)
-            {
-                Rectangle area = Fit(size, mask, textScale, nativeText);
-                bool scaledCapture = !nativeText && area.Size != mask.Size;
-                if (previous != null)
-                {
-                    Rectangle oldArea = Fit(size, previous, textScale, nativeText);
-                    scaledCapture |= !nativeText && oldArea.Size != previous.Size;
-                    area = Rectangle.Union(area, oldArea);
-                }
-                area.Inflate(6, 6);
-                AddShadow(pixels, size, Rectangle.Intersect(area, new Rectangle(Point.Empty, size)),
-                    deeperShadow, scaledCapture);
-            }
+            if (finish != null) finish(pixels);
             var origin = Point.Empty;
             var blend = new Native.Blend { SourceConstantAlpha = opacity, AlphaFormat = 1 };
             const uint perPixelAlpha = 2;
@@ -88,13 +87,15 @@ internal static class LyricsFrame
         return (byte)Math.Round(from + (to - from) * eased);
     }
 
-    internal static Rectangle Fit(Size area, Bitmap frame, float textScale, bool nativeText)
+    internal static Rectangle Fit(Size area, Bitmap frame, float textScale, bool nativeText, bool centered = true)
     {
         double fit = Math.Min((double)area.Width / frame.Width, (double)area.Height / frame.Height);
         double scale = nativeText ? Math.Min(1, fit) : Math.Min(fit, Math.Min(1.25, fit) * textScale);
         int width = Math.Max(1, (int)(frame.Width * scale));
         int height = Math.Max(1, (int)(frame.Height * scale));
-        return new Rectangle((area.Width - width) / 2, (area.Height - height) / 2, width, height);
+        // Anchor left-aligned masks to the window, not the changing width of the longest line.
+        int x = centered ? (area.Width - width) / 2 : Math.Min(4, area.Width - width);
+        return new Rectangle(x, (area.Height - height) / 2, width, height);
     }
 
     private static unsafe void AddShadow(IntPtr pixels, Size surface, Rectangle area, bool deeper, bool sharpen)
@@ -157,12 +158,11 @@ internal static class LyricsFrame
         }
     }
 
-    private static void DrawTransition(Graphics graphics, Size size, Bitmap before, Bitmap after, float progress,
-        int direction, float textScale, bool nativeText, ImageAttributes attributes)
+    private static void DrawTransition(Graphics graphics, Size size, Bitmap before, Bitmap after, Rectangle from,
+        Rectangle to, float progress, int direction, bool nativeText, ImageAttributes attributes)
     {
-        Rectangle from = Fit(size, before, textScale, nativeText), to = Fit(size, after, textScale, nativeText);
         float p = progress * progress * (3 - 2 * progress);
-        float x = from.X + (to.X - from.X) * p;
+        // Each mask already uses its own anchor. Only move the slots vertically.
         float height = from.Height + (to.Height - from.Height) * p;
         float slot = height / 3;
         float top = (size.Height - height) / 2;
@@ -177,9 +177,9 @@ internal static class LyricsFrame
             float newAlpha = i == incoming ? Math.Max(0, 2 * p - 1) : p;
             float oldHeight = nativeText ? from.Height / 3f : slot;
             float newHeight = nativeText ? to.Height / 3f : slot;
-            DrawSlot(graphics, before, i, x, top + (i - direction * p) * slot + (slot - oldHeight) / 2,
+            DrawSlot(graphics, before, i, from.X, top + (i - direction * p) * slot + (slot - oldHeight) / 2,
                 from.Width, oldHeight, oldAlpha, attributes);
-            DrawSlot(graphics, after, i, x, top + (i + direction * (1 - p)) * slot + (slot - newHeight) / 2,
+            DrawSlot(graphics, after, i, to.X, top + (i + direction * (1 - p)) * slot + (slot - newHeight) / 2,
                 to.Width, newHeight, newAlpha, attributes);
         }
     }

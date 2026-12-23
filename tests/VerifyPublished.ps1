@@ -46,13 +46,13 @@ try {
     & .\dist\OverlayUpdateTests.exe --check-current
     if ($LASTEXITCODE) { throw "The current-version UI check failed." }
 
-    foreach ($previous in @('v1.0.0', 'v1.1.0', 'v1.1.1', 'v1.1.2', 'v1.1.3', 'v1.1.4', 'v1.1.5', 'v1.1.6', 'v1.1.7', 'v1.1.8', 'v1.1.9')) {
+    foreach ($previous in @('v1.0.0', 'v1.1.0', 'v1.1.1', 'v1.1.2', 'v1.1.3', 'v1.1.4', 'v1.1.5', 'v1.1.6', 'v1.1.7', 'v1.1.8', 'v1.1.9', 'v1.1.10')) {
         if ([version]($previous.Substring(1)) -ge [version]$version) { continue }
         $old = Get-Package $previous
         $stage = Join-Path $temp "probe-$previous"
         New-Item -ItemType Directory -Path $stage | Out-Null
         & .\dist\PublishedUpdateSmoke.exe --probe-old $old $tag $stage
-        if ($previous -in @('v1.1.8', 'v1.1.9') -and $LASTEXITCODE -ne 0) { throw "The $previous client could not validate $tag." }
+        if ($previous -in @('v1.1.8', 'v1.1.9', 'v1.1.10') -and $LASTEXITCODE -ne 0) { throw "The $previous client could not validate $tag." }
         if ($LASTEXITCODE -notin @(0, 2)) { throw "$previous probe failed unexpectedly." }
     }
 

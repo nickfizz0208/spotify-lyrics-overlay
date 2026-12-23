@@ -109,7 +109,7 @@ internal sealed class TrayMenu : ContextMenuStrip
                 height += row;
                 var command = item as ToolStripMenuItem;
                 if (command != null && command.HasDropDownItems)
-                    Style((ToolStripDropDownMenu)command.DropDown, menu is TrayMenu ? 168 : 104);
+                    Style((ToolStripDropDownMenu)command.DropDown, menu is TrayMenu ? 168 : 136);
             }
             menu.Size = new Size(Px(width), height + menu.Padding.Vertical);
             menu.ResumeLayout(true);
