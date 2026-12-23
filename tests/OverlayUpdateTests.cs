@@ -770,20 +770,30 @@ internal static class OverlayUpdateTests
 
     private static void ProbeCatalog()
     {
-        // Report only public track metadata, never lyric text.
-        foreach (string title in new[] { "忘れられないの", "Wasurerarenaino", "新宝島", "Kaiju" })
+        // Network smoke tests only print counts and timing, never lyric text.
+        try
         {
-            try
+            const string title = "忘れられないの";
+            var old = SyncedLyrics.Get<SyncedLyrics.Record[]>("/search?track_name=" + Uri.EscapeDataString(title) +
+                "&artist_name=" + Uri.EscapeDataString("魚韻"));
+            Console.WriteLine("Catalog old localized search: {0} results", old == null ? 0 : old.Length);
+            foreach (var track in new[] {
+                new SyncedLyrics.Track { Title = title, Album = "834.194", Duration = 238 },
+                new SyncedLyrics.Track { Title = "新宝島", Album = "834.194", Duration = 305 },
+                new SyncedLyrics.Track { Title = "Kaiju", Album = "Kaiju", Duration = 252 },
+                new SyncedLyrics.Track { Title = "夜の踊り子", Album = "", Duration = 302 },
+                new SyncedLyrics.Track { Title = "ミュージック", Album = "", Duration = 322 }
+            })
             {
-                var results = SyncedLyrics.Get<SyncedLyrics.Record[]>("/search?track_name=" + Uri.EscapeDataString(title));
-                Console.WriteLine("Catalog {0}: {1} records", title, results.Length);
-                foreach (var row in results.Take(12))
-                    Console.WriteLine("Catalog {0} / {1} / {2}, seconds {3}, timed {4}",
-                        row.trackName, row.artistName, row.albumName, row.duration,
-                        !string.IsNullOrWhiteSpace(row.syncedLyrics));
+                track.Artist = "魚韻";
+                var lines = SyncedLyrics.Download(track, CancellationToken.None);
+                if (lines == null) Console.WriteLine("Catalog no timed match for " + track.Title);
+                else Console.WriteLine("Catalog {0}: {1} non-empty timed lines, first {2:F2}s, last {3:F2}s, index at 15s {4}",
+                    track.Title, lines.Count(line => line.Text.Length > 0), lines.First(line => line.Text.Length > 0).Seconds,
+                    lines.Last().Seconds, SyncedLyrics.DisplayIndex(lines, 15, track.Length));
             }
-            catch (Exception ex) { Console.WriteLine("Catalog unavailable: " + ex.Message); break; }
         }
+        catch (Exception ex) { Console.WriteLine("Catalog unavailable: " + ex.Message); }
     }
 
     private static void CheckUpdateFeedback()
