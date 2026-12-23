@@ -47,8 +47,6 @@ internal sealed partial class SyncedLyrics
     private bool pending, unavailable, playing, reconnect;
     internal const int Intro = -1;
     internal const int Hidden = int.MinValue;
-    private const double LongGapSeconds = 12;
-    private const double LineHoldSeconds = 6;
     private int index = Hidden;
     internal bool Centered = true;
 
@@ -149,9 +147,7 @@ internal sealed partial class SyncedLyrics
         }
         int next = FindLine(Lines, position) + 1;
         double boundary = next < Lines.Count ? Lines[next].Seconds : latestTrack.Length;
-        if (nextIndex >= 0 && (next == Lines.Count || Lines[next].Text.Length > 0) &&
-            IsLongGap(Lines[nextIndex].Seconds, boundary))
-            boundary = Lines[nextIndex].Seconds + LineHoldSeconds;
+        if (nextIndex >= 0) boundary = VisibleUntil(Lines, nextIndex, latestTrack.Length);
         return boundary <= position ? 150 :
             (int)Math.Max(16, Math.Min(150, Math.Ceiling((boundary - position) * 1000 / latestTrack.Rate)));
     }
@@ -699,21 +695,32 @@ internal sealed partial class SyncedLyrics
         if (firstLyric < 0) return Hidden;
         int current = FindLine(lyrics, position);
         if (current < firstLyric) return Intro;
-        Line line = lyrics[current];
-        if (line.Text.Length == 0) return Hidden;
-
-        int next = current + 1;
-        double end = next < lyrics.Count ? lyrics[next].Seconds : duration;
-        // A timed empty row already tells us exactly when the instrumental starts.
-        if ((next == lyrics.Count || lyrics[next].Text.Length > 0) &&
-            IsLongGap(line.Seconds, end) && position - line.Seconds >= LineHoldSeconds)
+        if (lyrics[current].Text.Length == 0 || position >= VisibleUntil(lyrics, current, duration))
             return Hidden;
         return current;
     }
 
-    private static bool IsLongGap(double from, double to)
+    // A line timestamp marks its start, not a fixed singing duration. Some ballads
+    // have consecutive 12–15 second phrases. Respect explicit breaks and only
+    // infer a break for a gap substantially longer than the nearby vocal pace.
+    internal static double VisibleUntil(List<Line> lines, int i, double duration)
     {
-        return to - from >= LongGapSeconds;
+        Line line = lines[i];
+        bool last = i + 1 == lines.Count;
+        double end = last ? duration : lines[i + 1].Seconds;
+        if (last && duration <= 0) return double.PositiveInfinity;
+        double gap = end - line.Seconds;
+        if (gap < 16 || (!last && lines[i + 1].Text.Length == 0)) return end;
+
+        double hold = 6;
+        for (int j = Math.Max(0, i - 2); j <= i + 2 && j + 1 < lines.Count; j++)
+        {
+            if (j == i || lines[j].Text.Length == 0) continue;
+            double span = lines[j + 1].Seconds - lines[j].Seconds;
+            if (span > 0 && span < gap) hold = Math.Max(hold, span);
+        }
+        if (gap < hold * 1.55) return end;
+        return line.Seconds + hold;
     }
 
     internal Bitmap Render(Size size, float textScale)
@@ -723,9 +730,9 @@ internal sealed partial class SyncedLyrics
 
         Line line = Lines[index];
         string[] text = {
-            index > 0 && !IsLongGap(Lines[index - 1].Seconds, line.Seconds) ? Lines[index - 1].Text : "",
+            index > 0 && VisibleUntil(Lines, index - 1, latestTrack.Length) >= line.Seconds ? Lines[index - 1].Text : "",
             line.Text,
-            index + 1 < Lines.Count && !IsLongGap(line.Seconds, Lines[index + 1].Seconds) ? Lines[index + 1].Text : "",
+            index + 1 < Lines.Count && VisibleUntil(Lines, index, latestTrack.Length) >= Lines[index + 1].Seconds ? Lines[index + 1].Text : "",
         };
         if (Single) text[0] = text[2] = "";
         return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, Single);

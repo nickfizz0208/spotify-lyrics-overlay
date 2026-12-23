@@ -138,7 +138,7 @@ internal sealed partial class SyncedLyrics
         string original, translation = "";
         if (source == NetEase)
         {
-            object data = send("https://music.163.com/api/song/lyric?lv=1&tv=1&id=" + Escape(Str(song, "id")),
+            object data = send("https://music.163.com/api/song/lyric?lv=1&tv=1&yv=1&id=" + Escape(Str(song, "id")),
                 token, "https://music.163.com/");
             original = Str(data, "lrc", "lyric");
             translation = Str(data, "tlyric", "lyric");

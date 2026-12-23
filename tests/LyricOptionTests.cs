@@ -83,6 +83,14 @@ internal static partial class OverlayUpdateTests
 
     private static void CheckPhraseBoundaries()
     {
+        // The recording has a slow, evenly spaced first verse. Text is synthetic.
+        var slow = SyncedLyrics.Parse("[00:13.94]A\n[00:26.87]B\n[00:38.20]C\n[00:50.31]D\n[01:02.43]\n[01:02.51]E");
+        Assert(SyncedLyrics.DisplayIndex(slow, 44.21, 210) == 2 && SyncedLyrics.DisplayIndex(slow, 50.309, 210) == 2 &&
+            SyncedLyrics.DisplayIndex(slow, 50.31, 210) == 3, "keep a 12.11-second vocal through the next cue");
+        Assert(SyncedLyrics.DisplayIndex(slow, 62.45, 210) == SyncedLyrics.Hidden, "keep an explicit break in a slow song");
+        var verySlow = SyncedLyrics.Parse("[00:00]A\n[00:14]B\n[00:32]C\n[00:46]D");
+        Assert(SyncedLyrics.DisplayIndex(verySlow, 31.9, 180) == 1,
+            "a slow surrounding tempo supports longer lines");
         var joined = SyncedLyrics.Parse("[01:26.75]First first second\n[01:55.54]Next");
         var split = SyncedLyrics.Parse("[01:27.08]First first\n[01:34.02]second\n[01:55.73]Next");
         var corrected = SyncedLyrics.Refine(joined, split);
@@ -248,19 +256,7 @@ internal sealed partial class SyncedLyrics
     {
         var track = new Track { Title = "涙の河", Artist = "羊文学", Album = "涙の河" };
         var ct = CancellationToken.None;
-        foreach (int id in new[] { NetEase, QQMusic, Kugou, Lrclib })
-        {
-            try
-            {
-                var list = ProviderLyrics(id, track, ct);
-                if (list == null) Console.WriteLine("TIMING " + id + " no result");
-                else Console.WriteLine("TIMING " + id + " count " + list.Count + " cues " +
-                    string.Join(" ", list.Take(17).Select(x => x.Seconds.ToString("F2") + "/" + x.Text.Length +
-                        (x.Chinese == null ? "" : "+T"))));
-            }
-            catch (Exception e) { Console.WriteLine("TIMING " + id + " " + e.GetType().Name); }
-        }
-        foreach (string title in new[] { track.Title + " " + track.Artist, "夜の踊り子 サカナクション", "Hello Adele" })
+        foreach (string title in new[] { track.Title + " " + track.Artist, "Hello Adele" })
         {
             try
             {
@@ -272,8 +268,19 @@ internal sealed partial class SyncedLyrics
                     var response = Json("https://music.163.com/api/song/lyric" + uri + "&id=" + Escape(Str(song, "id")), ct, "https://music.163.com/");
                     string words = Str(response, "yrc", "lyric");
                     Console.WriteLine("TIMING " + uri + " " + Str(response, "code") + " lrc " + Str(response, "lrc", "lyric").Length +
-                        " yrc " + words.Length + " times " + string.Join(" ", System.Text.RegularExpressions.Regex.Matches(words,
-                        @"\[\d+,\d+\]").Cast<System.Text.RegularExpressions.Match>().Take(15).Select(m => m.Value)));
+                        " yrc " + words.Length);
+                    var rows = Parse(Str(response, "lrc","lyric"));
+                    if (rows != null)
+                    {
+                        Console.WriteLine("TIMING first rows " + string.Join(" ", rows.Take(10).Select(x => x.Seconds.ToString("F3") + "/" + x.Text.Length)));
+                        if (title.StartsWith(track.Title)) Console.WriteLine("TIMING visible from 38.5 to 50.2 " +
+                            Enumerable.Range(0,118).All(n=>DisplayIndex(rows,38.5 + n / 10.0,0) == FindLine(rows,38.5)));
+                    }
+                    foreach (string line in words.Split('\n').Where(l=>l.StartsWith("[") && l.Contains("(")).Take(6))
+                    {
+                        var times = System.Text.RegularExpressions.Regex.Matches(line, @"\[\d+,\d+\]|\(\d+,\d+,\d+\)");
+                        Console.WriteLine("TIMING marks " + string.Join(" ", times.Cast<System.Text.RegularExpressions.Match>().Take(16).Select(m=>m.Value)));
+                    }
                 }
             }
             catch (Exception e) { Console.WriteLine("TIMING " + title + " " + e.GetType().Name); }
