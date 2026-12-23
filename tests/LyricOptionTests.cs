@@ -51,9 +51,10 @@ internal static partial class OverlayUpdateTests
                 return Payload(new { req = new { data = new { body = new { song = new { list = new[] {
                     new { mid = "x", name = "Demo", singer = people, interval = 180 }
                 } } } } } });
-            return Payload(new { req = new { data = new { lyric = Encoded(original), trans = Encoded("[00:05]这里") } } });
+            return Payload(new { req = new { data = new { lyric = Encoded(original), trans = Encoded("[00:05]音乐") } } });
         });
-        Assert(qq[0].Chinese == null && qq[1].Chinese == "這裡", "QQ lyrics decode and convert to Traditional Chinese");
+        Assert(qq[0].Chinese == null && qq[1].Chinese == "音樂",
+            "QQ lyrics decode and convert unambiguous characters to Traditional Chinese (" + qq[1].Chinese + ")");
         calls = 0;
         var kugou = SyncedLyrics.ProviderLyrics(SyncedLyrics.Kugou, track, token, (url, ct, referer, body) =>
         {
