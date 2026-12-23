@@ -14,7 +14,7 @@ internal static partial class OverlayUpdateTests
         var enhanced = SyncedLyrics.Parse("[offset:250]\n[00:01][00:10]<00:01.10>  Blue <00:02.00>sky<00:03>");
         Assert(enhanced.Count == 2 && enhanced[0].Text == "Blue sky" && enhanced[0].Words.Length == 2 &&
             enhanced[0].Words[0].Until == 5 && Math.Abs(enhanced[0].Words[0].Start - 1.35) < 0.001 &&
-            enhanced[1].Words[1].Start == 12.25 && enhanced[1].Words[1].End == 13.25,
+            enhanced[1].Words[1].Start == 11.25 && enhanced[1].Words[1].End == 12.25,
             "preserve enhanced LRC word timestamps, repeated cues and offsets");
         var invalid = SyncedLyrics.Parse("[00:01]<00:03>a<00:02>b");
         Assert(invalid[0].Text == "ab" && invalid[0].Words == null, "ignore invalid word times without dropping the line");
