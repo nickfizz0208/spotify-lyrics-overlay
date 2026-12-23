@@ -478,8 +478,13 @@ internal sealed class SyncedLyrics
         string artist = lead;
         // Keep Spotify's original text for the overlay, cache and imported LRC keys.
         // Query the catalog using the spelling typically paired with the title.
+        string alternate = null;
         if (ArtistKey(lead) == "sakanaction")
-            artist = Regex.IsMatch(track.Title, @"[\u3040-\u30ff\u3400-\u9fff]") ? "サカナクション" : "sakanaction";
+        {
+            bool japanese = Regex.IsMatch(track.Title, @"[\u3040-\u30ff\u3400-\u9fff]");
+            artist = japanese ? "サカナクション" : "sakanaction";
+            alternate = japanese ? "sakanaction" : "サカナクション";
+        }
         if (track.Length >= 1 && track.Length <= 3600)
         {
             string signature = titleQuery + "&artist_name=" +
@@ -502,15 +507,22 @@ internal sealed class SyncedLyrics
             if (exactLyrics != null) return exactLyrics;
         }
 
-        var candidates = search("/search?" + titleQuery + "&artist_name=" + Uri.EscapeDataString(artist));
+        string searchByArtist = "/search?" + titleQuery + "&artist_name=";
+        var candidates = search(searchByArtist + Uri.EscapeDataString(artist));
         token.ThrowIfCancellationRequested();
         var lyrics = BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length);
         if (lyrics != null) return lyrics;
+        if (alternate != null)
+        {
+            candidates = search(searchByArtist + Uri.EscapeDataString(alternate));
+            token.ThrowIfCancellationRequested();
+            return BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length);
+        }
 
         // A localized artist string can exclude the right recording from both queries.
         // Never relax the artist check using just a title or an estimated timeline.
         string album = NormalizeMetadata(track.Album);
-        if (track.Length <= 0 || !SpecificAlbum(album, NormalizeMetadata(track.Title))) return null;
+        if (track.Length < 1 || !SpecificAlbum(album, NormalizeMetadata(track.Title))) return null;
         var byAlbum = search("/search?" + titleQuery + "&album_name=" + Uri.EscapeDataString(track.Album));
         token.ThrowIfCancellationRequested();
         return MatchLocalizedArtist(byAlbum, track);
@@ -565,14 +577,15 @@ internal sealed class SyncedLyrics
     private static List<Line> MatchLocalizedArtist(List<Record> candidates, Track track)
     {
         if (candidates == null) return null;
+        var direct = BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length);
+        if (direct != null) return direct;
         string song = NormalizeMetadata(track.Title), album = NormalizeMetadata(track.Album);
         var matches = candidates.Where(row => row != null && NormalizeMetadata(row.trackName) == song &&
             NormalizeMetadata(row.albumName) == album && Math.Abs(row.duration - track.Length) <= 1).ToList();
         var artists = matches.Select(row => ArtistKey(row.artistName)).Distinct().ToList();
         if (artists.Count != 1 || artists[0].Length == 0 || song.Length == 0) return null;
         string source = NameScript(NormalizeMetadata(track.Artist)), target = NameScript(artists[0]);
-        if (artists[0] != ArtistKey(track.Artist) && (source == null || target == null || source == target))
-            return null;
+        if (source == null || target == null || source == target) return null;
         return BestLyrics(matches, track.Title, artists[0], track.Album, track.Length);
     }
 

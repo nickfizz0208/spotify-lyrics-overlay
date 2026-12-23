@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -449,6 +450,94 @@ internal static class OverlayUpdateTests
             "retain the provider's elapsed time for a valid initial sample");
     }
 
+    private static void CheckLocalizedLyrics()
+    {
+        var track = Sample("忘れられないの", 15, DateTimeOffset.UtcNow, 238);
+        track.Artist = "魚韻";
+        track.Album = "834.194";
+        var album = new SyncedLyrics.Record {
+            trackName = track.Title, artistName = "サカナクション", albumName = track.Album,
+            duration = 238, syncedLyrics = "[00:14.50]Album\n[00:18]Next"
+        };
+        var video = new SyncedLyrics.Record {
+            trackName = track.Title, artistName = "sakanaction", albumName = track.Album,
+            duration = 249, syncedLyrics = "[00:10.00]Video"
+        };
+        string key = track.Key;
+        var found = SyncedLyrics.FindLyrics(track, CancellationToken.None, endpoint =>
+        {
+            Assert(Uri.UnescapeDataString(endpoint).Contains("artist_name=サカナクション") &&
+                endpoint.Contains("duration=238"), "query the Japanese catalog credit with the current song length");
+            return video;
+        }, endpoint => new List<SyncedLyrics.Record> { video, album });
+        Assert(found != null && found[SyncedLyrics.DisplayIndex(found, 15, track.Length)].Text == "Album" &&
+            track.Key == key, "match the timed 238-second version without changing Spotify metadata or local keys");
+        album.artistName = "SAKANACTION";
+        Assert(SyncedLyrics.BestLyrics(new[] { album }, track.Title, "魚韻", "", 238) != null,
+            "the English band name also matches when Spotify has no album");
+        Assert(SyncedLyrics.BestLyrics(new[] { video }, track.Title, track.Artist, track.Album, 238) == null,
+            "the same band and title do not make a 249-second recording interchangeable");
+        int searches = 0;
+        var alternate = SyncedLyrics.FindLyrics(track, CancellationToken.None, path => null, path =>
+        {
+            searches++;
+            return path.EndsWith("artist_name=sakanaction") ? new List<SyncedLyrics.Record> { album } : null;
+        });
+        Assert(searches == 2 && alternate != null, "use the alternate known credit before inferring any artist");
+        album.artistName = "Other Band";
+        Assert(SyncedLyrics.BestLyrics(new[] { album }, track.Title, track.Artist, track.Album, 238) == null,
+            "a same-length song from another artist is not an artist alias");
+
+        var localized = Sample("An Example", 12, DateTimeOffset.UtcNow, 201);
+        localized.Artist = "範例歌手";
+        localized.Album = "Studio Record";
+        var alternative = new SyncedLyrics.Record {
+            trackName = localized.Title, artistName = "Example Artist", albumName = localized.Album,
+            duration = 201.3, syncedLyrics = "[00:10.00]Test line"
+        };
+        var candidates = new List<SyncedLyrics.Record> { alternative };
+        int byAlbum = 0;
+        Func<List<SyncedLyrics.Line>> lookup = () => SyncedLyrics.FindLyrics(localized, CancellationToken.None,
+            path => null, path =>
+            {
+                if (path.Contains("artist_name=")) return new List<SyncedLyrics.Record>();
+                Assert(path.Contains("album_name=Studio%20Record") && path.Contains("track_name=An%20Example"),
+                    "a fallback searches for both title and album");
+                byAlbum++;
+                return candidates;
+            });
+        Assert(lookup() != null, "recover a single cross-script match for the same album, title and recording length");
+        candidates.Add(new SyncedLyrics.Record { trackName = localized.Title, artistName = "Cover Artist",
+            albumName = localized.Album, duration = 201, syncedLyrics = "[00:01]Cover" });
+        Assert(lookup() == null, "discard ambiguous artist credits");
+        candidates.RemoveAt(1);
+        alternative.albumName = "Other Album";
+        Assert(lookup() == null, "a different album blocks a guessed artist match");
+        alternative.albumName = localized.Album;
+        alternative.duration = 203;
+        Assert(lookup() == null, "unverified artist spellings require a duration within one second");
+        alternative.duration = 201;
+        alternative.artistName = "其他歌手";
+        Assert(lookup() == null, "do not assume that two different names in the same script are aliases");
+        alternative.artistName = "Example Artist";
+        int before = byAlbum;
+        localized.Estimated = true;
+        Assert(lookup() == null && byAlbum == before, "do not use an estimated duration to infer an artist");
+        localized.Estimated = false;
+        localized.Album = "";
+        Assert(lookup() == null && byAlbum == before, "do not guess by title alone when album metadata is absent");
+        using (var cancel = new CancellationTokenSource())
+        {
+            localized.Album = "Studio Record";
+            Reject<OperationCanceledException>(() => SyncedLyrics.FindLyrics(localized, cancel.Token,
+                path => null, path => { cancel.Cancel(); return null; }), "cancel a stale request before another search");
+        }
+        Reject<RequestStatusException>(() => SyncedLyrics.FindLyrics(localized, CancellationToken.None,
+            path => { throw new RequestStatusException((HttpStatusCode)429, "30"); },
+            path => { throw new Exception("Unexpected request during rate limiting"); }),
+            "respect rate limiting before trying any alternate query");
+    }
+
     private static void CheckLyricsRequests()
     {
         RunWindowsForms(async delegate
@@ -768,15 +857,12 @@ internal static class OverlayUpdateTests
         });
     }
 
-    private static void ProbeCatalog()
+    private static int CheckLiveCatalog()
     {
-        // Network smoke tests only print counts and timing, never lyric text.
+        // Exercise real LRCLIB results without logging or bundling lyric text.
         try
         {
             const string title = "忘れられないの";
-            var old = SyncedLyrics.Get<SyncedLyrics.Record[]>("/search?track_name=" + Uri.EscapeDataString(title) +
-                "&artist_name=" + Uri.EscapeDataString("魚韻"));
-            Console.WriteLine("Catalog old localized search: {0} results", old == null ? 0 : old.Length);
             foreach (var track in new[] {
                 new SyncedLyrics.Track { Title = title, Album = "834.194", Duration = 238 },
                 new SyncedLyrics.Track { Title = "新宝島", Album = "834.194", Duration = 305 },
@@ -787,13 +873,43 @@ internal static class OverlayUpdateTests
             {
                 track.Artist = "魚韻";
                 var lines = SyncedLyrics.Download(track, CancellationToken.None);
-                if (lines == null) Console.WriteLine("Catalog no timed match for " + track.Title);
-                else Console.WriteLine("Catalog {0}: {1} non-empty timed lines, first {2:F2}s, last {3:F2}s, index at 15s {4}",
-                    track.Title, lines.Count(line => line.Text.Length > 0), lines.First(line => line.Text.Length > 0).Seconds,
-                    lines.Last().Seconds, SyncedLyrics.DisplayIndex(lines, 15, track.Length));
+                Assert(lines != null && lines.Count > 1, "LRCLIB timed match for " + track.Title);
+                Console.WriteLine("Catalog {0}: {1} non-empty timed lines, first {2:F2}s",
+                    track.Title, lines.Count(line => line.Text.Length > 0), lines.First(line => line.Text.Length > 0).Seconds);
+                if (track.Title == title) CheckLocalizedFrames(lines);
             }
+            return 0;
         }
-        catch (Exception ex) { Console.WriteLine("Catalog unavailable: " + ex.Message); }
+        catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+
+    private static void CheckLocalizedFrames(List<SyncedLyrics.Line> lines)
+    {
+        RunWindowsForms(async delegate
+        {
+            var source = new SyncedLyrics((track, token) => lines, key => null);
+            using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
+            {
+                overlay.Show();
+                try
+                {
+                    foreach (int second in new[] { 9, 15 })
+                    {
+                        var sample = Sample("忘れられないの", second, DateTimeOffset.UtcNow, 238);
+                        sample.Artist = "魚韻";
+                        sample.Album = "834.194";
+                        await source.ApplyTrack(sample);
+                        int expected = second == 9 ? SyncedLyrics.Intro : lines.FindIndex(l => l.Text.Length > 0);
+                        Assert(source.LineIndex == expected, "select the expected frame at " + second + "s");
+                        using (var frame = source.Render(overlay.ClientSize, 1))
+                            Assert(CenterHasInk(frame), "paint nontransparent text at " + second + "s");
+                        await Task.Delay(550);
+                        await WaitForFrame(overlay, true, "Windows presents the localized track at " + second + "s");
+                    }
+                }
+                finally { overlay.Close(); }
+            }
+        });
     }
 
     private static void CheckUpdateFeedback()
@@ -913,6 +1029,7 @@ internal static class OverlayUpdateTests
         CheckTrackChanges();
         CheckPlaybackClock();
         CheckLyricsTransitions();
+        CheckLocalizedLyrics();
         CheckLoadedLyrics();
         CheckLyricsRequests();
         CheckRepeatedSongLookup();
@@ -923,6 +1040,7 @@ internal static class OverlayUpdateTests
     private static int Main(string[] args)
     {
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+        if (args.Length == 1 && args[0] == "--check-catalog") return CheckLiveCatalog();
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-lyrics")
         {
@@ -956,7 +1074,6 @@ internal static class OverlayUpdateTests
             CheckReplace(folder, windows);
             if (windows)
             {
-                if (Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") == "pull_request") ProbeCatalog();
                 CheckAllLyrics();
                 CheckTrayMenu();
                 CheckDownloadNotification();
