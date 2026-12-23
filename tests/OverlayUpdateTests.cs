@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -449,6 +450,95 @@ internal static class OverlayUpdateTests
             "retain the provider's elapsed time for a valid initial sample");
     }
 
+    private static void CheckLocalizedLyrics()
+    {
+        var track = Sample("忘れられないの", 15, DateTimeOffset.UtcNow, 238);
+        track.Artist = "魚韻";
+        track.Album = "834.194";
+        var album = new SyncedLyrics.Record {
+            trackName = track.Title, artistName = "サカナクション", albumName = track.Album,
+            duration = 238, syncedLyrics = "[00:12.98]Album\n[00:18]Next"
+        };
+        var video = new SyncedLyrics.Record {
+            trackName = track.Title, artistName = "sakanaction", albumName = track.Album,
+            duration = 249, syncedLyrics = "[00:10.00]Video"
+        };
+        string key = track.Key;
+        var found = SyncedLyrics.FindLyrics(track, CancellationToken.None, endpoint =>
+        {
+            Assert(Uri.UnescapeDataString(endpoint).Contains("artist_name=サカナクション") &&
+                endpoint.Contains("duration=238"), "query the Japanese catalog credit with the current song length");
+            return video;
+        }, endpoint => new List<SyncedLyrics.Record> { video, album });
+        Assert(found != null && found[SyncedLyrics.DisplayIndex(found, 15, track.Length)].Text == "Album" &&
+            track.Key == key, "match the timed 238-second version without changing Spotify metadata or local keys");
+        CheckLocalizedFrames(found);
+        album.artistName = "SAKANACTION";
+        Assert(SyncedLyrics.BestLyrics(new[] { album }, track.Title, "魚韻", "", 238) != null,
+            "the English band name also matches when Spotify has no album");
+        Assert(SyncedLyrics.BestLyrics(new[] { video }, track.Title, track.Artist, track.Album, 238) == null,
+            "the same band and title do not make a 249-second recording interchangeable");
+        int searches = 0;
+        var alternate = SyncedLyrics.FindLyrics(track, CancellationToken.None, path => null, path =>
+        {
+            searches++;
+            return path.EndsWith("artist_name=sakanaction") ? new List<SyncedLyrics.Record> { album } : null;
+        });
+        Assert(searches == 2 && alternate != null, "use the alternate known credit before inferring any artist");
+        album.artistName = "Other Band";
+        Assert(SyncedLyrics.BestLyrics(new[] { album }, track.Title, track.Artist, track.Album, 238) == null,
+            "a same-length song from another artist is not an artist alias");
+
+        var localized = Sample("An Example", 12, DateTimeOffset.UtcNow, 201);
+        localized.Artist = "範例歌手";
+        localized.Album = "Studio Record";
+        var alternative = new SyncedLyrics.Record {
+            trackName = localized.Title, artistName = "Example Artist", albumName = localized.Album,
+            duration = 201.3, syncedLyrics = "[00:10.00]Test line"
+        };
+        var candidates = new List<SyncedLyrics.Record> { alternative };
+        int byAlbum = 0;
+        Func<List<SyncedLyrics.Line>> lookup = () => SyncedLyrics.FindLyrics(localized, CancellationToken.None,
+            path => null, path =>
+            {
+                if (path.Contains("artist_name=")) return new List<SyncedLyrics.Record>();
+                Assert(path.Contains("album_name=Studio%20Record") && path.Contains("track_name=An%20Example"),
+                    "a fallback searches for both title and album");
+                byAlbum++;
+                return candidates;
+            });
+        Assert(lookup() != null, "recover a single cross-script match for the same album, title and recording length");
+        candidates.Add(new SyncedLyrics.Record { trackName = localized.Title, artistName = "Cover Artist",
+            albumName = localized.Album, duration = 201, syncedLyrics = "[00:01]Cover" });
+        Assert(lookup() == null, "discard ambiguous artist credits");
+        candidates.RemoveAt(1);
+        alternative.albumName = "Other Album";
+        Assert(lookup() == null, "a different album blocks a guessed artist match");
+        alternative.albumName = localized.Album;
+        alternative.duration = 203;
+        Assert(lookup() == null, "unverified artist spellings require a duration within one second");
+        alternative.duration = 201;
+        alternative.artistName = "其他歌手";
+        Assert(lookup() == null, "do not assume that two different names in the same script are aliases");
+        alternative.artistName = "Example Artist";
+        int before = byAlbum;
+        localized.Estimated = true;
+        Assert(lookup() == null && byAlbum == before, "do not use an estimated duration to infer an artist");
+        localized.Estimated = false;
+        localized.Album = "";
+        Assert(lookup() == null && byAlbum == before, "do not guess by title alone when album metadata is absent");
+        using (var cancel = new CancellationTokenSource())
+        {
+            localized.Album = "Studio Record";
+            Reject<OperationCanceledException>(() => SyncedLyrics.FindLyrics(localized, cancel.Token,
+                path => null, path => { cancel.Cancel(); return null; }), "cancel a stale request before another search");
+        }
+        Reject<RequestStatusException>(() => SyncedLyrics.FindLyrics(localized, CancellationToken.None,
+            path => { throw new RequestStatusException((HttpStatusCode)429, "30"); },
+            path => { throw new Exception("Unexpected request during rate limiting"); }),
+            "respect rate limiting before trying any alternate query");
+    }
+
     private static void CheckLyricsRequests()
     {
         RunWindowsForms(async delegate
@@ -674,17 +764,163 @@ internal static class OverlayUpdateTests
             LyricsFrame.FadeAlpha(fadingOut, 255, 0.5) > fadingOut, "resume during fade-out without flashing");
     }
 
+    private static void CheckTrayMenu()
+    {
+        RunWindowsForms(async delegate
+        {
+            using (var menu = new TrayMenu())
+            using (var tray = new NotifyIcon { Text = "Spotify 歌詞浮窗" })
+            using (var updates = new DesktopUpdates(tray, menu, delegate { }))
+            {
+                menu.OverlayControls.DropDownItems.Add("隱藏浮窗");
+                menu.SetStatus("忘れられないの", "魚韻", "背景歌詞同步中");
+                menu.Show(new System.Drawing.Point(30, 30));
+                await Task.Delay(50);
+                Assert(menu.Visible && !menu.ShowImageMargin && menu.Items.Count == 6 &&
+                    menu.Items[0].ToolTipText.Contains("魚韻") && menu.Items[0].Text == "忘れられないの",
+                    "a compact tray menu opens with a two-line song header and five commands");
+                Assert(menu.Quit.Text.Contains("v" + OverlayRelease.CurrentVersion) &&
+                    menu.Settings.DropDownItems.Cast<ToolStripItem>().Any(i => i.Text == "開機自動啟動"),
+                    "the exit row uses the running version and startup is under settings");
+                foreach (int dpi in new[] { 96, 120, 144, 192, 96 })
+                {
+                    menu.ApplyScale(dpi);
+                    menu.PerformLayout();
+                    Assert(menu.Width == 168 * dpi / 96 && menu.Quit.Height == 32 * dpi / 96 &&
+                        menu.Quit.Bounds.Bottom <= menu.Height && menu.Quit.Bounds.Top >= menu.Resync.Bounds.Bottom,
+                        "tray rows stay inside the menu at " + dpi + " DPI");
+                }
+                using (var bitmap = new System.Drawing.Bitmap(menu.Width, menu.Height))
+                {
+                    menu.DrawToBitmap(bitmap, menu.ClientRectangle);
+                    Assert(bitmap.GetPixel(6, 6).R == 34, "the rendered menu uses the charcoal background");
+                    if (Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") == "pull_request")
+                        bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tray-menu.png"),
+                            System.Drawing.Imaging.ImageFormat.Png);
+                }
+                int width = menu.Width;
+                string longTitle = new string('測', 120) + " & Duo";
+                menu.SetStatus(longTitle, "Artist", "播放已暫停");
+                Assert(menu.Width == width && menu.Items[0].ToolTipText.Contains(longTitle),
+                    "long titles keep their full tooltip without widening the menu");
+                menu.Settings.ShowDropDown();
+                Assert(menu.Settings.DropDown.Visible && menu.Settings.DropDown.BackColor == menu.BackColor,
+                    "nested settings use the same dark menu");
+                menu.Close();
+            }
+        });
+    }
+
+    private static void CheckDownloadNotification()
+    {
+        RunWindowsForms(async delegate
+        {
+            var release = OverlayRelease.ParseRelease(ApiResult("v65534.0.0", false, false), OverlayRelease.CurrentVersion);
+            string notice = "";
+            int attempts = 0, exits = 0;
+            using (var finish = new ManualResetEventSlim())
+            using (var menu = new TrayMenu())
+            using (var tray = new NotifyIcon())
+            using (var updates = new DesktopUpdates(tray, menu, () => exits++, () => release,
+                (version, progress) =>
+                {
+                    Interlocked.Increment(ref attempts);
+                    progress(42);
+                    if (!finish.Wait(5000)) throw new TimeoutException();
+                    throw new IOException("test failure");
+                }, (title, message) => notice = title + message))
+            {
+                await updates.Check(true);
+                var dialog = Application.OpenForms.OfType<UpdateDialog>().Single();
+                var install = dialog.Controls.Find("InstallUpdate", true).OfType<Button>().Single();
+                try
+                {
+                    install.PerformClick();
+                    Assert(!dialog.Visible && updates.IsApplying && !menu.Quit.Enabled &&
+                        notice.Contains("正在下載版本 65534.0.0") && notice.Contains("自動重新啟動"),
+                        "confirmation hides the dialog and requests a native download notification");
+                    for (int i = 0; i < 100 && !menu.UpdateAction.Text.Contains("42%"); i++) await Task.Delay(20);
+                    menu.UpdateAction.PerformClick();
+                    Assert(dialog.Visible && menu.UpdateAction.Text.Contains("42%") && attempts == 1,
+                        "the tray opens ongoing progress without starting another download");
+                    dialog.Close();
+                    Assert(!dialog.Visible && !dialog.IsDisposed && updates.IsApplying,
+                        "closing the progress window keeps the update running");
+                }
+                finally { finish.Set(); }
+                for (int i = 0; i < 100 && updates.IsApplying; i++) await Task.Delay(20);
+                Assert(dialog.Visible && ContainsText(dialog, "test failure") && install.Enabled &&
+                    menu.Quit.Enabled && menu.UpdateAction.Text.Contains(release.Tag) && exits == 0,
+                    "show a failed background update and restore retry and exit controls");
+            }
+        });
+    }
+
+    private static int CheckLiveCatalog()
+    {
+        // Exercise real LRCLIB results without logging or bundling lyric text.
+        try
+        {
+            const string title = "忘れられないの";
+            foreach (var track in new[] {
+                new SyncedLyrics.Track { Title = title, Album = "834.194", Duration = 238 },
+                new SyncedLyrics.Track { Title = "新宝島", Album = "834.194", Duration = 305 },
+                new SyncedLyrics.Track { Title = "Kaiju", Album = "Kaiju", Duration = 252 },
+                new SyncedLyrics.Track { Title = "夜の踊り子", Album = "", Duration = 302 },
+                new SyncedLyrics.Track { Title = "ミュージック", Album = "", Duration = 322 }
+            })
+            {
+                track.Artist = "魚韻";
+                var lines = SyncedLyrics.Download(track, CancellationToken.None);
+                Assert(lines != null && lines.Count > 1, "LRCLIB timed match for " + track.Title);
+                Console.WriteLine("Catalog {0}: {1} non-empty timed lines, first {2:F2}s",
+                    track.Title, lines.Count(line => line.Text.Length > 0), lines.First(line => line.Text.Length > 0).Seconds);
+                if (track.Title == title) CheckLocalizedFrames(lines);
+            }
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+
+    private static void CheckLocalizedFrames(List<SyncedLyrics.Line> lines)
+    {
+        RunWindowsForms(async delegate
+        {
+            var source = new SyncedLyrics((track, token) => lines, key => null);
+            using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
+            {
+                overlay.Show();
+                try
+                {
+                    foreach (int second in new[] { 9, 15 })
+                    {
+                        var sample = Sample("忘れられないの", second, DateTimeOffset.UtcNow, 238);
+                        sample.Artist = "魚韻";
+                        sample.Album = "834.194";
+                        await source.ApplyTrack(sample);
+                        int expected = second == 9 ? SyncedLyrics.Intro : lines.FindIndex(l => l.Text.Length > 0);
+                        Assert(source.LineIndex == expected, "select the expected frame at " + second + "s");
+                        using (var frame = source.Render(overlay.ClientSize, 1))
+                            Assert(CenterHasInk(frame), "paint nontransparent text at " + second + "s");
+                        await Task.Delay(550);
+                        await WaitForFrame(overlay, true, "Windows presents the localized track at " + second + "s");
+                    }
+                }
+                finally { overlay.Close(); }
+            }
+        });
+    }
+
     private static void CheckUpdateFeedback()
     {
         RunWindowsForms(async delegate
         {
             int lookups = 0;
             using (var releaseLookup = new ManualResetEventSlim())
-            using (var menu = new ContextMenuStrip())
-            using (var tray = new NotifyIcon { ContextMenuStrip = menu })
+            using (var menu = new TrayMenu())
+            using (var tray = new NotifyIcon())
             {
-                menu.Items.Add("結束");
-                using (var updates = new DesktopUpdates(tray, delegate { }, delegate
+                using (var updates = new DesktopUpdates(tray, menu, delegate { }, delegate
                 {
                     int attempt = Interlocked.Increment(ref lookups);
                     if (attempt == 1)
@@ -745,22 +981,21 @@ internal static class OverlayUpdateTests
             int notices = 0;
             const string tag = "v65534.0.0";
             var release = OverlayRelease.ParseRelease(ApiResult(tag, false, false), OverlayRelease.CurrentVersion);
-            using (var menu = new ContextMenuStrip())
-            using (var tray = new NotifyIcon { Text = "Spotify 歌詞浮窗", ContextMenuStrip = menu })
+            using (var menu = new TrayMenu())
+            using (var tray = new NotifyIcon { Text = "Spotify 歌詞浮窗" })
             {
-                menu.Items.Add("結束");
-                using (var updates = new DesktopUpdates(tray, delegate { }, () => release,
+                using (var updates = new DesktopUpdates(tray, menu, delegate { }, () => release,
                     notify: (title, message) => notices++, isFullscreen: () => true))
                 {
                     await updates.Check(false);
-                    var entry = menu.Items.Cast<ToolStripItem>().Single(item => item.Text == "有新版本 " + tag);
+                    var entry = menu.Items.Cast<ToolStripItem>().Single(item => item.Text == "立即更新  " + tag);
                     Assert(notices == 0 && entry.Available && tray.Text.Contains(tag),
                         "keep an update entry even when popup delivery is delayed");
                     entry.PerformClick();
                     var dialog = Application.OpenForms.OfType<UpdateDialog>().Single();
                     Assert(ContainsText(dialog, tag), "open the detected version directly from the tray entry");
                     dialog.Close();
-                    Assert(entry.Available, "keep the update entry after closing the dialog");
+                    Assert(entry.Available && entry.Text.Contains(tag), "keep the update entry after closing the dialog");
                 }
             }
         });
@@ -793,6 +1028,7 @@ internal static class OverlayUpdateTests
         CheckTrackChanges();
         CheckPlaybackClock();
         CheckLyricsTransitions();
+        CheckLocalizedLyrics();
         CheckLoadedLyrics();
         CheckLyricsRequests();
         CheckRepeatedSongLookup();
@@ -802,6 +1038,8 @@ internal static class OverlayUpdateTests
     [STAThread]
     private static int Main(string[] args)
     {
+        Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+        if (args.Length == 1 && args[0] == "--check-catalog") return CheckLiveCatalog();
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-lyrics")
         {
@@ -812,11 +1050,10 @@ internal static class OverlayUpdateTests
         {
             RunWindowsForms(async delegate
             {
-                using (var menu = new ContextMenuStrip())
-                using (var tray = new NotifyIcon { ContextMenuStrip = menu })
+                using (var menu = new TrayMenu())
+                using (var tray = new NotifyIcon())
                 {
-                    menu.Items.Add("結束");
-                    using (var updates = new DesktopUpdates(tray, delegate { }))
+                    using (var updates = new DesktopUpdates(tray, menu, delegate { }))
                     {
                         await updates.Check(true);
                         var status = Application.OpenForms.OfType<UpdateDialog>().Single();
@@ -837,6 +1074,8 @@ internal static class OverlayUpdateTests
             if (windows)
             {
                 CheckAllLyrics();
+                CheckTrayMenu();
+                CheckDownloadNotification();
                 CheckUpdateFeedback();
                 CheckPendingNotification();
                 CheckWindows(args[0]);

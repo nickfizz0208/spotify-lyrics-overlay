@@ -65,7 +65,7 @@ internal sealed class Overlay : Form
     private const int ReplacementFadeMilliseconds = 170;
     private readonly SyncedLyrics syncedLyrics;
     private readonly IntPtr testSource;
-    private readonly ToolStripMenuItem syncStatus;
+    private readonly TrayMenu menu = new TrayMenu();
     private bool hasFrame;
     private bool retryFrame;
     private bool hotkey;
@@ -99,10 +99,11 @@ internal sealed class Overlay : Form
         Location = new Point(work.Right - Width - 22, work.Bottom - Height - 26);
         LoadSettings();
 
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("顯示／隱藏浮窗", null, delegate { ToggleVisibility(); });
-        menu.Items.Add("移動／調整浮窗大小", null, delegate { PlaceOverlay(); });
-        menu.Items.Add(AppearanceMenu("字級", new[] { "小", "中", "大" }, textSize, value =>
+        var toggle = new ToolStripMenuItem("隱藏浮窗", null, delegate { ToggleVisibility(); });
+        menu.OverlayControls.DropDownItems.Add(toggle);
+        menu.OverlayControls.DropDownItems.Add("移動／調整大小", null, delegate { PlaceOverlay(); });
+        menu.OverlayControls.DropDownItems.Add("為目前歌曲匯入 LRC", null, delegate { ImportLyrics(); });
+        menu.Settings.DropDownItems.Add(AppearanceMenu("字級", new[] { "小", "中", "大" }, textSize, value =>
         {
             if (textSize == value) return;
             textSize = value;
@@ -112,20 +113,22 @@ internal sealed class Overlay : Form
                 UpdateSyncedFrame();
             }
         }));
-        menu.Items.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
-        syncStatus = new ToolStripMenuItem(syncedLyrics.Status) { Enabled = false };
-        menu.Items.Add(syncStatus);
-        menu.Items.Add("重新同步並顯示歌詞", null, delegate { ResyncLyrics(); });
-        menu.Items.Add("為目前歌曲匯入 LRC", null, delegate { ImportLyrics(); });
-        menu.Items.Add("結束", null, delegate { Close(); });
+        menu.Settings.DropDownItems.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
+        menu.Resync.Click += delegate { ResyncLyrics(); };
+        menu.Quit.Click += delegate { Close(); };
+        menu.Opening += delegate
+        {
+            toggle.Text = Visible ? "隱藏浮窗" : "顯示浮窗";
+            UpdateTrayStatus();
+        };
         using (var iconStream = typeof(Overlay).Assembly.GetManifestResourceStream("SpotifyLyricsOverlay.ico"))
             trayIcon = new Icon(iconStream, SystemInformation.SmallIconSize);
         tray = new NotifyIcon
         {
             Icon = trayIcon, Text = "Spotify 歌詞浮窗",
-            ContextMenuStrip = menu, Visible = true,
+            Visible = true,
         };
-        updates = new DesktopUpdates(tray, Close);
+        updates = new DesktopUpdates(tray, menu, Close);
         tray.DoubleClick += delegate { ToggleVisibility(); };
         Shown += delegate
         {
@@ -357,11 +360,18 @@ internal sealed class Overlay : Form
         if (hasFrame && LyricsFrame.Present(Handle, ClientSize, null)) hasFrame = false;
     }
 
+    private void UpdateTrayStatus()
+    {
+        if (!Visible) { menu.SetStatus(null, null, "浮窗已隱藏"); return; }
+        string status = retryFrame && syncedLyrics.LineIndex != SyncedLyrics.Hidden
+            ? "已載入歌詞，正在重新顯示字幕…" : syncedLyrics.Status;
+        menu.SetStatus(syncedLyrics.Title, syncedLyrics.Artist, status);
+    }
+
     private void UpdateSyncedFrame()
     {
         if (IsDisposed) return;
-        syncStatus.Text = !Visible ? "浮窗已隱藏" : retryFrame && syncedLyrics.LineIndex != SyncedLyrics.Hidden
-            ? "已載入歌詞，正在重新顯示字幕…" : syncedLyrics.Status;
+        if (menu.Visible) UpdateTrayStatus();
         if (!Visible || adjusting) return;
         bool changedTrack = shownSyncedTrack != syncedLyrics.Lines;
         int line = syncedLyrics.LineIndex;
@@ -542,6 +552,7 @@ internal sealed class Overlay : Form
         updates.Dispose();
         tray.Visible = false;
         tray.Dispose();
+        menu.Dispose();
         trayIcon.Dispose();
         base.OnFormClosed(args);
     }

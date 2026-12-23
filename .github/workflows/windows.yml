@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
       - name: 建置、測試及打包
         shell: powershell
-        run: .\Build.ps1 -Test -Package
+        run: .\Build.ps1 -Test -Package -PublishedSmoke:($env:GITHUB_EVENT_NAME -eq 'pull_request')
       - name: 準備版本更新日誌
         id: notes
         shell: pwsh
@@ -64,6 +64,7 @@ jobs:
             dist/SHA256SUMS.txt
             dist/release-notes.md
             dist/VERSION
+            dist/tray-menu.png
           if-no-files-found: error
 
   release:

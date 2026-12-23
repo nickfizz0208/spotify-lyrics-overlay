@@ -59,12 +59,11 @@ internal static class PublishedUpdateSmoke
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         using (var main = new Form { Text = "Spotify update verification", Width = 400, Height = 200 })
-        using (var menu = new ContextMenuStrip())
-        using (var tray = new NotifyIcon { ContextMenuStrip = menu, Icon = System.Drawing.SystemIcons.Application, Visible = true })
+        using (var menu = new TrayMenu())
+        using (var tray = new NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Visible = true })
         using (var timeout = new System.Windows.Forms.Timer { Interval = 100000 })
         {
-            menu.Items.Add("結束");
-            using (var updates = new DesktopUpdates(tray, () => { result = 0; main.Close(); },
+            using (var updates = new DesktopUpdates(tray, menu, () => { result = 0; main.Close(); },
                 install: (release, progress) => UpdateWorker.Begin(release.Version,
                     dir => release.Prepare(dir, progress), StartBuildOutput),
                 notify: (title, message) =>
@@ -79,7 +78,7 @@ internal static class PublishedUpdateSmoke
                 {
                     try
                     {
-                        menu.Items.Cast<ToolStripItem>().Single(item => item.Text == "開機自動啟動").PerformClick();
+                        menu.Settings.DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == "開機自動啟動").PerformClick();
                         if (!UpdateWorker.StartupEnabled()) throw new InvalidOperationException("Could not enable startup");
                         main.Activate();
                         updates.Start(false);

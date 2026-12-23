@@ -12,6 +12,7 @@ using Microsoft.Win32;
 internal sealed class DesktopUpdates : IDisposable
 {
     private readonly NotifyIcon tray;
+    private readonly TrayMenu menu;
     private readonly Action exit;
     private readonly Func<OverlayRelease> findRelease;
     private readonly Action<OverlayRelease, Action<int>> install;
@@ -22,18 +23,18 @@ internal sealed class DesktopUpdates : IDisposable
     private readonly Timer quiet = new Timer { Interval = 30000 };
     private readonly ToolStripMenuItem auto = new ToolStripMenuItem("自動檢查更新");
     private readonly ToolStripMenuItem startup = new ToolStripMenuItem("開機自動啟動");
-    private readonly ToolStripMenuItem check = new ToolStripMenuItem("檢查更新");
-    private readonly ToolStripMenuItem available = new ToolStripMenuItem { Available = false };
     private OverlayRelease pending;
     private UpdateDialog dialog, checkDialog;
     private bool disposed, applying, checking;
     internal bool IsApplying { get { return applying; } }
 
-    internal DesktopUpdates(NotifyIcon tray, Action exit, Func<OverlayRelease> findRelease = null,
+    internal DesktopUpdates(NotifyIcon tray, TrayMenu menu, Action exit, Func<OverlayRelease> findRelease = null,
         Action<OverlayRelease, Action<int>> install = null, Action<string, string> notify = null,
         Func<bool> isFullscreen = null)
     {
         this.tray = tray;
+        this.menu = menu;
+        tray.ContextMenuStrip = menu;
         this.exit = exit;
         trayText = tray.Text;
         this.isFullscreen = isFullscreen ?? (Func<bool>)ForegroundIsFullscreen;
@@ -42,18 +43,17 @@ internal sealed class DesktopUpdates : IDisposable
         this.notify = notify ?? ((title, message) => tray.ShowBalloonTip(5000, title, message, ToolTipIcon.None));
         auto.Checked = Equals(Read("AutoUpdate", 1), 1);
         auto.Click += delegate { SetAuto(!auto.Checked); };
-        check.Click += async delegate { await Check(true); };
-        available.Click += ShowNotification;
+        menu.UpdateAction.Click += async delegate
+        {
+            if (applying || pending != null) ShowNotification(null, EventArgs.Empty);
+            else await Check(true);
+        };
         startup.Click += delegate { ToggleStartup(); };
         tray.BalloonTipClicked += ShowNotification;
-        tray.ContextMenuStrip.Opening += delegate { RefreshStartup(); };
-        int index = tray.ContextMenuStrip.Items.Count - 1;
-        tray.ContextMenuStrip.Items.Insert(index++, new ToolStripSeparator());
-        tray.ContextMenuStrip.Items.Insert(index++, available);
-        tray.ContextMenuStrip.Items.Insert(index++, check);
-        tray.ContextMenuStrip.Items.Insert(index++, auto);
-        tray.ContextMenuStrip.Items.Insert(index++, startup);
-        tray.ContextMenuStrip.Items.Insert(index, new ToolStripMenuItem("關於", null, delegate { ShowAbout(); }));
+        menu.Settings.DropDownOpening += delegate { RefreshStartup(); };
+        menu.Settings.DropDownItems.Add(auto);
+        menu.Settings.DropDownItems.Add(startup);
+        menu.Settings.DropDownItems.Add("關於", null, delegate { ShowAbout(); });
         poll.Tick += async delegate { await Check(false); };
         quiet.Tick += delegate { NotifyWhenQuiet(); };
     }
@@ -160,8 +160,8 @@ internal sealed class DesktopUpdates : IDisposable
     private void SetPending(OverlayRelease release)
     {
         pending = release;
-        available.Text = release == null ? "" : "有新版本 " + release.Tag;
-        available.Available = release != null;
+        menu.UpdateAction.Text = release == null ? "檢查更新" : "立即更新  " + release.Tag;
+        menu.UpdateAction.ToolTipText = release == null ? "" : "查看 " + release.Tag + " 的更新內容";
         tray.Text = release == null ? trayText : trayText + " · 有新版本 " + release.Tag;
         if (release == null) quiet.Stop();
     }
@@ -176,7 +176,13 @@ internal sealed class DesktopUpdates : IDisposable
 
     private void ShowNotification(object sender, EventArgs args)
     {
-        if (!disposed && pending != null && !applying) ShowDialog(pending);
+        if (disposed) return;
+        if (applying)
+        {
+            if (!dialog.Visible) dialog.Show();
+            dialog.Activate();
+        }
+        else if (pending != null) ShowDialog(pending);
     }
 
     private void ShowAbout()
@@ -195,10 +201,21 @@ internal sealed class DesktopUpdates : IDisposable
         {
             if (applying) return;
             applying = true;
+            menu.Quit.Enabled = auto.Enabled = false;
             window.SetBusy();
+            window.Hide();
+            menu.UpdateAction.Text = "正在準備下載…";
+            menu.UpdateAction.ToolTipText = "查看更新進度";
             try
             {
-                var progress = new Progress<int>(window.SetProgress);
+                Notice("Spotify 歌詞浮窗 更新", "正在下載版本 " + release.Version +
+                    "。準備完成後，歌詞浮窗將自動重新啟動。");
+                var progress = new Progress<int>(delegate(int percent)
+                {
+                    if (!applying || disposed) return;
+                    window.SetProgress(percent);
+                    menu.UpdateAction.Text = percent < 100 ? "下載中  " + percent + "%" : "正在驗證更新…";
+                });
                 await Task.Run(delegate { install(release, ((IProgress<int>)progress).Report); });
                 if (disposed) return;
                 applying = false;
@@ -208,7 +225,12 @@ internal sealed class DesktopUpdates : IDisposable
             catch (Exception ex)
             {
                 applying = false;
-                if (!disposed) window.ShowFailure(Explain(ex));
+                if (disposed) return;
+                menu.Quit.Enabled = auto.Enabled = true;
+                SetPending(release);
+                window.ShowFailure(Explain(ex));
+                if (!window.Visible) window.Show();
+                window.Activate();
             }
         };
         window.Deferred += delegate(bool skip)
@@ -425,6 +447,7 @@ internal sealed class UpdateDialog : Form
         grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 14));
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false };
         apply = MakeButton("立即更新", true, 144);
+        apply.Name = "InstallUpdate";
         later = MakeButton("稍後提醒", false, 132);
         skip = MakeButton("略過此版本", false, 132);
         actions.Controls.AddRange(new Control[] { apply, later, skip });
@@ -482,7 +505,11 @@ internal sealed class UpdateDialog : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
+        if (busy && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            Hide();
+        }
         base.OnFormClosing(e);
     }
 
