@@ -86,6 +86,7 @@ internal sealed partial class SyncedLyrics
     {
         var data = Json("https://u.y.qq.com/cgi-bin/musicu.fcg", token, "https://y.qq.com/",
             new { comm = new {ct=19,cv=1845}, req = new { module, method, param = args } });
+        Console.WriteLine("LOOKUP QQ reply "+method+" status "+Str(data,"code")+"/"+Str(data,"req","code")+" count "+Items(data,"req","data","body","song","list").Length+" text "+Str(data,"req","data","lyric").Length+" trans "+Str(data,"req","data","trans").Length);
         return Field(data,"req","data");
     }
 
@@ -176,9 +177,9 @@ internal sealed partial class SyncedLyrics
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int LCMapString(int locale,int flags,string input,int length,StringBuilder buffer,int size);
 
-    internal static string[] TranslateBatch(string[] phrases, CancellationToken token)
+    internal static string[] TranslateBatch(string[] phrases, CancellationToken token, string language="auto")
     {
-        object obj = Json("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-TW&dt=t&dj=1&q="+
+        object obj = Json("https://translate.googleapis.com/translate_a/single?client=gtx&sl="+language+"&tl=zh-TW&dt=t&dj=1&q="+
             Escape(string.Join("\n",phrases)),token);
         var chunks = Items(obj,"sentences");
         var result = string.Concat(chunks.Select(x=>Str(x,"trans"))).Trim().Split('\n');

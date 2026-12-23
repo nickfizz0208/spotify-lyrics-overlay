@@ -629,13 +629,18 @@ internal static class OverlayUpdateTests
                 Console.WriteLine("LOOKUP QQ "+(qq==null?"unavailable":qq.Count+" rows, translated "+qq.Count(x=>x.Chinese!=null)));
             }
             catch (Exception ex) { Console.WriteLine("LOOKUP unavailable "+ex.GetType()); }
-            try
+            foreach (var example in new[]{
+                new[]{"en","Good morning","Where is the station?","The sun shines brightly."},
+                new[]{"ja","こんにちは","次の駅で降ります","朝の空は青いです"},
+                new[]{"ko","안녕하세요","여기는 역입니다","오늘 날씨가 좋아요"}})
             {
-                var token=CancellationToken.None;
-                var batch=SyncedLyrics.TranslateBatch(new[]{"Good morning","こんにちは","안녕하세요"},token);
-                Console.WriteLine("TRANSLATE "+(batch!=null && batch.All(x=>x.Any(c=>c>='一' && c<='鿿'))));
+                try
+                {
+                    var batch=SyncedLyrics.TranslateBatch(example.Skip(1).ToArray(),CancellationToken.None,example[0]);
+                    Console.WriteLine("TRANSLATE "+example[0]+" "+(batch==null?"no match":string.Join(" / ",batch)));
+                }
+                catch (Exception ex) { Console.WriteLine("TRANSLATE error "+ex.GetType()+" "+ex.Message.Substring(0,Math.Min(80,ex.Message.Length))); }
             }
-            catch (Exception ex) { Console.WriteLine("TRANSLATE unavailable "+ex.GetType()+" "+ex.StackTrace); }
         }
         var bilingual = SyncedLyrics.Parse("[00:00]Hello\n[00:02]おはよう\n[00:05]안녕하세요");
         SyncedLyrics.AttachTranslations(bilingual,SyncedLyrics.Parse("[00:00.12]你好\n[00:03]錯位\n[00:05]早安"));
