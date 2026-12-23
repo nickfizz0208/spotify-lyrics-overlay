@@ -52,6 +52,7 @@ using System.Reflection;
         'src\LyricTranslation.cs'
         'src\SpotifyTimeline.cs'
         'src\PlacementGuide.cs'
+        'src\PlacementArtwork.cs'
         'src\UpdateUi.cs'
         'src\TrayMenu.cs'
     )

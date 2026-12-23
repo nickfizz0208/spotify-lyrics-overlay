@@ -50,6 +50,7 @@ internal sealed partial class SyncedLyrics
     private const double LongGapSeconds = 12;
     private const double LineHoldSeconds = 6;
     private int index = Hidden;
+    internal bool Centered = true;
 
     internal SyncedLyrics(Func<Track, CancellationToken, List<Line>> download = null,
         Func<string, List<Line>> readLocal = null)
@@ -760,7 +761,7 @@ internal sealed partial class SyncedLyrics
             return font.Name == preferred ? preferred : alternative;
     }
 
-    private static Bitmap RenderRows(Size size, string[] text, float textScale, bool intro, string family,
+    private Bitmap RenderRows(Size size, string[] text, float textScale, bool intro, string family,
         string translation = null, bool single = false)
     {
         bool bilingual = !string.IsNullOrWhiteSpace(translation);
@@ -782,6 +783,7 @@ internal sealed partial class SyncedLyrics
         using (var measure = Graphics.FromImage(measuring))
         using (var format = new StringFormat(StringFormat.GenericTypographic)
         {
+            Alignment = Centered ? StringAlignment.Center : StringAlignment.Near,
             FormatFlags = intro ? 0 : StringFormatFlags.NoWrap,
             Trimming = StringTrimming.None,
         })
@@ -790,7 +792,7 @@ internal sealed partial class SyncedLyrics
             for (int pixels = requested; pixels > 0;)
             {
                 using (var primary = new Font(family, pixels, intro && family == LatinFont ? FontStyle.Bold : weight, GraphicsUnit.Pixel))
-                using (var context = intro || single ? null : new Font(family, Math.Max(1, (int)Math.Round(pixels * 0.84)),
+                using (var context = intro || single ? null : new Font(family, Math.Max(1, (int)Math.Round(pixels * 2.0 / 3)),
                     weight, GraphicsUnit.Pixel))
                 using (var secondary = intro || bilingual ? new Font(intro ? family : ChineseFont, Math.Max(1, (int)Math.Round(pixels * 0.78)),
                     weight, GraphicsUnit.Pixel) : null)
@@ -859,7 +861,8 @@ internal sealed partial class SyncedLyrics
                                 if (trim)
                                     graphics.DrawString(text[i], font, brush,
                                         new RectangleF(6, top, width - 12, slot - padding), format);
-                                else graphics.DrawString(text[i], font, brush, new PointF(6, top), format);
+                                else graphics.DrawString(text[i], font, brush,
+                                    new PointF(Centered ? width / 2f : 6, top), format);
                             }
                         }
                     }

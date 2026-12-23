@@ -1,115 +1,179 @@
 ﻿using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-internal sealed class PlacementGuide : Form
+// The transparent guide surrounds the actual overlay. The toolbar and handles
+// are outside Target and must never be included in the saved lyric bounds.
+internal sealed partial class PlacementGuide : Form
 {
-    private static readonly Color Cutout = Color.Magenta;
-    private static readonly Color Accent = Color.FromArgb(73, 239, 150);
-    private const int Edge = 6, Corner = 14;
-    private readonly Button apply, cancel;
-    private int ToolbarHeight { get { return Math.Max(42, Font.Height * 2 + 10); } }
-    private DragRegion drag;
+    private readonly Size minimum;
+    private readonly ToolTip tip = new ToolTip { InitialDelay = 400, ShowAlways = true };
+    private Rectangle frame, bar;
+    private float scale = 1;
+    private DragRegion drag, hover, focused;
     private Point dragStart;
     private Rectangle dragBounds;
+    private bool arranging;
+
+    internal event Action PreviewChanged;
+    internal Rectangle Target { get; private set; }
+    internal bool Centered { get; private set; }
+    internal Rectangle Frame { get { return frame; } }
+    internal Rectangle Toolbar { get { return bar; } }
 
     [Flags]
-    internal enum DragRegion { None = 0, Left = 1, Right = 2, Top = 4, Bottom = 8, Move = 16 }
+    internal enum DragRegion
+    {
+        None = 0, Left = 1, Right = 2, Top = 4, Bottom = 8, Move = 16,
+        AlignLeft = 32, AlignCenter = 64, Cancel = 128, Apply = 256
+    }
 
-    internal PlacementGuide(Rectangle bounds, Size minimumSize, Font font)
+    private static readonly DragRegion[] Buttons =
+        { DragRegion.AlignLeft, DragRegion.AlignCenter, DragRegion.Cancel, DragRegion.Apply };
+
+    internal PlacementGuide(Rectangle bounds, Size minimumSize, bool centered)
     {
         Text = "調整歌詞浮窗";
+        AccessibleDescription = "拖曳移動，拉邊框調整大小。方向鍵微調，Enter 套用，Esc 取消。";
+        AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
         TopMost = true;
-        BackColor = Cutout;
-        TransparencyKey = Cutout;
-        DoubleBuffered = true;
-        ResizeRedraw = true;
-        Font = font;
-        MinimumSize = minimumSize;
-        Bounds = bounds;
-
-        apply = CreateButton("套用", DialogResult.OK, Accent, Color.FromArgb(14, 30, 23));
-        cancel = CreateButton("取消", DialogResult.Cancel, Color.FromArgb(44, 52, 51), Color.White);
-        Controls.Add(apply);
-        Controls.Add(cancel);
-        AcceptButton = apply;
-        CancelButton = cancel;
-        PositionButtons();
+        minimum = minimumSize;
+        Target = Bounds = bounds;
+        Centered = centered;
     }
 
-    private static Button CreateButton(string label, DialogResult result, Color background, Color text)
+    protected override CreateParams CreateParams
     {
-        var button = new Button
+        get
         {
-            Text = label, DialogResult = result, BackColor = background, ForeColor = text,
-            FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false,
-        };
-        button.FlatAppearance.BorderSize = 0;
-        return button;
-    }
-
-    private void PositionButtons()
-    {
-        if (apply == null || cancel == null) return;
-        int buttonWidth = Math.Max(58, TextRenderer.MeasureText(apply.Text, Font).Width + 18);
-        int buttonHeight = ToolbarHeight - 15;
-        apply.Bounds = new Rectangle(ClientSize.Width - buttonWidth - 10, 7, buttonWidth, buttonHeight);
-        cancel.Bounds = new Rectangle(apply.Left - buttonWidth - 6, 7, buttonWidth, buttonHeight);
-    }
-
-    protected override void OnResize(EventArgs e)
-    {
-        base.OnResize(e);
-        PositionButtons();
-    }
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        base.OnPaint(e);
-        int width = ClientSize.Width, height = ClientSize.Height;
-        using (var toolbar = new SolidBrush(Color.FromArgb(22, 29, 28)))
-        using (var frame = new SolidBrush(Color.FromArgb(13, 26, 22)))
-        using (var handle = new SolidBrush(Accent))
-        {
-            e.Graphics.FillRectangle(toolbar, 0, 0, width, ToolbarHeight);
-            e.Graphics.FillRectangle(frame, 0, ToolbarHeight, Edge, height - ToolbarHeight);
-            e.Graphics.FillRectangle(frame, width - Edge, ToolbarHeight, Edge, height - ToolbarHeight);
-            e.Graphics.FillRectangle(frame, 0, height - Edge, width, Edge);
-            e.Graphics.FillRectangle(handle, 2, ToolbarHeight, 2, height - ToolbarHeight);
-            e.Graphics.FillRectangle(handle, width - 4, ToolbarHeight, 2, height - ToolbarHeight);
-            e.Graphics.FillRectangle(handle, 0, height - 4, width, 2);
-            DrawCorner(e.Graphics, frame, handle, 0, 0);
-            DrawCorner(e.Graphics, frame, handle, width - Corner, 0);
-            DrawCorner(e.Graphics, frame, handle, 0, height - Corner);
-            DrawCorner(e.Graphics, frame, handle, width - Corner, height - Corner);
+            var parameters = base.CreateParams;
+            parameters.ExStyle |= 0x80000; // WS_EX_LAYERED, with alpha hit testing
+            return parameters;
         }
-        if (cancel != null)
-            TextRenderer.DrawText(e.Graphics, "拖曳移動 · 拉邊框縮放", Font,
-                new Rectangle(12, Edge, Math.Max(1, cancel.Left - 20), ToolbarHeight - Edge),
-                Color.FromArgb(220, 237, 228), TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter |
-                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
-    private static void DrawCorner(Graphics graphics, Brush edge, Brush accent, int x, int y)
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr handle);
+    private int Px(float value) { return (int)Math.Round(value * scale); }
+
+    protected override void OnShown(EventArgs e)
     {
-        graphics.FillRectangle(edge, x, y, Corner, Corner);
-        graphics.FillRectangle(accent, x + 2, y + 2, Corner - 4, Corner - 4);
+        Arrange(Screen.FromRectangle(Target).WorkingArea, (int)GetDpiForWindow(Handle));
+        base.OnShown(e);
     }
 
-    private DragRegion RegionAt(Point mouse)
+    protected override void WndProc(ref Message message)
     {
-        bool corner = mouse.Y < Corner || mouse.Y >= ClientSize.Height - Corner;
-        int side = corner ? Corner : Edge;
+        base.WndProc(ref message);
+        const int dpiChanged = 0x02e0;
+        if (message.Msg == dpiChanged && !arranging && Visible)
+            Arrange(Screen.FromRectangle(Target).WorkingArea, (int)GetDpiForWindow(Handle));
+    }
+
+    internal void Arrange(Rectangle work, int dpi)
+    {
+        if (arranging) return;
+        arranging = true;
+        try
+        {
+            scale = Math.Max(1, dpi / 96f);
+            int width = Px(BarWidth), height = Px(BarHeight), padding = Px(10);
+            int x = Target.Left + (Target.Width - width) / 2;
+            x = Math.Max(work.Left + padding, Math.Min(x, work.Right - width - padding));
+            int y = Target.Top - height - Px(14);
+            if (y < work.Top + padding)
+                y = Target.Bottom + height + Px(24) <= work.Bottom ? Target.Bottom + Px(14) : Target.Top + Px(12);
+            y = Math.Max(work.Top + padding, Math.Min(y, work.Bottom - height - padding));
+            Rectangle toolbar = new Rectangle(x, y, width, height);
+            Rectangle window = Rectangle.Union(Target, toolbar);
+            window.Inflate(padding, padding);
+            Rectangle oldFrame = frame, oldBar = bar;
+            frame = Target;
+            bar = toolbar;
+            frame.Offset(-window.Left, -window.Top);
+            bar.Offset(-window.Left, -window.Top);
+            Bounds = window;
+            if (oldFrame != frame || oldBar != bar) RefreshGuide();
+        }
+        finally { arranging = false; }
+    }
+
+    private void RefreshGuide()
+    {
+        if (IsHandleCreated && !IsDisposed)
+            LyricsFrame.PresentLayer(Handle, ClientSize, 255, PaintGuide);
+    }
+
+    internal DragRegion RegionAt(Point mouse)
+    {
+        if (bar.Contains(mouse))
+        {
+            foreach (DragRegion action in Buttons)
+                if (ButtonArea(action).Contains(mouse)) return action;
+            return DragRegion.Move;
+        }
+        int side = Px(7), corner = Px(14);
+        if (!Rectangle.Inflate(frame, side, side).Contains(mouse)) return DragRegion.None;
+        bool nearTop = Math.Abs(mouse.Y - frame.Top) <= corner;
+        bool nearBottom = Math.Abs(mouse.Y - frame.Bottom) <= corner;
+        int edge = nearTop || nearBottom ? corner : side;
         DragRegion region = DragRegion.None;
-        if (mouse.X < side) region |= DragRegion.Left;
-        else if (mouse.X >= ClientSize.Width - side) region |= DragRegion.Right;
-        int height = corner && region != DragRegion.None ? Corner : Edge;
-        if (mouse.Y < height) region |= DragRegion.Top;
-        else if (mouse.Y >= ClientSize.Height - height) region |= DragRegion.Bottom;
-        return region == DragRegion.None && mouse.Y < ToolbarHeight ? DragRegion.Move : region;
+        if (Math.Abs(mouse.X - frame.Left) <= edge) region = DragRegion.Left;
+        else if (Math.Abs(mouse.X - frame.Right) <= edge) region = DragRegion.Right;
+        edge = region == DragRegion.None ? side : corner;
+        if (Math.Abs(mouse.Y - frame.Top) <= edge) region |= DragRegion.Top;
+        else if (Math.Abs(mouse.Y - frame.Bottom) <= edge) region |= DragRegion.Bottom;
+        return region == DragRegion.None ? DragRegion.Move : region;
+    }
+
+    private void ChangeTarget(Rectangle target)
+    {
+        if (Target == target) return;
+        Target = target;
+        Arrange(Screen.FromRectangle(Target).WorkingArea, (int)GetDpiForWindow(Handle));
+        if (PreviewChanged != null) PreviewChanged();
+    }
+
+    private void ActivateButton(DragRegion action)
+    {
+        if (action == DragRegion.Apply) { DialogResult = DialogResult.OK; return; }
+        if (action == DragRegion.Cancel) { DialogResult = DialogResult.Cancel; return; }
+        if (action != DragRegion.AlignLeft && action != DragRegion.AlignCenter) return;
+        Centered = action == DragRegion.AlignCenter;
+        if (PreviewChanged != null) PreviewChanged();
+        RefreshGuide();
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        Keys key = keyData & Keys.KeyCode;
+        switch (key)
+        {
+            case Keys.Escape: ActivateButton(DragRegion.Cancel); return true;
+            case Keys.Enter:
+            case Keys.Space:
+                ActivateButton(focused == DragRegion.None ? DragRegion.Apply : focused);
+                return true;
+            case Keys.Tab:
+                int i = Array.IndexOf(Buttons, focused);
+                if (i < 0 && (keyData & Keys.Shift) != 0) i = 0;
+                focused = Buttons[(i + ((keyData & Keys.Shift) != 0 ? -1 : 1) + Buttons.Length) % Buttons.Length];
+                RefreshGuide();
+                return true;
+            case Keys.Left:
+            case Keys.Right:
+            case Keys.Up:
+            case Keys.Down:
+                int step = (keyData & Keys.Shift) != 0 ? 10 : 1;
+                ChangeTarget(DraggedBounds(Target, DragRegion.Move,
+                    key == Keys.Left ? -step : key == Keys.Right ? step : 0,
+                    key == Keys.Up ? -step : key == Keys.Down ? step : 0, minimum));
+                return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
@@ -118,33 +182,51 @@ internal sealed class PlacementGuide : Form
         if (e.Button != MouseButtons.Left) return;
         drag = RegionAt(e.Location);
         if (drag == DragRegion.None) return;
+        focused = DragRegion.None;
         dragStart = PointToScreen(e.Location);
-        dragBounds = Bounds;
+        dragBounds = Target;
         Capture = true;
+        RefreshGuide();
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
-        if (drag == DragRegion.None)
+        if (drag != DragRegion.None && drag <= DragRegion.Move)
         {
-            switch (RegionAt(e.Location))
-            {
-                case DragRegion.Move: Cursor = Cursors.SizeAll; break;
-                case DragRegion.Left:
-                case DragRegion.Right: Cursor = Cursors.SizeWE; break;
-                case DragRegion.Top:
-                case DragRegion.Bottom: Cursor = Cursors.SizeNS; break;
-                case DragRegion.Left | DragRegion.Top:
-                case DragRegion.Right | DragRegion.Bottom: Cursor = Cursors.SizeNWSE; break;
-                case DragRegion.Right | DragRegion.Top:
-                case DragRegion.Left | DragRegion.Bottom: Cursor = Cursors.SizeNESW; break;
-                default: Cursor = Cursors.Default; break;
-            }
+            Point position = PointToScreen(e.Location);
+            ChangeTarget(DraggedBounds(dragBounds, drag, position.X - dragStart.X, position.Y - dragStart.Y, minimum));
             return;
         }
-        Point position = PointToScreen(e.Location);
-        Bounds = DraggedBounds(dragBounds, drag, position.X - dragStart.X, position.Y - dragStart.Y, MinimumSize);
+        SetHover(RegionAt(e.Location));
+    }
+
+    private void SetHover(DragRegion region)
+    {
+        if (region == hover) return;
+        hover = region;
+        switch (region)
+        {
+            case DragRegion.Move: Cursor = Cursors.SizeAll; break;
+            case DragRegion.Left:
+            case DragRegion.Right: Cursor = Cursors.SizeWE; break;
+            case DragRegion.Top:
+            case DragRegion.Bottom: Cursor = Cursors.SizeNS; break;
+            case DragRegion.Left | DragRegion.Top:
+            case DragRegion.Right | DragRegion.Bottom: Cursor = Cursors.SizeNWSE; break;
+            case DragRegion.Right | DragRegion.Top:
+            case DragRegion.Left | DragRegion.Bottom: Cursor = Cursors.SizeNESW; break;
+            default: Cursor = region == DragRegion.None ? Cursors.Default : Cursors.Hand; break;
+        }
+        tip.SetToolTip(this, region == DragRegion.AlignLeft ? "靠左" : region == DragRegion.AlignCenter ? "置中" :
+            region == DragRegion.Cancel ? "取消 (Esc)" : region == DragRegion.Apply ? "套用 (Enter)" : null);
+        RefreshGuide();
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (drag == DragRegion.None) SetHover(DragRegion.None);
     }
 
     internal static Rectangle DraggedBounds(Rectangle original, DragRegion region, int x, int y, Size minimum)
@@ -161,12 +243,21 @@ internal sealed class PlacementGuide : Form
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        if (e.Button == MouseButtons.Left && drag != DragRegion.None) Capture = false;
+        if (e.Button != MouseButtons.Left || drag == DragRegion.None) return;
+        DragRegion pressed = drag;
+        Capture = false;
+        if (pressed == RegionAt(e.Location)) ActivateButton(pressed);
     }
 
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
         base.OnMouseCaptureChanged(e);
-        if (!Capture) drag = DragRegion.None;
+        if (!Capture) { drag = DragRegion.None; RefreshGuide(); }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) tip.Dispose();
+        base.Dispose(disposing);
     }
 }
