@@ -114,6 +114,24 @@ internal sealed class Overlay : Form
             }
         }));
         menu.Settings.DropDownItems.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
+        menu.Settings.DropDownItems.Add(AppearanceMenu("歌詞行數", new[] { "單行", "三行" }, syncedLyrics.Single ? 0 : 1, value =>
+        {
+            syncedLyrics.Single = value==0;
+            ClearFrame();
+            UpdateSyncedFrame();
+        }));
+        menu.Settings.DropDownItems.Add(AppearanceMenu("歌詞來源",SyncedLyrics.Providers,syncedLyrics.Provider,value =>
+        {
+            syncedLyrics.Provider=value;
+            syncedLyrics.ReloadLyrics();
+            UpdateOverlay();
+        }));
+        menu.Settings.DropDownItems.Add(AppearanceMenu("繁中翻譯",new[] {"關閉","僅現成譯文","含線上翻譯"},syncedLyrics.Translation,value =>
+        {
+            syncedLyrics.Translation=value;
+            syncedLyrics.ReloadLyrics();
+            UpdateOverlay();
+        }));
         menu.Resync.Click += delegate { ResyncLyrics(); };
         menu.Quit.Click += delegate { Close(); };
         menu.Opening += delegate
@@ -159,6 +177,14 @@ internal sealed class Overlay : Form
             item.Click += delegate
             {
                 foreach (ToolStripMenuItem choice in menu.DropDownItems) choice.Checked = choice == item;
+                if (label=="繁中翻譯" && value==2 && syncedLyrics.Translation!=2 &&
+                    MessageBox.Show("缺少譯文時，會把線上歌詞送到 Google 翻譯。匯入的 LRC 不會送出。要開啟嗎？",
+                        "線上翻譯",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)
+                {
+                    foreach (ToolStripMenuItem choice in menu.DropDownItems)
+                        choice.Checked = choice==menu.DropDownItems[syncedLyrics.Translation];
+                    return;
+                }
                 select(value);
                 SaveAppearance();
                 if (shownFrame != null) DrawFrame();
@@ -180,6 +206,11 @@ internal sealed class Overlay : Form
                 int size = storedSize is int ? (int)storedSize : 1;
                 if (size >= 0 && size < TextScales.Length) textSize = size;
                 shadowStyle = object.Equals(key.GetValue("ShadowStyle"), 1) ? 1 : 0;
+                syncedLyrics.Single=object.Equals(key.GetValue("LyricRows"),1);
+                int provider=key.GetValue("LyricProvider") as int? ?? 0;
+                int translation=key.GetValue("Translation") as int? ?? 0;
+                if (provider>=0 && provider<SyncedLyrics.Providers.Length) syncedLyrics.Provider=provider;
+                if (translation>=0 && translation<=2) syncedLyrics.Translation=translation;
                 var saved = key.GetValue("Position") as string;
                 if (saved == null) return;
                 string[] coordinates = saved.Split(',');
@@ -212,6 +243,9 @@ internal sealed class Overlay : Form
             using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey))
             {
                 if (key == null) return;
+                key.SetValue("LyricRows",syncedLyrics.Single?1:3);
+                key.SetValue("LyricProvider",syncedLyrics.Provider);
+                key.SetValue("Translation",syncedLyrics.Translation);
                 key.SetValue("TextSize", textSize);
                 key.SetValue("ShadowStyle", shadowStyle);
             }
@@ -382,7 +416,7 @@ internal sealed class Overlay : Form
         }
 
         long difference = (long)line - shownSyncedLine;
-        bool adjacent = !changedTrack && line >= 0 && shownSyncedLine >= 0 && Math.Abs(difference) == 1;
+        bool adjacent = !syncedLyrics.Single && syncedLyrics.Translation==0 && !changedTrack && line >= 0 && shownSyncedLine >= 0 && Math.Abs(difference) == 1;
         bool switchesTitle = (line == SyncedLyrics.Intro && shownSyncedLine >= 0) ||
             (line >= 0 && shownSyncedLine == SyncedLyrics.Intro);
         shownSyncedTrack = syncedLyrics.Lines;

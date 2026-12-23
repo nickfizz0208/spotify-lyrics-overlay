@@ -176,4 +176,60 @@ internal sealed partial class SyncedLyrics
         var result = string.Concat(chunks.Select(x=>Items(x).FirstOrDefault() as string)).Trim().Split('\n');
         return result.Length == phrases.Length ? result : null;
     }
+    private List<Line> Fetch(Track track, CancellationToken token)
+    {
+        int selected = Provider;
+        if (selected != 0) return FromSource(selected,track,token);
+        List<Line> original = null;
+        Exception failure = null;
+        foreach (int id in Translation == 0 ? new[]{1,2,3,4} : new[]{2,3,1,4})
+        {
+            try
+            {
+                var rows = FromSource(id,track,token);
+                if (rows == null) continue;
+                if (Translation == 0 || rows.Any(x=>x.Chinese!=null) || id==1) return rows;
+                if (original == null) original = rows;
+            }
+            catch (Exception ex)
+            {
+                token.ThrowIfCancellationRequested();
+                failure = ex;
+            }
+        }
+        if (original == null && failure != null) throw new IOException("查詢失敗",failure);
+        return original;
+    }
+
+    private static List<Line> FromSource(int id, Track track, CancellationToken token)
+    {
+        var rows = ProviderLyrics(id, track, token);
+        if (rows != null) foreach (var row in rows) row.Source = id;
+        return rows;
+    }
+
+    private static List<Line> TranslateMissing(List<Line> original, CancellationToken token)
+    {
+        var copy = original.Select(x=>new Line { Seconds=x.Seconds, Text=x.Text, Chinese=x.Chinese, Source=x.Source }).ToList();
+        var groups = copy.Where(x=>x.Chinese==null && x.Text.Length<=300 &&
+            System.Text.RegularExpressions.Regex.IsMatch(x.Text,@"[A-Za-zぁ-ヿ가-힣]")).GroupBy(x=>x.Text).Take(200).ToArray();
+        for (int i=0; i<groups.Length;)
+        {
+            int start=i;
+            int length=0;
+            while (i<groups.Length && length<260 && i-start<14) length+=groups[i++].Key.Length;
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var batch = groups.Skip(start).Take(i-start).Select(x=>x.Key).ToArray();
+                string[] result = TranslateBatch(batch,token);
+                if (result==null) continue;
+                for (int j=0;j<result.Length;j++)
+                    if (result[j].Trim()!=batch[j])
+                        foreach (var line in groups[start+j]) line.Chinese=result[j].Trim();
+            }
+            catch (Exception) { token.ThrowIfCancellationRequested(); break; }
+        }
+        return copy;
+    }
 }
