@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-internal static class OverlayUpdateTests
+internal static partial class OverlayUpdateTests
 {
     private static int assertions;
 
@@ -619,63 +619,10 @@ internal static class OverlayUpdateTests
 
     private static void CheckLoadedLyrics()
     {
-        if (Environment.GetEnvironmentVariable("GITHUB_HEAD_REF")=="feature/lyrics-language")
-        {
-            try
-            {
-                var token=CancellationToken.None;
-                var trackToCheck=new SyncedLyrics.Track { Title="Shape of You",Artist="Ed Sheeran",Duration=234 };
-                var qq=SyncedLyrics.ProviderLyrics(3,trackToCheck,token);
-                Console.WriteLine("LOOKUP QQ "+(qq==null?"unavailable":qq.Count+" rows, translated "+qq.Count(x=>x.Chinese!=null)));
-            }
-            catch (Exception ex) { Console.WriteLine("LOOKUP unavailable "+ex.GetType()); }
-            var samples = SyncedLyrics.Parse("[00:01]Good morning\n[00:04]こんにちは\n[00:07]안녕하세요\n" +
-                "[00:10]Where is the station?\n[00:13]次の駅で降ります\n[00:16]여기는 역입니다");
-            foreach (var line in samples) line.Source = SyncedLyrics.Lrclib;
-            var engine = new SyncedLyrics { Translation = SyncedLyrics.OnlineTranslation };
-            engine.TranslateMissing(samples, CancellationToken.None, SyncedLyrics.TranslateBatch).GetAwaiter().GetResult();
-            Console.WriteLine("TRANSLATE mixed " + string.Join(" / ", samples.Select(x => x.Chinese)));
-            try
-            {
-                var test = Sample("夜の踊り子", 86, DateTimeOffset.UtcNow, 302);
-                test.Artist = "魚韻";
-                test.Album = "";
-                var source = new SyncedLyrics();
-                source.ApplyTrack(test).GetAwaiter().GetResult();
-                Console.WriteLine("LOOKUP timing " + string.Join(",", source.Lines.Where(x => x.Seconds>85 && x.Seconds<110).Select(x => x.Seconds)));
-            }
-            catch (Exception ex) { Console.WriteLine("LOOKUP unavailable " + ex.GetType()); }
-        }
-        var bilingual = SyncedLyrics.Parse("[00:00]Hello\n[00:02]おはよう\n[00:05]안녕하세요");
-        SyncedLyrics.AttachTranslations(bilingual,SyncedLyrics.Parse("[00:00.12]你好\n[00:03]錯位\n[00:05]早安"));
-        Assert(bilingual[0].Chinese=="你好" && bilingual[1].Chinese==null && bilingual[2].Chinese=="早安",
-            "align translations by timestamps without shifting across missing rows");
-        var display = new SyncedLyrics();
-        var current = Sample("Languages",0,DateTimeOffset.UtcNow);
-        display.Remember(current.Key,bilingual,DateTime.UtcNow);
-        display.ApplyTrack(current).GetAwaiter().GetResult();
-        foreach (bool one in new[]{true,false})
-        {
-            display.Single=one;
-            display.Translation=0;
-            using(var plain=display.Render(new System.Drawing.Size(600,330),1))
-            {
-                display.Translation=1;
-                using(var dual=display.Render(new System.Drawing.Size(600,330),1))
-                    Assert(dual!=null && plain!=null && dual.Height>plain.Height && (one ? plain.Height<100 : plain.Height>100),
-                        "paint translation separately in "+(one?"single":"three")+" row mode");
-            }
-        }
-        display.ReloadLyrics();
-        Assert(!display.HasLyrics,"clear previous provider on source change");
-        var joined = SyncedLyrics.Parse("[01:26.75]First first second\n[01:55.54]Next");
-        var split = SyncedLyrics.Parse("[01:27.08]First first\n[01:34.02]second\n[01:55.73]Next");
-        var corrected = SyncedLyrics.Refine(joined,split);
-        Assert(corrected.Count==3 && SyncedLyrics.DisplayIndex(corrected,94.01,302)==0 &&
-            SyncedLyrics.DisplayIndex(corrected,94.02,302)==1 && SyncedLyrics.DisplayIndex(corrected,105,302)==SyncedLyrics.Hidden,
-            "recover the second phrase and preserve the following instrumental");
-        split[1].Text="different";
-        Assert(SyncedLyrics.Refine(joined,split)==joined,"do not borrow unrelated timings");
+        CheckSourceAdapters();
+        CheckPhraseBoundaries();
+        CheckLanguageBatches().GetAwaiter().GetResult();
+        CheckRowOptions();
         var rows = SyncedLyrics.Parse("[00:01.00]<00:01.10>一<00:01.50>句\r[00:01,00]\u200b\r" +
             "[00:05.00]\r[00:08.00][00:11.00]Next");
         Assert(rows.Count == 4 && rows[0].Text == "一句" && rows[2].Text == "Next" && rows[3].Text == "Next",

@@ -74,7 +74,7 @@ using System.Reflection;
     $testRefs = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll')
     if ($Test) {
         $testExe = 'dist\OverlayUpdateTests.exe'
-        & $compiler $options /target:exe "/out:$testExe" $references $testRefs $sources $icon /main:OverlayUpdateTests 'tests\OverlayUpdateTests.cs'
+        & $compiler $options /target:exe "/out:$testExe" $references $testRefs $sources $icon /main:OverlayUpdateTests 'tests\OverlayUpdateTests.cs' 'tests\LyricOptionTests.cs'
         if ($LASTEXITCODE) { throw "Test compilation failed with exit code $LASTEXITCODE." }
         $oldVersionInfo = 'dist\PreviousVersion.cs'
         (Get-Content -Raw -LiteralPath $assemblyInfo).Replace('"' + $version, '"0.0.0') |
@@ -106,7 +106,7 @@ using System.Reflection;
         & $compiler $options /target:exe /out:dist\PublishedUpdateSmoke.exe $references $testRefs $smokeSources $smokeInfo /main:PublishedUpdateSmoke 'tests\PublishedUpdateSmoke.cs'
         if ($LASTEXITCODE) { throw "Smoke test compilation failed: $LASTEXITCODE." }
         if (-not $Test) {
-            & $compiler $options /target:exe /out:dist\OverlayUpdateTests.exe $references $testRefs $sources $icon /main:OverlayUpdateTests 'tests\OverlayUpdateTests.cs'
+            & $compiler $options /target:exe /out:dist\OverlayUpdateTests.exe $references $testRefs $sources $icon /main:OverlayUpdateTests 'tests\OverlayUpdateTests.cs' 'tests\LyricOptionTests.cs'
             if ($LASTEXITCODE) { throw "Update test compilation failed: $LASTEXITCODE." }
         }
     }

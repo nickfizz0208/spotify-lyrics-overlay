@@ -65,6 +65,7 @@ jobs:
             dist/release-notes.md
             dist/VERSION
             dist/tray-menu.png
+            dist/lyrics-preview.png
           if-no-files-found: error
 
   release:
