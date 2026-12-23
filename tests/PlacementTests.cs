@@ -50,7 +50,7 @@ internal static partial class OverlayUpdateTests
         try
         {
             var original = guide.Target;
-            Assert(guide.Visible && !guide.Frame.IntersectsWith(guide.Toolbar) && guide.Target == overlay.Bounds,
+            Assert(guide.SurfaceReady && guide.Visible && !guide.Frame.IntersectsWith(guide.Toolbar) && guide.Target == overlay.Bounds,
                 "the editing toolbar has its own space outside the overlay");
             ClickGuide(guide, RegionId.AlignLeft);
             Assert(!engine.Centered && !guide.Centered, "preview alignment immediately without committing");
@@ -62,8 +62,14 @@ internal static partial class OverlayUpdateTests
             Assert(guide.Target.Size == new Size(original.Width + 28, original.Height + 22) &&
                 guide.Target == overlay.Bounds, "corner resizing previews the new size in the overlay");
             ClickGuide(guide, accept ? RegionId.Apply : RegionId.Cancel);
+            Assert(guide.DialogResult == (accept ? DialogResult.OK : DialogResult.Cancel),
+                "the toolbar returns the requested dialog result");
         }
-        finally { if (guide.Visible) guide.DialogResult = DialogResult.Cancel; }
+        finally
+        {
+            // WinForms processes the result after this callback returns.
+            if (guide.DialogResult == DialogResult.None) guide.DialogResult = DialogResult.Cancel;
+        }
     }
 
     private static void CheckPlacement()

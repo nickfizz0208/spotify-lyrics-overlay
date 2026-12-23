@@ -19,6 +19,7 @@ internal sealed partial class PlacementGuide : Form
     internal event Action PreviewChanged;
     internal Rectangle Target { get; private set; }
     internal bool Centered { get; private set; }
+    internal bool SurfaceReady { get; private set; }
     internal Rectangle Frame { get { return frame; } }
     internal Rectangle Toolbar { get { return bar; } }
 
@@ -104,7 +105,7 @@ internal sealed partial class PlacementGuide : Form
     private void RefreshGuide()
     {
         if (IsHandleCreated && !IsDisposed)
-            LyricsFrame.PresentLayer(Handle, ClientSize, 255, PaintGuide);
+            SurfaceReady = LyricsFrame.PresentLayer(Handle, ClientSize, 255, PaintGuide);
     }
 
     internal DragRegion RegionAt(Point mouse)
