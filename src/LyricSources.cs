@@ -128,6 +128,9 @@ internal sealed partial class SyncedLyrics
             {
                 object obj = QQ("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",
                     new {songMID=Str(song,"mid"),songID=0, trans=1, qrc=0, roma=0},token);
+                if (Str(obj,"lyric").Length==0)
+                    obj = QQ("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",
+                        new {songMID=Str(song,"mid"),songID=0},token);
                 original = Decode64(Str(obj,"lyric"));
                 translation = Decode64(Str(obj,"trans"));
             }
@@ -175,10 +178,10 @@ internal sealed partial class SyncedLyrics
 
     internal static string[] TranslateBatch(string[] phrases, CancellationToken token)
     {
-        object obj = Json("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-TW&dt=t&q="+
+        object obj = Json("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-TW&dt=t&dj=1&q="+
             Escape(string.Join("\n",phrases)),token);
-        var chunks = Items(Items(obj).FirstOrDefault());
-        var result = string.Concat(chunks.Select(x=>Items(x).FirstOrDefault() as string)).Trim().Split('\n');
+        var chunks = Items(obj,"sentences");
+        var result = string.Concat(chunks.Select(x=>Str(x,"trans"))).Trim().Split('\n');
         return result.Length == phrases.Length ? result : null;
     }
     private static string Compact(string text)
@@ -240,7 +243,11 @@ internal sealed partial class SyncedLyrics
                 failure = ex;
             }
         }
-        if (original == null && failure != null) throw new IOException("查詢失敗",failure);
+        if (original == null && failure != null)
+        {
+            if (failure is WebException) throw failure;
+            throw new IOException("查詢失敗",failure);
+        }
         return original;
     }
 

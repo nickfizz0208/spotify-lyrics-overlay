@@ -627,10 +627,15 @@ internal static class OverlayUpdateTests
                 var trackToCheck=new SyncedLyrics.Track { Title="Shape of You",Artist="Ed Sheeran",Duration=234 };
                 var qq=SyncedLyrics.ProviderLyrics(3,trackToCheck,token);
                 Console.WriteLine("LOOKUP QQ "+(qq==null?"unavailable":qq.Count+" rows, translated "+qq.Count(x=>x.Chinese!=null)));
+            }
+            catch (Exception ex) { Console.WriteLine("LOOKUP unavailable "+ex.GetType()); }
+            try
+            {
+                var token=CancellationToken.None;
                 var batch=SyncedLyrics.TranslateBatch(new[]{"Good morning","こんにちは","안녕하세요"},token);
                 Console.WriteLine("TRANSLATE "+(batch!=null && batch.All(x=>x.Any(c=>c>='一' && c<='鿿'))));
             }
-            catch (Exception ex) { Console.WriteLine("LOOKUP unavailable "+ex.GetType()); }
+            catch (Exception ex) { Console.WriteLine("TRANSLATE unavailable "+ex.GetType()+" "+ex.StackTrace); }
         }
         var bilingual = SyncedLyrics.Parse("[00:00]Hello\n[00:02]おはよう\n[00:05]안녕하세요");
         SyncedLyrics.AttachTranslations(bilingual,SyncedLyrics.Parse("[00:00.12]你好\n[00:03]錯位\n[00:05]早安"));
