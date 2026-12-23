@@ -49,6 +49,7 @@ internal sealed partial class SyncedLyrics
     internal const int Hidden = int.MinValue;
     private int index = Hidden;
     internal bool Centered = true;
+    internal bool Karaoke = true;
 
     internal SyncedLyrics(Func<Track, CancellationToken, List<Line>> download = null,
         Func<string, List<Line>> readLocal = null)
@@ -103,6 +104,7 @@ internal sealed partial class SyncedLyrics
     {
         internal double Seconds;
         internal string Text, Chinese;
+        internal Word[] Words;
         internal int Source;
     }
 
@@ -266,6 +268,11 @@ internal sealed partial class SyncedLyrics
             if (lyrics == null || lyrics[0].Source == 0) return;
             if (Provider == Automatic)
             {
+                // A successful LRCLIB lookup in original-only mode has not yet
+                // visited NetEase. Keep displaying it while both refinements run.
+                bool supplement = Karaoke && Translation == OriginalOnly && lyrics[0].Source == Lrclib &&
+                    !lyrics.Any(row => row.Words != null);
+                var words = supplement ? Task.Run(() => OptionalWords(track, token), token) : null;
                 var refined = await Task.Run(() => ImproveTiming(lyrics, track, token), token);
                 if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
                 if (refined != lyrics)
@@ -273,6 +280,14 @@ internal sealed partial class SyncedLyrics
                     lyrics = refined;
                     Remember(key, lyrics, DateTime.UtcNow);
                     SetTrack(latestTrack, lyrics);
+                }
+                if (words != null)
+                {
+                    var timed = await words;
+                    if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
+                    MatchTiming(lyrics, timed);
+                    Tick(DateTimeOffset.UtcNow);
+                    Notify();
                 }
             }
             if (Translation == OnlineTranslation)
@@ -659,14 +674,13 @@ internal sealed partial class SyncedLyrics
             MatchCollection tags = TimeTag.Matches(entry);
             if (tags.Count == 0) continue;
             Match last = tags[tags.Count - 1];
-            string text = WordTag.Replace(entry.Substring(last.Index + last.Length), "")
-                .Replace("\u200b", "").Replace("\ufeff", "").Trim();
+            string raw = entry.Substring(last.Index + last.Length).Replace("\u200b", "").Replace("\ufeff", "");
+            string text = WordTag.Replace(raw, "").Trim();
+            Word[] words = EnhancedWords(raw, TagTime(tags[0]), text);
             foreach (Match tag in tags)
             {
-                double seconds = double.Parse(tag.Groups[1].Value, CultureInfo.InvariantCulture) * 60 +
-                    double.Parse(tag.Groups[2].Value, CultureInfo.InvariantCulture);
-                if (tag.Groups[3].Success) seconds += double.Parse("0." + tag.Groups[3].Value, CultureInfo.InvariantCulture);
-                result.Add(new Line { Seconds = Math.Max(0, seconds + offset / 1000.0), Text = text });
+                double origin = TagTime(tag) + offset / 1000.0;
+                result.Add(new Line { Seconds = Math.Max(0, origin), Text = text, Words = ShiftWords(words, origin) });
             }
         }
         if (!result.Any(line => line.Text.Length > 0)) return null;
@@ -712,6 +726,12 @@ internal sealed partial class SyncedLyrics
         double gap = end - line.Seconds;
         if (gap < 16 || (!last && lines[i + 1].Text.Length == 0)) return end;
 
+        if (line.Words != null)
+        {
+            Word final = line.Words[line.Words.Length - 1];
+            double sung = final.End > final.Start ? final.End : final.Start + 2;
+            return Math.Min(end, Math.Max(line.Seconds + 6, sung + 0.75));
+        }
         double hold = 6;
         for (int j = Math.Max(0, i - 2); j <= i + 2 && j + 1 < lines.Count; j++)
         {
@@ -735,7 +755,15 @@ internal sealed partial class SyncedLyrics
             index + 1 < Lines.Count && VisibleUntil(Lines, index, latestTrack.Length) >= Lines[index + 1].Seconds ? Lines[index + 1].Text : "",
         };
         if (Single) text[0] = text[2] = "";
-        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, Single);
+        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, Single,
+            Karaoke ? line : null);
+    }
+
+    internal bool AdvanceHighlight(Bitmap frame, DateTimeOffset now)
+    {
+        if (!Karaoke || index < 0 || latestTrack == null || !playing || frame == null) return false;
+        var mask = frame.Tag as KaraokeMask;
+        return mask != null && mask.Line == Lines[index] && mask.Advance(frame, latestTrack.PositionAt(now));
     }
 
     internal Bitmap RenderPreview(Size size, float textScale)
@@ -769,7 +797,7 @@ internal sealed partial class SyncedLyrics
     }
 
     private Bitmap RenderRows(Size size, string[] text, float textScale, bool intro, string family,
-        string translation = null, bool single = false)
+        string translation = null, bool single = false, Line active = null)
     {
         bool bilingual = !string.IsNullOrWhiteSpace(translation);
         if (bilingual && translation.Length > 1024)
@@ -872,6 +900,13 @@ internal sealed partial class SyncedLyrics
                                     new PointF(Centered ? width / 2f : 6, top), format);
                             }
                         }
+                    }
+                    if (active != null && !trim && active.Text.Length <= 1024)
+                    {
+                        int padding = (int)Math.Round((slot - primary.GetHeight(measure)) / 2);
+                        var band = new Rectangle(0, single ? 0 : slot, width, bilingual ? slot - padding : slot);
+                        double end = VisibleUntil(Lines, index, latestTrack.Length);
+                        KaraokeMask.Attach(frame, band, active, end, measure, primary, latestTrack.PositionAt(DateTimeOffset.UtcNow));
                     }
                     return frame;
                 }

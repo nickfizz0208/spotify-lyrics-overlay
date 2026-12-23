@@ -621,7 +621,8 @@ internal static partial class OverlayUpdateTests
     {
         CheckSourceAdapters();
         CheckPhraseBoundaries();
-        if (Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") == "pull_request") SyncedLyrics.CheckCueTimings();
+        CheckKaraoke();
+        if (Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") == "pull_request") CheckLiveKaraoke();
         CheckLanguageBatches().GetAwaiter().GetResult();
         CheckRowOptions();
         CheckAlignment();

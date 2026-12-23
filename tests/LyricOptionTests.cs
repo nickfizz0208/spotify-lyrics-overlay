@@ -167,6 +167,14 @@ internal static partial class OverlayUpdateTests
                     menu.ApplyScale(96);
                     menu.Settings.ShowDropDown();
                     var settings = menu.Settings.DropDownItems.OfType<ToolStripMenuItem>().ToArray();
+                    var karaoke = settings.Single(x => x.Text == "KTV 逐字高亮");
+                    Assert(engine.Karaoke && karaoke.Checked, "enable KTV by default");
+                    karaoke.PerformClick();
+                    using (var plain = engine.Render(window.ClientSize, 1))
+                        Assert(!engine.Karaoke && plain.Tag == null && engine.Lines == rows,
+                            "disable the highlight without another network request");
+                    karaoke.PerformClick();
+                    Assert(engine.Karaoke && karaoke.Checked && engine.LineIndex == 1, "turn on KTV without seeking");
                     var count = settings.Single(x => x.Text == "歌詞行數");
                     var align = settings.Single(x => x.Text == "歌詞對齊");
                     Assert(engine.Centered && ((ToolStripMenuItem)align.DropDownItems[1]).Checked,
@@ -245,45 +253,6 @@ internal static partial class OverlayUpdateTests
             }
             if (Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") == "pull_request")
                 image.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "lyrics-preview.png"), ImageFormat.Png);
-        }
-    }
-}
-
-internal sealed partial class SyncedLyrics
-{
-    // Live comparison of public catalog timestamps. Never print the lyric content.
-    internal static void CheckCueTimings()
-    {
-        var track = new Track { Title = "涙の河", Artist = "羊文学", Album = "涙の河" };
-        var ct = CancellationToken.None;
-        foreach (string title in new[] { track.Title + " " + track.Artist, "Hello Adele" })
-        {
-            try
-            {
-                var song = SearchCatalog(NetEase, title, ct, Json).FirstOrDefault();
-                if (song == null) continue;
-                Console.WriteLine("TIMING " + title + " " + Str(song, "id") + " duration " + Duration(NetEase, song));
-                foreach (var uri in new[] { "?lv=1&tv=1&yv=1", "/v1?lv=-1&tv=-1&yv=-1" })
-                {
-                    var response = Json("https://music.163.com/api/song/lyric" + uri + "&id=" + Escape(Str(song, "id")), ct, "https://music.163.com/");
-                    string words = Str(response, "yrc", "lyric");
-                    Console.WriteLine("TIMING " + uri + " " + Str(response, "code") + " lrc " + Str(response, "lrc", "lyric").Length +
-                        " yrc " + words.Length);
-                    var rows = Parse(Str(response, "lrc","lyric"));
-                    if (rows != null)
-                    {
-                        Console.WriteLine("TIMING first rows " + string.Join(" ", rows.Take(10).Select(x => x.Seconds.ToString("F3") + "/" + x.Text.Length)));
-                        if (title.StartsWith(track.Title)) Console.WriteLine("TIMING visible from 38.5 to 50.2 " +
-                            Enumerable.Range(0,118).All(n=>DisplayIndex(rows,38.5 + n / 10.0,0) == FindLine(rows,38.5)));
-                    }
-                    foreach (string line in words.Split('\n').Where(l=>l.StartsWith("[") && l.Contains("(")).Take(6))
-                    {
-                        var times = System.Text.RegularExpressions.Regex.Matches(line, @"\[\d+,\d+\]|\(\d+,\d+,\d+\)");
-                        Console.WriteLine("TIMING marks " + string.Join(" ", times.Cast<System.Text.RegularExpressions.Match>().Take(16).Select(m=>m.Value)));
-                    }
-                }
-            }
-            catch (Exception e) { Console.WriteLine("TIMING " + title + " " + e.GetType().Name); }
         }
     }
 }

@@ -135,12 +135,13 @@ internal sealed partial class SyncedLyrics
 
     private static List<Line> ReadSong(int source, object song, string query, CancellationToken token, Request send)
     {
-        string original, translation = "";
+        string original, translation = "", timed = "";
         if (source == NetEase)
         {
             object data = send("https://music.163.com/api/song/lyric?lv=1&tv=1&yv=1&id=" + Escape(Str(song, "id")),
                 token, "https://music.163.com/");
             original = Str(data, "lrc", "lyric");
+            timed = Str(data, "yrc", "lyric");
             translation = Str(data, "tlyric", "lyric");
         }
         else if (source == QQMusic)
@@ -173,6 +174,7 @@ internal sealed partial class SyncedLyrics
             @"^(作词|作詞|作曲|编曲|編曲|翻译|翻譯|制作人|製作人|混音)\s*[:：]"));
         if (!lines.Any(x => x.Text.Length > 0)) return null;
         AttachTranslations(lines, Parse(translation));
+        if (timed.Length > 0) AttachYrc(lines, timed);
         return lines;
     }
 
@@ -262,7 +264,16 @@ internal sealed partial class SyncedLyrics
 
     private List<Line> Fetch(Track track, CancellationToken token)
     {
-        return SelectLyrics(Provider, Translation, id => FromSource(id, track, token));
+        List<Line> netease = null;
+        var rows = SelectLyrics(Provider, Translation, id =>
+        {
+            var result = FromSource(id, track, token);
+            if (id == NetEase) netease = result;
+            return result;
+        });
+        // The translation search may already have visited NetEase.
+        MatchTiming(rows, netease);
+        return rows;
     }
 
     private static bool ServiceError(Exception ex)

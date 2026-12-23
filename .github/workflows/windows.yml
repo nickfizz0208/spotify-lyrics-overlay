@@ -67,6 +67,7 @@ jobs:
             dist/tray-menu.png
             dist/lyrics-preview.png
             dist/placement-preview.png
+            dist/karaoke-frames.png
           if-no-files-found: error
 
   release:
