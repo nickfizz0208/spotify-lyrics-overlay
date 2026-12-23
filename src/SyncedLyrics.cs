@@ -19,7 +19,7 @@ using Windows.Foundation;
 using Windows.Media.Control;
 using Size = System.Drawing.Size;
 
-internal sealed class SyncedLyrics
+internal sealed partial class SyncedLyrics
 {
     private const string Timestamp = @"([0-9]{1,4}):([0-5]?[0-9])(?:[.,:]([0-9]{1,3}))?";
     private static readonly Regex TimeTag = new Regex(@"\[" + Timestamp + @"\]", RegexOptions.Compiled);
@@ -96,7 +96,7 @@ internal sealed class SyncedLyrics
     internal sealed class Line
     {
         internal double Seconds;
-        internal string Text;
+        internal string Text, Chinese;
     }
 
     internal sealed class Track

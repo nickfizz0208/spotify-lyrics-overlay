@@ -48,6 +48,7 @@ using System.Reflection;
         'src\SpotifyLyricsOverlay.cs'
         'src\LyricsFrame.cs'
         'src\SyncedLyrics.cs'
+        'src\LyricSources.cs'
         'src\SpotifyTimeline.cs'
         'src\PlacementGuide.cs'
         'src\UpdateUi.cs'

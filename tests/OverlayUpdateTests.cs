@@ -619,10 +619,11 @@ internal static class OverlayUpdateTests
 
     private static void CheckLoadedLyrics()
     {
-        try {
-            var live = SyncedLyrics.Download(new SyncedLyrics.Track {Title="ミュージック", Artist="魚韻",Duration=322},CancellationToken.None);
-            if(live!=null) Console.WriteLine("PROBE "+string.Join(" ",live.Select(x=>x.Seconds+"/"+x.Text.Length+"/"+string.Join(",",x.Text.Select((c,i)=>char.IsWhiteSpace(c)?i:-1).Where(i=>i>=0)))));
-        } catch(Exception e){ Console.WriteLine(e.GetType()); }
+        for(int n=1;n<=4;n++) try {
+            var live = SyncedLyrics.ProviderLyrics(n,new SyncedLyrics.Track {Title="夜の踊り子", Artist="魚韻",Duration=302},CancellationToken.None);
+            Console.WriteLine("PROBE "+n+" "+(live==null?"miss":string.Join(" ",live.Select(x=>x.Seconds+"/"+x.Text.Length+"/"+string.Join(",",x.Text.Select((c,i)=>char.IsWhiteSpace(c)?i:-1).Where(i=>i>=0))))));
+        } catch(Exception e){ Console.WriteLine("PROBE "+n+" "+e.Message); }
+        try {Console.WriteLine("TRANSLATE "+SyncedLyrics.TranslateBatch(new[]{"good evening","こんにちは","안녕하세요"},CancellationToken.None).Length);} catch(Exception e){Console.WriteLine("TRANSLATE "+e.Message);}
         var rows = SyncedLyrics.Parse("[00:01.00]<00:01.10>一<00:01.50>句\r[00:01,00]\u200b\r" +
             "[00:05.00]\r[00:08.00][00:11.00]Next");
         Assert(rows.Count == 4 && rows[0].Text == "一句" && rows[2].Text == "Next" && rows[3].Text == "Next",
