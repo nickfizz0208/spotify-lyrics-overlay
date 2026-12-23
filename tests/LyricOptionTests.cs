@@ -160,6 +160,14 @@ internal static partial class OverlayUpdateTests
                     menu.Settings.ShowDropDown();
                     var settings = menu.Settings.DropDownItems.OfType<ToolStripMenuItem>().ToArray();
                     var count = settings.Single(x => x.Text == "歌詞行數");
+                    var align = settings.Single(x => x.Text == "歌詞對齊");
+                    Assert(engine.Centered && ((ToolStripMenuItem)align.DropDownItems[1]).Checked,
+                        "center by default");
+                    align.DropDownItems[0].PerformClick();
+                    Assert(!engine.Centered && engine.LineIndex == 1 && engine.Lines == rows,
+                        "switch to left alignment without seeking or downloading again");
+                    align.DropDownItems[1].PerformClick();
+                    Assert(engine.Centered, "restore centered text via the tray");
                     var provider = settings.Single(x => x.Text == "歌詞來源");
                     var language = settings.Single(x => x.Text == "繁中翻譯");
                     Assert(provider.DropDownItems.Count == 5 && language.DropDownItems.Count == 3 &&
