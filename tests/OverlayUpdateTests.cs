@@ -622,7 +622,6 @@ internal static partial class OverlayUpdateTests
         CheckSourceAdapters();
         CheckPhraseBoundaries();
         CheckKaraoke();
-        if (Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") == "pull_request") CheckLiveKaraoke();
         CheckLanguageBatches().GetAwaiter().GetResult();
         CheckRowOptions();
         CheckAlignment();
@@ -1047,6 +1046,7 @@ internal static partial class OverlayUpdateTests
     private static int Main(string[] args)
     {
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+        if (args.Length == 1 && args[0] == "--check-karaoke") return CheckLiveKaraoke();
         if (args.Length == 1 && args[0] == "--check-catalog") return CheckLiveCatalog();
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-lyrics")

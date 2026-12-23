@@ -126,8 +126,9 @@ internal static partial class OverlayUpdateTests
     }
 
     // Opt-in live check. Only counts and timing go to the log.
-    private static void CheckLiveKaraoke()
+    private static int CheckLiveKaraoke()
     {
+        bool valid = true;
         foreach (var track in new[] {
             new SyncedLyrics.Track { Title = "涙の河", Artist = "羊文学", Duration = 259 },
             new SyncedLyrics.Track { Title = "Hello", Artist = "Adele", Duration = 296 } })
@@ -135,20 +136,24 @@ internal static partial class OverlayUpdateTests
             try
             {
                 var lines = SyncedLyrics.ProviderLyrics(SyncedLyrics.NetEase, track, CancellationToken.None);
-                if (lines == null) { Console.WriteLine("TIMING unavailable " + track.Title); continue; }
+                if (lines == null) { Console.WriteLine("TIMING unavailable " + track.Title); valid = false; continue; }
                 Console.WriteLine("TIMING " + track.Title + " lines=" + lines.Count + " timed=" +
                     lines.Count(x => x.Words != null) + " translated=" + lines.Count(x => x.Chinese != null));
                 if (track.Title == "涙の河")
                 {
                     int cue = SyncedLyrics.FindLine(lines, 39);
+                    if (cue < 0 || cue + 1 >= lines.Count) return 1;
                     int visible = Enumerable.Range(0, 120).Count(n =>
                         SyncedLyrics.DisplayIndex(lines, 38.3 + n * 0.1, 259) == cue);
+                    valid &= visible == 120 && lines[cue].Text.Length > 0 && lines[cue].Chinese != null;
                     Console.WriteLine("TIMING " + lines[cue].Seconds + " to " + lines[cue + 1].Seconds +
                         " visible=" + visible + " translated=" + (lines[cue].Chinese != null));
                 }
+                else valid &= lines.Any(x => x.Words != null);
             }
-            catch (Exception ex) { Console.WriteLine("TIMING unavailable " + ex.GetType().Name); }
+            catch (Exception ex) { Console.WriteLine("TIMING unavailable " + ex.GetType().Name); valid = false; }
         }
+        return valid ? 0 : 1;
     }
 
     private static void SaveKaraokeFrames()
