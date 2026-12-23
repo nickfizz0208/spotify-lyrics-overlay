@@ -240,3 +240,43 @@ internal static partial class OverlayUpdateTests
         }
     }
 }
+
+internal sealed partial class SyncedLyrics
+{
+    // Live comparison of public catalog timestamps. Never print the lyric content.
+    internal static void CheckCueTimings()
+    {
+        var track = new Track { Title = "涙の河", Artist = "羊文学", Album = "涙の河" };
+        var ct = CancellationToken.None;
+        foreach (int id in new[] { NetEase, QQMusic, Kugou, Lrclib })
+        {
+            try
+            {
+                var list = ProviderLyrics(id, track, ct);
+                if (list == null) Console.WriteLine("TIMING " + id + " no result");
+                else Console.WriteLine("TIMING " + id + " count " + list.Count + " cues " +
+                    string.Join(" ", list.Take(17).Select(x => x.Seconds.ToString("F2") + "/" + x.Text.Length +
+                        (x.Chinese == null ? "" : "+T"))));
+            }
+            catch (Exception e) { Console.WriteLine("TIMING " + id + " " + e.GetType().Name); }
+        }
+        foreach (string title in new[] { track.Title + " " + track.Artist, "夜の踊り子 サカナクション", "Hello Adele" })
+        {
+            try
+            {
+                var song = SearchCatalog(NetEase, title, ct, Json).FirstOrDefault();
+                if (song == null) continue;
+                Console.WriteLine("TIMING " + title + " " + Str(song, "id") + " duration " + Duration(NetEase, song));
+                foreach (var uri in new[] { "?lv=1&tv=1&yv=1", "/v1?lv=-1&tv=-1&yv=-1" })
+                {
+                    var response = Json("https://music.163.com/api/song/lyric" + uri + "&id=" + Escape(Str(song, "id")), ct, "https://music.163.com/");
+                    string words = Str(response, "yrc", "lyric");
+                    Console.WriteLine("TIMING " + uri + " " + Str(response, "code") + " lrc " + Str(response, "lrc", "lyric").Length +
+                        " yrc " + words.Length + " times " + string.Join(" ", System.Text.RegularExpressions.Regex.Matches(words,
+                        @"\[\d+,\d+\]").Cast<System.Text.RegularExpressions.Match>().Take(15).Select(m => m.Value)));
+                }
+            }
+            catch (Exception e) { Console.WriteLine("TIMING " + title + " " + e.GetType().Name); }
+        }
+    }
+}
