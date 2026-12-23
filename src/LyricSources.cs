@@ -176,6 +176,44 @@ internal sealed partial class SyncedLyrics
         var result = string.Concat(chunks.Select(x=>Items(x).FirstOrDefault() as string)).Trim().Split('\n');
         return result.Length == phrases.Length ? result : null;
     }
+    private static string Compact(string text)
+    {
+        return NormalizeMetadata(text).Replace(" ","");
+    }
+
+    internal static List<Line> Refine(List<Line> primary, List<Line> alternate)
+    {
+        if (alternate==null) return primary;
+        var result=new List<Line>();
+        for (int i=0;i<primary.Count;i++)
+        {
+            var row=primary[i];
+            double end=i+1<primary.Count ? primary[i+1].Seconds : row.Seconds+18;
+            int start=FindLine(alternate,row.Seconds+0.65);
+            if (start>=0 && start+1<alternate.Count && Math.Abs(alternate[start].Seconds-row.Seconds)<=0.65)
+            {
+                Line first=alternate[start], second=alternate[start+1];
+                if (second.Seconds<end-0.2 && second.Seconds-first.Seconds>=0.6 &&
+                    Compact(first.Text).Length>0 && Compact(second.Text).Length>0 &&
+                    Compact(first.Text+second.Text)==Compact(row.Text))
+                {
+                    result.Add(first);
+                    result.Add(second);
+                    continue;
+                }
+            }
+            result.Add(row);
+        }
+        return result.Count==primary.Count ? primary : result;
+    }
+
+    private static List<Line> ImproveTiming(List<Line> rows, Track track, CancellationToken token)
+    {
+        if (rows[0].Source==4 || !rows.Any(x=>x.Text.Length>=10 && x.Text.Any(char.IsWhiteSpace))) return rows;
+        try { return Refine(rows,FromSource(4,track,token)); }
+        catch (Exception) { token.ThrowIfCancellationRequested(); return rows; }
+    }
+
     private List<Line> Fetch(Track track, CancellationToken token)
     {
         int selected = Provider;
@@ -203,7 +241,14 @@ internal sealed partial class SyncedLyrics
 
     private static List<Line> FromSource(int id, Track track, CancellationToken token)
     {
-        var rows = ProviderLyrics(id, track, token);
+        List<Line> rows;
+        try { rows = ProviderLyrics(id, track, token); }
+        catch (Exception ex)
+        {
+            token.ThrowIfCancellationRequested();
+            if (id==1) throw;
+            throw new IOException("歌詞服務回應異常",ex);
+        }
         if (rows != null) foreach (var row in rows) row.Source = id;
         return rows;
     }

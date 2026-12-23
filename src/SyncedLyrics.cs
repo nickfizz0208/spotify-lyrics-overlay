@@ -263,6 +263,17 @@ internal sealed partial class SyncedLyrics
             Remember(key, lyrics, DateTime.UtcNow);
             SetTrack(latestTrack, lyrics);
             // Publish originals immediately. An import or track switch invalidates this request.
+            if (Provider==0 && lyrics!=null && lyrics[0].Source!=0)
+            {
+                var refined = await Task.Run(()=>ImproveTiming(lyrics,track,token),token);
+                if (lookup!=request || latestTrack==null || latestTrack.Key!=key) return;
+                if (refined!=lyrics)
+                {
+                    lyrics=refined;
+                    Remember(key,lyrics,DateTime.UtcNow);
+                    SetTrack(latestTrack,lyrics);
+                }
+            }
             if (Translation==2 && lyrics!=null && lyrics[0].Source!=0)
             {
                 var translated = await Task.Run(()=>TranslateMissing(lyrics,token),token);
