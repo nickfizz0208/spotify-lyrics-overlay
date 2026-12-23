@@ -77,9 +77,10 @@ internal sealed partial class SyncedLyrics
                 if (latestTrack.Estimated) return "暫用估計進度，等待 Spotify 校正";
                 if (index != Hidden)
                 {
-                    string source = Lines[0].Source==0 ? "本機" : Providers[Lines[0].Source];
-                    if (Translation!=0 && !Lines.Any(x=>!string.IsNullOrEmpty(x.Chinese)))
-                        return source + (lookup!=null ? " 翻譯中" : " 僅原文");
+                    int sourceId = Lines[Math.Max(0, index)].Source;
+                    string source = sourceId == 0 ? "本機" : Providers[sourceId];
+                    if (Translation != OriginalOnly && !Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)))
+                        return source + (lookup != null && Translation == OnlineTranslation ? " 翻譯中" : " 僅原文");
                     return source + " 同步中";
                 }
                 double position = latestTrack.PositionAt(DateTimeOffset.UtcNow);
@@ -222,6 +223,8 @@ internal sealed partial class SyncedLyrics
     private void CancelLookup()
     {
         if (lookup == null) return;
+        // A partially translated or unrefined result should not be reused indefinitely.
+        if (activeTrack != null && HasLyrics && Lines[0].Source != 0) cache.Remove(activeTrack);
         lookup.Cancel();
         lookup = null;
     }
@@ -263,24 +266,20 @@ internal sealed partial class SyncedLyrics
             Remember(key, lyrics, DateTime.UtcNow);
             SetTrack(latestTrack, lyrics);
             // Publish originals immediately. An import or track switch invalidates this request.
-            if (Provider==0 && lyrics!=null && lyrics[0].Source!=0)
+            if (lyrics == null || lyrics[0].Source == 0) return;
+            if (Provider == Automatic)
             {
-                var refined = await Task.Run(()=>ImproveTiming(lyrics,track,token),token);
-                if (lookup!=request || latestTrack==null || latestTrack.Key!=key) return;
-                if (refined!=lyrics)
+                var refined = await Task.Run(() => ImproveTiming(lyrics, track, token), token);
+                if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
+                if (refined != lyrics)
                 {
-                    lyrics=refined;
-                    Remember(key,lyrics,DateTime.UtcNow);
-                    SetTrack(latestTrack,lyrics);
+                    lyrics = refined;
+                    Remember(key, lyrics, DateTime.UtcNow);
+                    SetTrack(latestTrack, lyrics);
                 }
             }
-            if (Translation==2 && lyrics!=null && lyrics[0].Source!=0)
-            {
-                var translated = await Task.Run(()=>TranslateMissing(lyrics,token),token);
-                if (lookup!=request || latestTrack==null || latestTrack.Key!=key) return;
-                Remember(key,translated,DateTime.UtcNow);
-                SetTrack(latestTrack,translated);
-            }
+            if (Translation == OnlineTranslation)
+                await TranslateMissing(lyrics, token, TranslateBatch);
         }
         catch (OperationCanceledException) { if (!token.IsCancellationRequested) throw; }
         catch (Exception error)
@@ -727,14 +726,15 @@ internal sealed partial class SyncedLyrics
             line.Text,
             index + 1 < Lines.Count && !IsLongGap(line.Seconds, Lines[index + 1].Seconds) ? Lines[index + 1].Text : "",
         };
-        if (Single) text[0]=text[2]="";
-        var translation = Translation==0 ? null : line.Chinese;
-        return RenderRows(size, text, textScale, false, lyricFont, translation, Single);
+        if (Single) text[0] = text[2] = "";
+        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, Single);
     }
 
-    internal static Bitmap RenderPreview(Size size, float textScale)
+    internal Bitmap RenderPreview(Size size, float textScale)
     {
-        return RenderRows(size, new[] { "音樂開始播放", "歌詞會顯示在這裡", "下一句從下方滑入" }, textScale, false, ChineseFont);
+        var rows = new[] { Single ? "" : "音樂開始播放", "歌詞會顯示在這裡", Single ? "" : "下一句接著出現" };
+        return RenderRows(size, rows, textScale, false, ChineseFont,
+            Translation == OriginalOnly ? null : "繁中譯文會跟著目前這句", Single);
     }
 
     internal static string ChooseFont(string text)
@@ -760,10 +760,12 @@ internal sealed partial class SyncedLyrics
             return font.Name == preferred ? preferred : alternative;
     }
 
-    private static Bitmap RenderRows(Size size, string[] text, float textScale, bool intro, string family, string translation = null, bool single = false)
+    private static Bitmap RenderRows(Size size, string[] text, float textScale, bool intro, string family,
+        string translation = null, bool single = false)
     {
         bool bilingual = !string.IsNullOrWhiteSpace(translation);
-        if (bilingual && translation.Length>1024) translation=translation.Substring(0,1024);
+        if (bilingual && translation.Length > 1024)
+            translation = translation.Substring(0, char.IsHighSurrogate(translation[1023]) ? 1023 : 1024) + "…";
         // Bound work on very long imported lines. Always leave the active row
         // readable even if one of its neighbours would otherwise shrink it to zero.
         for (int i = 0; i < text.Length; i++)
@@ -788,18 +790,24 @@ internal sealed partial class SyncedLyrics
             for (int pixels = requested; pixels > 0;)
             {
                 using (var primary = new Font(family, pixels, intro && family == LatinFont ? FontStyle.Bold : weight, GraphicsUnit.Pixel))
+                using (var context = intro || single ? null : new Font(family, Math.Max(1, (int)Math.Round(pixels * 0.84)),
+                    weight, GraphicsUnit.Pixel))
                 using (var secondary = intro || bilingual ? new Font(intro ? family : ChineseFont, Math.Max(1, (int)Math.Round(pixels * 0.78)),
                     weight, GraphicsUnit.Pixel) : null)
                 {
                     float longest = 0;
                     for (int i = 0; i < text.Length; i++)
-                        longest = Math.Max(longest, measure.MeasureString(text[i], intro && i == 1 ? secondary : primary,
-                            PointF.Empty, format).Width);
-                    if (bilingual) longest=Math.Max(longest,measure.MeasureString(translation,secondary,PointF.Empty,format).Width);
+                    {
+                        Font font = intro ? (i == 0 ? primary : secondary) : (i == 1 ? primary : context);
+                        if (font != null) longest = Math.Max(longest,
+                            measure.MeasureString(text[i], font, PointF.Empty, format).Width);
+                    }
+                    if (bilingual) longest = Math.Max(longest,
+                        measure.MeasureString(translation, secondary, PointF.Empty, format).Width);
                     int width = (int)Math.Ceiling(longest) + 12;
                     int slot = (int)Math.Ceiling(primary.GetHeight(measure) * 1.55);
                     int titleHeight = 0, artistHeight = 0, artistTop = 0;
-                    int extra = bilingual ? (int)Math.Ceiling(secondary.GetHeight(measure)*1.12) : 0;
+                    int extra = bilingual ? (int)Math.Ceiling(secondary.GetHeight(measure) * 1.12) : 0;
                     int height = slot * (single ? 1 : 3) + extra;
                     if (intro)
                     {
@@ -825,7 +833,8 @@ internal sealed partial class SyncedLyrics
                     }
                     var frame = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
                     using (var graphics = Graphics.FromImage(frame))
-                    using (var dim = new SolidBrush(Color.FromArgb(intro || family != LatinFont ? 190 : 135, Color.White)))
+                    using (var dim = new SolidBrush(Color.FromArgb(intro ? 190 : 158, Color.White)))
+                    using (var translated = new SolidBrush(Color.FromArgb(223, Color.White)))
                     {
                         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                         if (intro)
@@ -837,18 +846,20 @@ internal sealed partial class SyncedLyrics
                         }
                         else
                         {
-                            int padding = (int)Math.Round((slot - primary.GetHeight(graphics)) / 2);
                             for (int i = 0; i < text.Length; i++)
                             {
+                                if (single && i != 1) continue;
+                                Font font = i == 1 ? primary : context;
                                 Brush brush = i == 1 ? Brushes.White : dim;
-                                if (single && i!=1) continue;
-                                int top = (single ? 0 : i * slot) + padding + (i==2 ? extra : 0);
-                                if (bilingual && i==1)
-                                    graphics.DrawString(translation,secondary,dim,new RectangleF(6,top+slot-padding*2+2,width-12,extra+padding),format);
+                                int padding = (int)Math.Round((slot - font.GetHeight(graphics)) / 2);
+                                int top = (single ? 0 : i * slot) + padding + (i == 2 ? extra : 0);
+                                if (bilingual && i == 1)
+                                    graphics.DrawString(translation, secondary, translated,
+                                        new RectangleF(6, top + slot - padding * 2 + 2, width - 12, extra + padding), format);
                                 if (trim)
-                                    graphics.DrawString(text[i], primary, brush,
+                                    graphics.DrawString(text[i], font, brush,
                                         new RectangleF(6, top, width - 12, slot - padding), format);
-                                else graphics.DrawString(text[i], primary, brush, new PointF(6, top), format);
+                                else graphics.DrawString(text[i], font, brush, new PointF(6, top), format);
                             }
                         }
                     }

@@ -1,0 +1,114 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+internal sealed partial class SyncedLyrics
+{
+    internal string CurrentTranslation
+    {
+        get { return Translation != OriginalOnly && Lines != null && index >= 0 ? Lines[index].Chinese : null; }
+    }
+
+    internal static void AttachTranslations(List<Line> lines, List<Line> translated)
+    {
+        if (translated == null) return;
+        // Match by time, never by ordinal. A missing translation is local to that cue.
+        foreach (var line in lines)
+        {
+            if (line.Text.Length == 0) continue;
+            int i = FindLine(translated, line.Seconds);
+            if (i + 1 < translated.Count && (i < 0 ||
+                translated[i + 1].Seconds - line.Seconds < line.Seconds - translated[i].Seconds)) i++;
+            if (i < 0 || Math.Abs(translated[i].Seconds - line.Seconds) > 0.35) continue;
+            var row = translated[i];
+            if (row.Text != line.Text && ContainsHan(row.Text) && !ContainsKana(row.Text))
+                line.Chinese = Traditional(row.Text);
+        }
+    }
+
+    private static bool ContainsHan(string s) { return Regex.IsMatch(s, @"[\u3400-\u9fff]"); }
+    private static bool ContainsKana(string s) { return Regex.IsMatch(s, @"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9d]"); }
+
+    private static string Traditional(string text)
+    {
+        const int ChineseTaiwan = 0x0404, ToTraditional = 0x04000000;
+        var result = new StringBuilder(text.Length * 2 + 1);
+        return LCMapString(ChineseTaiwan, ToTraditional, text, -1, result, result.Capacity) > 0 ?
+            result.ToString() : text;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern int LCMapString(int locale, int flags, string input, int length, StringBuilder buffer, int size);
+
+    private static string Language(string text, bool japaneseSong)
+    {
+        if (ContainsKana(text)) return "ja";
+        if (Regex.IsMatch(text, @"[\uac00-\ud7af]")) return "ko";
+        if (ContainsHan(text)) return japaneseSong ? "ja" : null;
+        return Regex.IsMatch(text, "[A-Za-z]") ? "en" : null;
+    }
+
+    internal static string[] TranslateBatch(string[] phrases, CancellationToken token, string language)
+    {
+        object obj = Json("https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + language +
+            "&tl=zh-TW&dt=t&dj=1&q=" + Escape(string.Join("\n", phrases)), token);
+        var chunks = Items(obj, "sentences");
+        var result = string.Concat(chunks.Select(x => Str(x, "trans"))).Trim().Split('\n');
+        return result.Length == phrases.Length ? result : null;
+    }
+
+    // Publish each batch back on the UI thread. Keep both the timing list and current
+    // line identity stable so an arriving translation cannot restart the transition.
+    internal async Task TranslateMissing(List<Line> rows, CancellationToken token,
+        Func<string[], CancellationToken, string, string[]> translate)
+    {
+        bool japanese = rows.Any(row => ContainsKana(row.Text));
+        int start = index < 0 || index >= rows.Count ? 0 : index;
+        var pending = rows.Skip(start).Concat(rows.Take(start))
+            .Where(x => x.Source != 0 && x.Chinese == null && x.Text.Length > 0 && x.Text.Length <= 300)
+            .GroupBy(x => x.Text).Take(200)
+            .GroupBy(group => Language(group.Key, japanese)).Where(batch => batch.Key != null);
+
+        int requests = 0;
+        foreach (var language in pending)
+        {
+            var groups = language.ToArray();
+            for (int i = 0; i < groups.Length;)
+            {
+                int first = i;
+                int length = 0;
+                while (i < groups.Length && i - first < 12 && length + groups[i].Key.Length <= 320)
+                    length += groups[i++].Key.Length + 1;
+                var batch = groups.Skip(first).Take(i - first).Select(x => x.Key).ToArray();
+                if (++requests > 30) return;
+                token.ThrowIfCancellationRequested();
+                string[] result;
+                try
+                {
+                    result = await Task.Run(() => translate(batch, token, language.Key), token);
+                }
+                catch (Exception ex)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!ServiceError(ex)) throw;
+                    return;
+                }
+                token.ThrowIfCancellationRequested();
+                // Do not shift later translations when a service merged or dropped rows.
+                if (result == null || result.Length != batch.Length) continue;
+                for (int j = 0; j < batch.Length; j++)
+                {
+                    string text = result[j].Trim();
+                    if (text == batch[j] || !ContainsHan(text)) continue;
+                    foreach (var line in groups[first + j]) line.Chinese = text;
+                }
+                Notify();
+            }
+        }
+    }
+}

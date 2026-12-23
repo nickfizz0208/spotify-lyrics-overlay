@@ -1,17 +1,20 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
-using System.Threading.Tasks;
 using System.Web.Script.Serialization;
-using System.Globalization;
 
 internal sealed partial class SyncedLyrics
 {
+    // Persisted indices. Zero on a loaded row means the user imported an LRC.
+    internal const int Automatic = 0, Lrclib = 1, NetEase = 2, QQMusic = 3, Kugou = 4;
     internal static readonly string[] Providers = { "自動", "LRCLIB", "網易雲音樂", "QQ 音樂", "酷狗音樂" };
+    internal const int OriginalOnly = 0, ExistingTranslation = 1, OnlineTranslation = 2;
     internal int Provider, Translation;
     internal bool Single;
 
@@ -24,17 +27,17 @@ internal sealed partial class SyncedLyrics
 
     private static object Field(object item, params string[] keys)
     {
-        foreach (string k in keys)
+        foreach (string key in keys)
         {
             var map = item as Dictionary<string, object>;
-            if (map == null || !map.TryGetValue(k, out item)) return null;
+            if (map == null || !map.TryGetValue(key, out item)) return null;
         }
         return item;
     }
 
     private static string Str(object item, params string[] keys)
     {
-        return Convert.ToString(Field(item, keys), CultureInfo.InvariantCulture);
+        return Convert.ToString(Field(item, keys), CultureInfo.InvariantCulture) ?? "";
     }
 
     private static object[] Items(object item, params string[] keys)
@@ -43,6 +46,8 @@ internal sealed partial class SyncedLyrics
     }
 
     private static string Escape(string value) { return Uri.EscapeDataString(value); }
+
+    internal delegate object Request(string url, CancellationToken token, string referer = null, object post = null);
 
     private static object Json(string url, CancellationToken token, string referer = null, object post = null)
     {
@@ -63,148 +68,156 @@ internal sealed partial class SyncedLyrics
                 req.Method = "POST";
                 req.ContentType = form ? "application/x-www-form-urlencoded" : "application/json";
                 req.ContentLength = data.Length;
-                using (var output = req.GetRequestStream()) output.Write(data,0,data.Length);
+                using (var output = req.GetRequestStream()) output.Write(data, 0, data.Length);
             }
-            using (var response = req.GetResponse())
+            using (var response = (HttpWebResponse)req.GetResponse())
             using (var input = response.GetResponseStream())
             using (var buffer = new MemoryStream())
             {
+                if (response.StatusCode != HttpStatusCode.OK || input == null)
+                    throw new InvalidDataException("無法取得歌詞服務回應。");
                 byte[] bytes = new byte[8192];
                 int count;
-                while ((count = input.Read(bytes,0,bytes.Length)) > 0)
+                while ((count = input.Read(bytes, 0, bytes.Length)) > 0)
                 {
                     token.ThrowIfCancellationRequested();
                     if (buffer.Length + count > serializer.MaxJsonLength) throw new InvalidDataException();
-                    buffer.Write(bytes,0,count);
+                    buffer.Write(bytes, 0, count);
                 }
                 return serializer.DeserializeObject(Encoding.UTF8.GetString(buffer.ToArray()));
             }
         }
     }
 
-    private static object QQ(string module, string method, object args, CancellationToken token)
+    private static object QQ(Request send, string module, string method, object args, CancellationToken token)
     {
-        var data = Json("https://u.y.qq.com/cgi-bin/musicu.fcg", token, "https://y.qq.com/",
-            new { comm = new {ct=19,cv=1845}, req = new { module, method, param = args } });
-        Console.WriteLine("LOOKUP QQ reply "+method+" status "+Str(data,"code")+"/"+Str(data,"req","code")+" count "+Items(data,"req","data","body","song","list").Length+" text "+Str(data,"req","data","lyric").Length+" trans "+Str(data,"req","data","trans").Length);
-        return Field(data,"req","data");
+        var data = send("https://u.y.qq.com/cgi-bin/musicu.fcg", token, "https://y.qq.com/",
+            new { comm = new { ct = 19, cv = 1845 }, req = new { module, method, param = args } });
+        return Field(data, "req", "data");
     }
 
     private static string Decode64(string value)
     {
-        return value.StartsWith("[") ? value : Encoding.UTF8.GetString(Convert.FromBase64String(value));
+        return value.StartsWith("[", StringComparison.Ordinal) ? value :
+            Encoding.UTF8.GetString(Convert.FromBase64String(value));
     }
 
-    internal static List<Line> ProviderLyrics(int source, Track track, CancellationToken token)
+    private static object[] SearchCatalog(int source, string query, CancellationToken token, Request send)
     {
-        if (source == 1) return Download(track,token);
-        string artist = ArtistSeparator.Split(track.Artist)[0].Trim();
-        string query = Escape(track.Title + " " + (ArtistKey(artist) == "sakanaction" ? "サカナクション" : artist));
-        object[] songs;
-        if (source == 2)
-            songs = Items(Json("https://music.163.com/api/cloudsearch/pc",token,"https://music.163.com/",
-                "type=1&limit=12&offset=0&s="+query),"result","songs");
-        else if (source == 3)
-            songs = Items(QQ("music.search.SearchCgiService","DoSearchForQQMusicDesktop",
-                new {num_per_page=12,page_num=1,query=Uri.UnescapeDataString(query),search_type=0},token),"body","song","list");
-        else
-            songs = Items(Json("https://mobiles.kugou.com/api/v3/search/song?format=json&page=1&pagesize=12&keyword="+query,token),"data","info");
-        foreach (var song in songs)
+        if (source == NetEase)
+            return Items(send("https://music.163.com/api/cloudsearch/pc", token, "https://music.163.com/",
+                "type=1&limit=12&offset=0&s=" + Escape(query)), "result", "songs");
+        if (source == QQMusic)
+            return Items(QQ(send, "music.search.SearchCgiService", "DoSearchForQQMusicDesktop",
+                new { num_per_page = 12, page_num = 1, query, search_type = 0 }, token), "body", "song", "list");
+        return Items(send("https://mobiles.kugou.com/api/v3/search/song?format=json&page=1&pagesize=12&keyword=" +
+            Escape(query), token), "data", "info");
+    }
+
+    private static double Duration(int source, object song)
+    {
+        string key = source == NetEase ? "dt" : source == QQMusic ? "interval" : "duration";
+        double duration;
+        if (!double.TryParse(Str(song, key), NumberStyles.Float, CultureInfo.InvariantCulture, out duration) ||
+            !(duration > 0) || double.IsInfinity(duration)) return 0;
+        return source == NetEase ? duration / 1000 : duration;
+    }
+
+    private static bool Matches(int source, object song, Track track, string artist)
+    {
+        string title = NormalizeMetadata(Str(song, source == Kugou ? "songname" : "name"));
+        if (title.Length == 0 || title != NormalizeMetadata(track.Title)) return false;
+        IEnumerable<string> artists = source == Kugou ? Str(song, "singername").Split('、', '&') :
+            Items(song, source == NetEase ? "ar" : "singer").Select(a => Str(a, "name"));
+        if (!artists.Any(a => ArtistKey(a) == ArtistKey(artist))) return false;
+        return track.Length <= 0 || Math.Abs(track.Length - Duration(source, song)) <= 3;
+    }
+
+    private static List<Line> ReadSong(int source, object song, string query, CancellationToken token, Request send)
+    {
+        string original, translation = "";
+        if (source == NetEase)
         {
-            if (NormalizeMetadata(Str(song,source==4?"songname":"name")) != NormalizeMetadata(track.Title)) continue;
-            var artists = source==4 ? Str(song,"singername").Split('、','&') :
-                Items(song,source==2?"ar":"singer").Select(a=>Str(a,"name"));
-            if (!artists.Any(a=>ArtistKey(a)==ArtistKey(artist))) continue;
-            double duration = Convert.ToDouble(Field(song,source==2?"dt":source==3?"interval":"duration"), CultureInfo.InvariantCulture);
-            if (source==2) duration /= 1000;
-            if (track.Length>0 && Math.Abs(track.Length-duration)>3) continue;
-            string original, translation = "";
-            if (source==2)
-            {
-                object obj = Json("https://music.163.com/api/song/lyric?lv=1&tv=1&id="+Escape(Str(song,"id")), token,"https://music.163.com/");
-                original = Str(obj,"lrc","lyric");
-                translation = Str(obj,"tlyric","lyric");
-            }
-            else if (source==3)
-            {
-                object obj = QQ("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",
-                    new {songMID=Str(song,"mid"),songID=0, trans=1, qrc=0, roma=0},token);
-                if (Str(obj,"lyric").Length==0)
-                    obj = QQ("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",
-                        new {songMID=Str(song,"mid"),songID=0},token);
-                original = Decode64(Str(obj,"lyric"));
-                translation = Decode64(Str(obj,"trans"));
-            }
-            else
-            {
-                object candidate = Items(Json("https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword="+query+
-                    "&hash="+Escape(Str(song,"hash")),token),"candidates").FirstOrDefault();
-                if (candidate==null) return null;
-                original = Decode64(Str(Json("https://lyrics.kugou.com/download?ver=1&client=pc&fmt=lrc&charset=utf8&id="+
-                    Escape(Str(candidate,"id"))+"&accesskey="+Escape(Str(candidate,"accesskey")),token),"content"));
-            }
-            var lines = Parse(original);
-            if (lines == null) return null;
-            // Credits with early timestamps should not displace the intro.
-            lines.RemoveAll(x=>x.Seconds<12 && System.Text.RegularExpressions.Regex.IsMatch(x.Text,
-                @"^(作词|作詞|作曲|编曲|編曲|翻译|翻譯|制作人|製作人|混音)\s*[:：]"));
-            if (!lines.Any(x=>x.Text.Length>0)) return null;
-            AttachTranslations(lines, Parse(translation));
-            return lines;
+            object data = send("https://music.163.com/api/song/lyric?lv=1&tv=1&id=" + Escape(Str(song, "id")),
+                token, "https://music.163.com/");
+            original = Str(data, "lrc", "lyric");
+            translation = Str(data, "tlyric", "lyric");
+        }
+        else if (source == QQMusic)
+        {
+            const string module = "music.musichallSong.PlayLyricInfo";
+            const string method = "GetPlayLyricInfo";
+            string mid = Str(song, "mid");
+            if (mid.Length == 0) return null;
+            object data = QQ(send, module, method,
+                new { songMID = mid, songID = 0, trans = 1, qrc = 0, roma = 0 }, token);
+            if (Str(data, "lyric").Length == 0 && data != null)
+                data = QQ(send, module, method, new { songMID = mid, songID = 0 }, token);
+            original = Decode64(Str(data, "lyric"));
+            try { translation = Decode64(Str(data, "trans")); }
+            catch (FormatException) { } // A broken translation should not suppress the original.
+        }
+        else
+        {
+            string hash = Str(song, "hash");
+            if (hash.Length == 0) return null;
+            object candidate = Items(send("https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=" +
+                Escape(query) + "&hash=" + Escape(hash), token), "candidates").FirstOrDefault();
+            if (candidate == null) return null;
+            original = Decode64(Str(send("https://lyrics.kugou.com/download?ver=1&client=pc&fmt=lrc&charset=utf8&id=" +
+                Escape(Str(candidate, "id")) + "&accesskey=" + Escape(Str(candidate, "accesskey")), token), "content"));
+        }
+        var lines = Parse(original);
+        if (lines == null) return null;
+        lines.RemoveAll(x => x.Seconds < 12 && Regex.IsMatch(x.Text,
+            @"^(作词|作詞|作曲|编曲|編曲|翻译|翻譯|制作人|製作人|混音)\s*[:：]"));
+        if (!lines.Any(x => x.Text.Length > 0)) return null;
+        AttachTranslations(lines, Parse(translation));
+        return lines;
+    }
+
+    internal static List<Line> ProviderLyrics(int source, Track track, CancellationToken token, Request send = null)
+    {
+        token.ThrowIfCancellationRequested();
+        if (source == Lrclib) return Download(track, token);
+        if (send == null) send = Json;
+        string artist = ArtistSeparator.Split(track.Artist)[0].Trim();
+        string query = track.Title + " " + (ArtistKey(artist) == "sakanaction" ? "サカナクション" : artist);
+        var candidates = SearchCatalog(source, query, token, send)
+            .Where(song => Matches(source, song, track, artist))
+            .OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).Take(2);
+        foreach (var song in candidates)
+        {
+            token.ThrowIfCancellationRequested();
+            var rows = ReadSong(source, song, query, token, send);
+            if (rows != null && (track.Length <= 0 || rows.Last().Seconds <= track.Length + 3)) return rows;
         }
         return null;
     }
 
-    internal static void AttachTranslations(List<Line> lines, List<Line> translated)
-    {
-        if (translated == null) return;
-        foreach (var row in translated)
-        {
-            int i = FindLine(lines,row.Seconds);
-            if (i+1<lines.Count && (i<0 || lines[i+1].Seconds-row.Seconds < row.Seconds-lines[i].Seconds)) i++;
-            if (i>=0 && Math.Abs(row.Seconds-lines[i].Seconds)<=0.35 && row.Text!=lines[i].Text &&
-                lines[i].Text.Length>0 && row.Text.Length>0)
-                lines[i].Chinese = Traditional(row.Text);
-        }
-    }
-
-    private static string Traditional(string text)
-    {
-        var result = new StringBuilder(text.Length*2+1);
-        return LCMapString(0x404,0x04000000,text,-1,result,result.Capacity)>0 ? result.ToString() : text;
-    }
-
-    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
-    private static extern int LCMapString(int locale,int flags,string input,int length,StringBuilder buffer,int size);
-
-    internal static string[] TranslateBatch(string[] phrases, CancellationToken token, string language="auto")
-    {
-        object obj = Json("https://translate.googleapis.com/translate_a/single?client=gtx&sl="+language+"&tl=zh-TW&dt=t&dj=1&q="+
-            Escape(string.Join("\n",phrases)),token);
-        var chunks = Items(obj,"sentences");
-        var result = string.Concat(chunks.Select(x=>Str(x,"trans"))).Trim().Split('\n');
-        return result.Length == phrases.Length ? result : null;
-    }
     private static string Compact(string text)
     {
-        return NormalizeMetadata(text).Replace(" ","");
+        return NormalizeMetadata(text).Replace(" ", "");
     }
 
+    // Only split a cue when an independently timed pair matches the original words in order.
+    // Keep the anchor of the first and the exact timestamp of the second from the same recording.
     internal static List<Line> Refine(List<Line> primary, List<Line> alternate)
     {
-        if (alternate==null) return primary;
-        var result=new List<Line>();
-        for (int i=0;i<primary.Count;i++)
+        if (alternate == null) return primary;
+        var result = new List<Line>();
+        for (int i = 0; i < primary.Count; i++)
         {
-            var row=primary[i];
-            double end=i+1<primary.Count ? primary[i+1].Seconds : row.Seconds+18;
-            int start=FindLine(alternate,row.Seconds+0.65);
-            if (start>=0 && start+1<alternate.Count && Math.Abs(alternate[start].Seconds-row.Seconds)<=0.65)
+            var row = primary[i];
+            double end = i + 1 < primary.Count ? primary[i + 1].Seconds : row.Seconds + 18;
+            int start = FindLine(alternate, row.Seconds + 0.65);
+            if (start >= 0 && start + 1 < alternate.Count && Math.Abs(alternate[start].Seconds - row.Seconds) <= 0.65)
             {
-                Line first=alternate[start], second=alternate[start+1];
-                if (second.Seconds<end-0.2 && second.Seconds-first.Seconds>=0.6 &&
-                    Compact(first.Text).Length>0 && Compact(second.Text).Length>0 &&
-                    Compact(first.Text+second.Text)==Compact(row.Text))
+                Line first = alternate[start], second = alternate[start + 1];
+                if ((result.Count == 0 || first.Seconds > result.Last().Seconds) &&
+                    second.Seconds < end - 0.2 && second.Seconds - first.Seconds >= 0.6 &&
+                    Compact(first.Text).Length > 0 && Compact(second.Text).Length > 0 &&
+                    Compact(first.Text + second.Text) == Compact(row.Text))
                 {
                     result.Add(first);
                     result.Add(second);
@@ -213,81 +226,64 @@ internal sealed partial class SyncedLyrics
             }
             result.Add(row);
         }
-        return result.Count==primary.Count ? primary : result;
+        return result.Count == primary.Count ? primary : result;
     }
 
     private static List<Line> ImproveTiming(List<Line> rows, Track track, CancellationToken token)
     {
-        if (rows[0].Source==4 || !rows.Any(x=>x.Text.Length>=10 && x.Text.Any(char.IsWhiteSpace))) return rows;
-        try { return Refine(rows,FromSource(4,track,token)); }
-        catch (Exception) { token.ThrowIfCancellationRequested(); return rows; }
+        if (rows[0].Source == Kugou || !rows.Where((row, i) => row.Text.Length >= 8 &&
+            (i + 1 < rows.Count ? rows[i + 1].Seconds : track.Length) - row.Seconds >= 7).Any()) return rows;
+        try { return Refine(rows, FromSource(Kugou, track, token)); }
+        catch (IOException) { return rows; }
+    }
+
+    internal static List<Line> SelectLyrics(int provider, int translation, Func<int, List<Line>> fetch)
+    {
+        if (provider != Automatic) return fetch(provider);
+        var order = translation == OriginalOnly ? new[] { Lrclib, NetEase, QQMusic, Kugou } :
+            new[] { NetEase, QQMusic, Lrclib, Kugou };
+        List<Line> original = null;
+        Exception failure = null;
+        foreach (int source in order)
+        {
+            try
+            {
+                var rows = fetch(source);
+                if (rows == null) continue;
+                if (translation == OriginalOnly || rows.Any(x => x.Chinese != null) || source == Lrclib) return rows;
+                if (original == null) original = rows;
+            }
+            catch (WebException ex) { failure = ex; }
+            catch (IOException ex) { failure = ex; }
+        }
+        if (original == null && failure != null) throw failure;
+        return original;
     }
 
     private List<Line> Fetch(Track track, CancellationToken token)
     {
-        int selected = Provider;
-        if (selected != 0) return FromSource(selected,track,token);
-        List<Line> original = null;
-        Exception failure = null;
-        foreach (int id in Translation == 0 ? new[]{1,2,3,4} : new[]{2,3,1,4})
-        {
-            try
-            {
-                var rows = FromSource(id,track,token);
-                if (rows == null) continue;
-                if (Translation == 0 || rows.Any(x=>x.Chinese!=null) || id==1) return rows;
-                if (original == null) original = rows;
-            }
-            catch (Exception ex)
-            {
-                token.ThrowIfCancellationRequested();
-                failure = ex;
-            }
-        }
-        if (original == null && failure != null)
-        {
-            if (failure is WebException) throw failure;
-            throw new IOException("查詢失敗",failure);
-        }
-        return original;
+        return SelectLyrics(Provider, Translation, id => FromSource(id, track, token));
+    }
+
+    private static bool ServiceError(Exception ex)
+    {
+        return ex is WebException || ex is IOException || ex is InvalidDataException || ex is FormatException ||
+            ex is ArgumentException || ex is InvalidOperationException || ex is TimeoutException || ex is OverflowException;
     }
 
     private static List<Line> FromSource(int id, Track track, CancellationToken token)
     {
-        List<Line> rows;
-        try { rows = ProviderLyrics(id, track, token); }
+        try
+        {
+            var rows = ProviderLyrics(id, track, token);
+            if (rows != null) foreach (var row in rows) row.Source = id;
+            return rows;
+        }
         catch (Exception ex)
         {
             token.ThrowIfCancellationRequested();
-            if (id==1) throw;
-            throw new IOException("歌詞服務回應異常",ex);
+            if (!ServiceError(ex) || (id == Lrclib && ex is WebException)) throw;
+            throw new IOException("歌詞服務回應異常", ex);
         }
-        if (rows != null) foreach (var row in rows) row.Source = id;
-        return rows;
-    }
-
-    private static List<Line> TranslateMissing(List<Line> original, CancellationToken token)
-    {
-        var copy = original.Select(x=>new Line { Seconds=x.Seconds, Text=x.Text, Chinese=x.Chinese, Source=x.Source }).ToList();
-        var groups = copy.Where(x=>x.Chinese==null && x.Text.Length<=300 &&
-            System.Text.RegularExpressions.Regex.IsMatch(x.Text,@"[A-Za-zぁ-ヿ가-힣]")).GroupBy(x=>x.Text).Take(200).ToArray();
-        for (int i=0; i<groups.Length;)
-        {
-            int start=i;
-            int length=0;
-            while (i<groups.Length && length<260 && i-start<14) length+=groups[i++].Key.Length;
-            token.ThrowIfCancellationRequested();
-            try
-            {
-                var batch = groups.Skip(start).Take(i-start).Select(x=>x.Key).ToArray();
-                string[] result = TranslateBatch(batch,token);
-                if (result==null) continue;
-                for (int j=0;j<result.Length;j++)
-                    if (result[j].Trim()!=batch[j])
-                        foreach (var line in groups[start+j]) line.Chinese=result[j].Trim();
-            }
-            catch (Exception) { token.ThrowIfCancellationRequested(); break; }
-        }
-        return copy;
     }
 }

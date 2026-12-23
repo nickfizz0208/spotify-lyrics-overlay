@@ -629,18 +629,22 @@ internal static class OverlayUpdateTests
                 Console.WriteLine("LOOKUP QQ "+(qq==null?"unavailable":qq.Count+" rows, translated "+qq.Count(x=>x.Chinese!=null)));
             }
             catch (Exception ex) { Console.WriteLine("LOOKUP unavailable "+ex.GetType()); }
-            foreach (var example in new[]{
-                new[]{"en","Good morning","Where is the station?","The sun shines brightly."},
-                new[]{"ja","こんにちは","次の駅で降ります","朝の空は青いです"},
-                new[]{"ko","안녕하세요","여기는 역입니다","오늘 날씨가 좋아요"}})
+            var samples = SyncedLyrics.Parse("[00:01]Good morning\n[00:04]こんにちは\n[00:07]안녕하세요\n" +
+                "[00:10]Where is the station?\n[00:13]次の駅で降ります\n[00:16]여기는 역입니다");
+            foreach (var line in samples) line.Source = SyncedLyrics.Lrclib;
+            var engine = new SyncedLyrics { Translation = SyncedLyrics.OnlineTranslation };
+            engine.TranslateMissing(samples, CancellationToken.None, SyncedLyrics.TranslateBatch).GetAwaiter().GetResult();
+            Console.WriteLine("TRANSLATE mixed " + string.Join(" / ", samples.Select(x => x.Chinese)));
+            try
             {
-                try
-                {
-                    var batch=SyncedLyrics.TranslateBatch(example.Skip(1).ToArray(),CancellationToken.None,example[0]);
-                    Console.WriteLine("TRANSLATE "+example[0]+" "+(batch==null?"no match":string.Join(" / ",batch)));
-                }
-                catch (Exception ex) { Console.WriteLine("TRANSLATE error "+ex.GetType()+" "+ex.Message.Substring(0,Math.Min(80,ex.Message.Length))); }
+                var test = Sample("夜の踊り子", 86, DateTimeOffset.UtcNow, 302);
+                test.Artist = "魚韻";
+                test.Album = "";
+                var source = new SyncedLyrics();
+                source.ApplyTrack(test).GetAwaiter().GetResult();
+                Console.WriteLine("LOOKUP timing " + string.Join(",", source.Lines.Where(x => x.Seconds>85 && x.Seconds<110).Select(x => x.Seconds)));
             }
+            catch (Exception ex) { Console.WriteLine("LOOKUP unavailable " + ex.GetType()); }
         }
         var bilingual = SyncedLyrics.Parse("[00:00]Hello\n[00:02]おはよう\n[00:05]안녕하세요");
         SyncedLyrics.AttachTranslations(bilingual,SyncedLyrics.Parse("[00:00.12]你好\n[00:03]錯位\n[00:05]早安"));
