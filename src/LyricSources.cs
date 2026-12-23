@@ -86,7 +86,6 @@ internal sealed partial class SyncedLyrics
     {
         var data = Json("https://u.y.qq.com/cgi-bin/musicu.fcg", token, "https://y.qq.com/",
             new { comm = new {ct=19,cv=1845}, req = new { module, method, param = args } });
-        Console.WriteLine("PROBE QQ "+method+" "+Str(data,"code")+" "+Str(data,"req","code")+" "+Items(data,"req","data","body","song","list").Length+" "+Str(data,"req","data","lyric").Length);
         return Field(data,"req","data");
     }
 
@@ -111,7 +110,6 @@ internal sealed partial class SyncedLyrics
             songs = Items(Json("https://mobiles.kugou.com/api/v3/search/song?format=json&page=1&pagesize=12&keyword="+query,token),"data","info");
         foreach (var song in songs)
         {
-            if (source==3) Console.WriteLine("PROBE QQ row "+Str(song,"name")+" "+Str(song,"interval")+" "+Str(Items(song,"singer").FirstOrDefault(),"name"));
             if (NormalizeMetadata(Str(song,source==4?"songname":"name")) != NormalizeMetadata(track.Title)) continue;
             var artists = source==4 ? Str(song,"singername").Split('、','&') :
                 Items(song,source==2?"ar":"singer").Select(a=>Str(a,"name"));
@@ -129,7 +127,7 @@ internal sealed partial class SyncedLyrics
             else if (source==3)
             {
                 object obj = QQ("music.musichallSong.PlayLyricInfo","GetPlayLyricInfo",
-                    new {songMID=Str(song,"mid"),songID=0},token);
+                    new {songMID=Str(song,"mid"),songID=0, trans=1, qrc=0, roma=0},token);
                 original = Decode64(Str(obj,"lyric"));
                 translation = Decode64(Str(obj,"trans"));
             }
@@ -143,6 +141,10 @@ internal sealed partial class SyncedLyrics
             }
             var lines = Parse(original);
             if (lines == null) return null;
+            // Credits with early timestamps should not displace the intro.
+            lines.RemoveAll(x=>x.Seconds<12 && System.Text.RegularExpressions.Regex.IsMatch(x.Text,
+                @"^(作词|作詞|作曲|编曲|編曲|翻译|翻譯|制作人|製作人|混音)\s*[:：]"));
+            if (!lines.Any(x=>x.Text.Length>0)) return null;
             AttachTranslations(lines, Parse(translation));
             return lines;
         }

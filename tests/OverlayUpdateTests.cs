@@ -619,20 +619,21 @@ internal static class OverlayUpdateTests
 
     private static void CheckLoadedLyrics()
     {
-        try {
-            var song = new SyncedLyrics.Track {Title="夜の踊り子", Artist="魚韻",Duration=302};
-            var original = SyncedLyrics.ProviderLyrics(1,song,CancellationToken.None);
-            var precise = SyncedLyrics.ProviderLyrics(4,song,CancellationToken.None);
-            var aligned = SyncedLyrics.Refine(original,precise);
-            Console.WriteLine("PROBE corrected "+string.Join(",",aligned.Where(x=>x.Seconds>85 && x.Seconds<110).Select(x=>x.Seconds)));
-            foreach (int id in new[]{3}) {
-                var found = SyncedLyrics.ProviderLyrics(id,new SyncedLyrics.Track {Title="Shape of You",Artist="Ed Sheeran",Duration=234},CancellationToken.None);
-                Console.WriteLine("PROBE "+id+" "+(found==null?"miss":found.Count+" translated "+found.Count(x=>x.Chinese!=null)));
+        if (Environment.GetEnvironmentVariable("GITHUB_HEAD_REF")=="feature/lyrics-language")
+        {
+            try
+            {
+                var token=CancellationToken.None;
+                var trackToCheck=new SyncedLyrics.Track { Title="Shape of You",Artist="Ed Sheeran",Duration=234 };
+                var qq=SyncedLyrics.ProviderLyrics(3,trackToCheck,token);
+                Console.WriteLine("LOOKUP QQ "+(qq==null?"unavailable":qq.Count+" rows, translated "+qq.Count(x=>x.Chinese!=null)));
+                var batch=SyncedLyrics.TranslateBatch(new[]{"Good morning","こんにちは","안녕하세요"},token);
+                Console.WriteLine("TRANSLATE "+(batch!=null && batch.All(x=>x.Any(c=>c>='一' && c<='鿿'))));
             }
-        } catch(Exception e){Console.WriteLine("PROBE "+e.GetType());}
+            catch (Exception ex) { Console.WriteLine("LOOKUP unavailable "+ex.GetType()); }
+        }
         var bilingual = SyncedLyrics.Parse("[00:00]Hello\n[00:02]おはよう\n[00:05]안녕하세요");
         SyncedLyrics.AttachTranslations(bilingual,SyncedLyrics.Parse("[00:00.12]你好\n[00:03]錯位\n[00:05]早安"));
-        Console.WriteLine("PROBE alignment "+string.Join("|",bilingual.Select(x=>x.Chinese)));
         Assert(bilingual[0].Chinese=="你好" && bilingual[1].Chinese==null && bilingual[2].Chinese=="早安",
             "align translations by timestamps without shifting across missing rows");
         var display = new SyncedLyrics();
