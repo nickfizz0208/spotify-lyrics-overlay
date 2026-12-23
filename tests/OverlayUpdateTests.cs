@@ -625,7 +625,7 @@ internal static class OverlayUpdateTests
             var precise = SyncedLyrics.ProviderLyrics(4,song,CancellationToken.None);
             var aligned = SyncedLyrics.Refine(original,precise);
             Console.WriteLine("PROBE corrected "+string.Join(",",aligned.Where(x=>x.Seconds>85 && x.Seconds<110).Select(x=>x.Seconds)));
-            foreach (int id in new[]{2,3,4}) {
+            foreach (int id in new[]{3}) {
                 var found = SyncedLyrics.ProviderLyrics(id,new SyncedLyrics.Track {Title="Shape of You",Artist="Ed Sheeran",Duration=234},CancellationToken.None);
                 Console.WriteLine("PROBE "+id+" "+(found==null?"miss":found.Count+" translated "+found.Count(x=>x.Chinese!=null)));
             }

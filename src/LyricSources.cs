@@ -84,8 +84,10 @@ internal sealed partial class SyncedLyrics
 
     private static object QQ(string module, string method, object args, CancellationToken token)
     {
-        return Field(Json("https://u.y.qq.com/cgi-bin/musicu.fcg", token, "https://y.qq.com/",
-            new { comm = new {ct=19,cv=1845}, req = new { module, method, param = args } }), "req","data");
+        var data = Json("https://u.y.qq.com/cgi-bin/musicu.fcg", token, "https://y.qq.com/",
+            new { comm = new {ct=19,cv=1845}, req = new { module, method, param = args } });
+        Console.WriteLine("PROBE QQ "+method+" "+Str(data,"code")+" "+Str(data,"req","code")+" "+Items(data,"req","data","body","song","list").Length+" "+Str(data,"req","data","lyric").Length);
+        return Field(data,"req","data");
     }
 
     private static string Decode64(string value)
@@ -109,6 +111,7 @@ internal sealed partial class SyncedLyrics
             songs = Items(Json("https://mobiles.kugou.com/api/v3/search/song?format=json&page=1&pagesize=12&keyword="+query,token),"data","info");
         foreach (var song in songs)
         {
+            if (source==3) Console.WriteLine("PROBE QQ row "+Str(song,"name")+" "+Str(song,"interval")+" "+Str(Items(song,"singer").FirstOrDefault(),"name"));
             if (NormalizeMetadata(Str(song,source==4?"songname":"name")) != NormalizeMetadata(track.Title)) continue;
             var artists = source==4 ? Str(song,"singername").Split('、','&') :
                 Items(song,source==2?"ar":"singer").Select(a=>Str(a,"name"));
