@@ -93,6 +93,7 @@ using System.Reflection;
         if (!$finished) { $testProcess.Kill() }
         Get-Content -Encoding UTF8 -LiteralPath $testLog,$testErrors
         if (!$finished) { throw 'Updater tests timed out.' }
+        if (!(Select-String -Quiet -Path $testLog -Pattern '^Assertions: [1-9][0-9]*$')) { throw 'Tests did not reach the assertion summary.' }
         if ($testProcess.ExitCode) { throw "Updater tests failed with exit code $($testProcess.ExitCode)." }
     }
 

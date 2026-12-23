@@ -85,7 +85,7 @@ internal sealed partial class SyncedLyrics
     private static object QQ(string module, string method, object args, CancellationToken token)
     {
         return Field(Json("https://u.y.qq.com/cgi-bin/musicu.fcg", token, "https://y.qq.com/",
-            new { req = new { module, method, param = args } }), "req","data");
+            new { comm = new {ct=19,cv=1845}, req = new { module, method, param = args } }), "req","data");
     }
 
     private static string Decode64(string value)
@@ -162,7 +162,7 @@ internal sealed partial class SyncedLyrics
     private static string Traditional(string text)
     {
         var result = new StringBuilder(text.Length*2+1);
-        return LCMapString(0x404,0x04000000,text,text.Length,result,result.Capacity)>0 ? result.ToString() : text;
+        return LCMapString(0x404,0x04000000,text,-1,result,result.Capacity)>0 ? result.ToString() : text;
     }
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
