@@ -61,6 +61,8 @@ internal sealed class SyncedLyrics
     internal event Action Changed;
     internal bool HasLyrics { get { return Lines != null; } }
     internal bool HasTrack { get { return activeTrack != null; } }
+    internal string Title { get { return title; } }
+    internal string Artist { get { return artist; } }
     internal string TrackKey { get { return activeTrack; } }
     internal string Status
     {

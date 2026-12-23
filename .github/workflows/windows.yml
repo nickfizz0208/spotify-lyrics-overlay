@@ -64,6 +64,7 @@ jobs:
             dist/SHA256SUMS.txt
             dist/release-notes.md
             dist/VERSION
+            dist/tray-menu.png
           if-no-files-found: error
 
   release:

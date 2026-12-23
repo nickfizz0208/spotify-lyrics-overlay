@@ -1,0 +1,179 @@
+using System;
+using System.ComponentModel;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+// Keep the native menu for keyboard navigation, hit testing and submenu placement.
+internal sealed class TrayMenu : ContextMenuStrip
+{
+    private readonly ToolStripLabel header = new ToolStripLabel { AutoToolTip = false };
+    internal readonly ToolStripMenuItem OverlayControls = new ToolStripMenuItem("浮窗控制");
+    internal readonly ToolStripMenuItem Settings = new ToolStripMenuItem("設定");
+    internal readonly ToolStripMenuItem Update = new ToolStripMenuItem("檢查更新");
+    internal readonly ToolStripMenuItem Resync = new ToolStripMenuItem("重新同步歌詞");
+    internal readonly ToolStripMenuItem Quit = new ToolStripMenuItem("結束（v" + OverlayRelease.CurrentVersion + "）");
+    private MenuRenderer theme;
+
+    internal TrayMenu()
+    {
+        ShowItemToolTips = true;
+        Items.AddRange(new ToolStripItem[] { header, OverlayControls, Settings, Update, Resync, Quit });
+        SetStatus(null, null, "等待 Spotify 播放");
+    }
+
+    internal void SetStatus(string song, string artist, string status)
+    {
+        string title = string.IsNullOrWhiteSpace(song) ? "Spotify 歌詞浮窗" : song;
+        string detail = string.IsNullOrWhiteSpace(artist) ? status : status + " · " + artist;
+        if (header.Text == title && header.AccessibleDescription == detail) return;
+        header.Text = title;
+        header.AccessibleName = title;
+        header.AccessibleDescription = detail;
+        header.ToolTipText = title + Environment.NewLine + detail;
+        header.Invalidate();
+    }
+
+    protected override void OnOpening(CancelEventArgs e)
+    {
+        base.OnOpening(e);
+        if (!e.Cancel) ApplyScale(CursorDpi());
+    }
+
+    internal void ApplyScale(int dpi)
+    {
+        if (theme != null && theme.Dpi == dpi) return;
+        MenuRenderer previous = theme;
+        theme = new MenuRenderer(dpi);
+        theme.Style(this, 168);
+        if (previous != null) previous.Dispose();
+    }
+
+    private static int CursorDpi()
+    {
+        // NotifyIcon menus may open on a different monitor from the overlay.
+        uint x, y;
+        IntPtr monitor = MonitorFromPoint(Cursor.Position, 2);
+        if (GetDpiForMonitor(monitor, 0, out x, out y) == 0 && x > 0) return (int)x;
+        using (var screen = Graphics.FromHwnd(IntPtr.Zero)) return (int)screen.DpiX;
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point point, uint flags);
+    [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing && theme != null) { theme.Dispose(); theme = null; }
+    }
+
+    private sealed class MenuRenderer : ToolStripRenderer, IDisposable
+    {
+        private static readonly Color Surface = Color.FromArgb(34, 34, 34);
+        private static readonly Color Hover = Color.FromArgb(54, 54, 54);
+        private static readonly Color Ink = Color.FromArgb(244, 244, 244);
+        private static readonly Color Muted = Color.FromArgb(190, 190, 190);
+        private static readonly Color Rule = Color.FromArgb(72, 72, 72);
+        private const TextFormatFlags Line = TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine |
+            TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        private readonly Font normal, bold, small;
+        internal readonly int Dpi;
+
+        internal MenuRenderer(int dpi)
+        {
+            Dpi = dpi;
+            normal = new Font("Microsoft JhengHei UI", Px(12), FontStyle.Regular, GraphicsUnit.Pixel);
+            bold = new Font(normal, FontStyle.Bold);
+            small = new Font(normal.FontFamily, Px(11), FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        private int Px(int value) { return (value * Dpi + 48) / 96; }
+
+        internal void Style(ToolStripDropDownMenu menu, int width)
+        {
+            menu.SuspendLayout();
+            menu.AutoSize = false;
+            menu.ShowCheckMargin = menu.ShowImageMargin = false;
+            menu.Font = normal;
+            menu.Renderer = this;
+            menu.BackColor = Surface;
+            menu.ForeColor = Ink;
+            int height = 0;
+            foreach (ToolStripItem item in menu.Items)
+            {
+                item.AutoSize = false;
+                item.Margin = Padding.Empty;
+                int row = Px(item is ToolStripLabel ? 66 : 32);
+                item.Size = new Size(Px(width) - menu.Padding.Horizontal, row);
+                height += row;
+                var command = item as ToolStripMenuItem;
+                if (command != null && command.HasDropDownItems)
+                    Style((ToolStripDropDownMenu)command.DropDown,
+                        menu is TrayMenu ? 168 : 104);
+            }
+            menu.Size = new Size(Px(width), height + menu.Padding.Vertical);
+            menu.ResumeLayout(true);
+        }
+
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            e.Graphics.Clear(Surface);
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.Enabled || !(e.Item.Selected || e.Item.Pressed)) return;
+            var box = new Rectangle(Px(4), Px(1), e.ToolStrip.Width - Px(8), e.Item.Height - Px(2));
+            using (var brush = new SolidBrush(Hover)) e.Graphics.FillRectangle(brush, box);
+        }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            ToolStripItem item = e.Item;
+            int inset = Px(12) - item.Bounds.Left;
+            int width = e.ToolStrip.Width - Px(24);
+            if (item is ToolStripLabel)
+            {
+                TextRenderer.DrawText(e.Graphics, item.Text, bold, new Rectangle(inset, Px(8), width, Px(22)), Ink, Line);
+                TextRenderer.DrawText(e.Graphics, item.AccessibleDescription, small,
+                    new Rectangle(inset, Px(33), width, Px(19)), Muted, Line);
+                using (var pen = new Pen(Rule))
+                    e.Graphics.DrawLine(pen, Px(6) - item.Bounds.Left, Px(62), item.Width - Px(4), Px(62));
+                return;
+            }
+            var command = (ToolStripMenuItem)item;
+            if (command.Checked || command.HasDropDownItems) width -= Px(16);
+            TextRenderer.DrawText(e.Graphics, command.Text, normal, new Rectangle(inset, 0, width, item.Height),
+                item.Enabled ? Ink : Muted, Line);
+            if (!command.Checked) return;
+            int x = e.ToolStrip.Width - Px(19), y = item.Height / 2;
+            using (var pen = new Pen(Ink, 1.4f * Dpi / 96))
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.DrawLines(pen, new[] { new Point(x - Px(4), y), new Point(x - Px(1), y + Px(3)),
+                    new Point(x + Px(5), y - Px(4)) });
+            }
+        }
+
+        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+        {
+            int x = e.Item.Owner.Width - Px(15), y = e.Item.Height / 2;
+            using (var pen = new Pen(Muted, Dpi / 96f))
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.DrawLines(pen, new[] { new Point(x, y - Px(4)), new Point(x + Px(4), y),
+                    new Point(x, y + Px(4)) });
+            }
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) { }
+
+        public void Dispose()
+        {
+            normal.Dispose();
+            bold.Dispose();
+            small.Dispose();
+        }
+    }
+}

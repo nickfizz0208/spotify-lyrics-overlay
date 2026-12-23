@@ -51,6 +51,7 @@ using System.Reflection;
         'src\SpotifyTimeline.cs'
         'src\PlacementGuide.cs'
         'src\UpdateUi.cs'
+        'src\TrayMenu.cs'
     )
     $icon = @(
         '/win32icon:src\SpotifyLyricsOverlay.ico'
@@ -89,7 +90,7 @@ using System.Reflection;
         $testProcess = Start-Process -FilePath (Resolve-Path -LiteralPath $testExe).Path -ArgumentList $testArgs -PassThru -NoNewWindow -RedirectStandardOutput $testLog -RedirectStandardError $testErrors
         $finished = $testProcess.WaitForExit(150000)
         if (!$finished) { $testProcess.Kill() }
-        Get-Content -LiteralPath $testLog,$testErrors
+        Get-Content -Encoding UTF8 -LiteralPath $testLog,$testErrors
         if (!$finished) { throw 'Updater tests timed out.' }
         if ($testProcess.ExitCode) { throw "Updater tests failed with exit code $($testProcess.ExitCode)." }
     }

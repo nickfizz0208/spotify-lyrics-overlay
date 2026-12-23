@@ -674,17 +674,128 @@ internal static class OverlayUpdateTests
             LyricsFrame.FadeAlpha(fadingOut, 255, 0.5) > fadingOut, "resume during fade-out without flashing");
     }
 
+    private static void CheckTrayMenu()
+    {
+        RunWindowsForms(async delegate
+        {
+            using (var menu = new TrayMenu())
+            using (var tray = new NotifyIcon { Text = "Spotify 歌詞浮窗" })
+            using (var updates = new DesktopUpdates(tray, menu, delegate { }))
+            {
+                menu.OverlayControls.DropDownItems.Add("隱藏浮窗");
+                menu.SetStatus("忘れられないの", "魚韻", "背景歌詞同步中");
+                menu.Show(new System.Drawing.Point(30, 30));
+                await Task.Delay(50);
+                Assert(menu.Visible && !menu.ShowImageMargin && menu.Items.Count == 6 &&
+                    menu.Items[0].ToolTipText.Contains("魚韻") && menu.Items[0].Text == "忘れられないの",
+                    "a compact tray menu opens with a two-line song header and five commands");
+                Assert(menu.Quit.Text.Contains("v" + OverlayRelease.CurrentVersion) &&
+                    menu.Settings.DropDownItems.Cast<ToolStripItem>().Any(i => i.Text == "開機自動啟動"),
+                    "the exit row uses the running version and startup is under settings");
+                foreach (int dpi in new[] { 96, 120, 144, 192, 96 })
+                {
+                    menu.ApplyScale(dpi);
+                    menu.PerformLayout();
+                    Console.WriteLine("Tray {0} DPI: {1}, header {2}, last row {3}", dpi,
+                        menu.Size, menu.Items[0].Bounds, menu.Quit.Bounds);
+                    Assert(menu.Width == 168 * dpi / 96 && menu.Quit.Height == 32 * dpi / 96 &&
+                        menu.Quit.Bounds.Bottom <= menu.Height && menu.Quit.Bounds.Top >= menu.Resync.Bounds.Bottom,
+                        "tray rows stay inside the menu at " + dpi + " DPI");
+                }
+                using (var bitmap = new System.Drawing.Bitmap(menu.Width, menu.Height))
+                {
+                    menu.DrawToBitmap(bitmap, menu.ClientRectangle);
+                    Assert(bitmap.GetPixel(6, 6).R == 34, "the rendered menu uses the charcoal background");
+                    if (Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") == "pull_request")
+                        bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tray-menu.png"),
+                            System.Drawing.Imaging.ImageFormat.Png);
+                }
+                int width = menu.Width;
+                string longTitle = new string('測', 120) + " & Duo";
+                menu.SetStatus(longTitle, "Artist", "播放已暫停");
+                Assert(menu.Width == width && menu.Items[0].ToolTipText.Contains(longTitle),
+                    "long titles keep their full tooltip without widening the menu");
+                menu.Settings.ShowDropDown();
+                Assert(menu.Settings.DropDown.Visible && menu.Settings.DropDown.BackColor == menu.BackColor,
+                    "nested settings use the same dark menu");
+                menu.Close();
+            }
+        });
+    }
+
+    private static void CheckDownloadNotification()
+    {
+        RunWindowsForms(async delegate
+        {
+            var release = OverlayRelease.ParseRelease(ApiResult("v65534.0.0", false, false), OverlayRelease.CurrentVersion);
+            string notice = "";
+            int attempts = 0, exits = 0;
+            using (var finish = new ManualResetEventSlim())
+            using (var menu = new TrayMenu())
+            using (var tray = new NotifyIcon())
+            using (var updates = new DesktopUpdates(tray, menu, () => exits++, () => release,
+                (version, progress) =>
+                {
+                    Interlocked.Increment(ref attempts);
+                    progress(42);
+                    if (!finish.Wait(5000)) throw new TimeoutException();
+                    throw new IOException("test failure");
+                }, (title, message) => notice = title + message))
+            {
+                await updates.Check(true);
+                var dialog = Application.OpenForms.OfType<UpdateDialog>().Single();
+                var install = dialog.Controls.Find("InstallUpdate", true).OfType<Button>().Single();
+                try
+                {
+                    install.PerformClick();
+                    Assert(!dialog.Visible && updates.IsApplying && !menu.Quit.Enabled &&
+                        notice.Contains("正在下載版本 65534.0.0") && notice.Contains("自動重新啟動"),
+                        "confirmation hides the dialog and requests a native download notification");
+                    for (int i = 0; i < 100 && !menu.Update.Text.Contains("42%"); i++) await Task.Delay(20);
+                    menu.Update.PerformClick();
+                    Assert(dialog.Visible && menu.Update.Text.Contains("42%") && attempts == 1,
+                        "the tray opens ongoing progress without starting another download");
+                    dialog.Close();
+                    Assert(!dialog.Visible && !dialog.IsDisposed && updates.IsApplying,
+                        "closing the progress window keeps the update running");
+                }
+                finally { finish.Set(); }
+                for (int i = 0; i < 100 && updates.IsApplying; i++) await Task.Delay(20);
+                Assert(dialog.Visible && ContainsText(dialog, "test failure") && install.Enabled &&
+                    menu.Quit.Enabled && menu.Update.Text.Contains(release.Tag) && exits == 0,
+                    "show a failed background update and restore retry and exit controls");
+            }
+        });
+    }
+
+    private static void ProbeCatalog()
+    {
+        // Report only public track metadata, never lyric text.
+        foreach (string title in new[] { "忘れられないの", "Wasurerarenaino", "新宝島" })
+        {
+            try
+            {
+                var results = SyncedLyrics.Get<SyncedLyrics.Record[]>("/search?track_name=" + Uri.EscapeDataString(title));
+                Console.WriteLine("Catalog {0}: {1} records", title, results.Length);
+                foreach (var row in results.Take(12))
+                    Console.WriteLine("Catalog {0} / {1} / {2}, seconds {3}, timed {4}",
+                        row.trackName, row.artistName, row.albumName, row.duration,
+                        !string.IsNullOrWhiteSpace(row.syncedLyrics));
+            }
+            catch (Exception ex) { Console.WriteLine("Catalog unavailable: " + ex.Message); break; }
+        }
+    }
+
     private static void CheckUpdateFeedback()
     {
         RunWindowsForms(async delegate
         {
             int lookups = 0;
             using (var releaseLookup = new ManualResetEventSlim())
-            using (var menu = new ContextMenuStrip())
-            using (var tray = new NotifyIcon { ContextMenuStrip = menu })
+            using (var menu = new TrayMenu())
+            using (var tray = new NotifyIcon())
             {
-                menu.Items.Add("結束");
-                using (var updates = new DesktopUpdates(tray, delegate { }, delegate
+                using (var updates = new DesktopUpdates(tray, menu, delegate { }, delegate
                 {
                     int attempt = Interlocked.Increment(ref lookups);
                     if (attempt == 1)
@@ -745,22 +856,21 @@ internal static class OverlayUpdateTests
             int notices = 0;
             const string tag = "v65534.0.0";
             var release = OverlayRelease.ParseRelease(ApiResult(tag, false, false), OverlayRelease.CurrentVersion);
-            using (var menu = new ContextMenuStrip())
-            using (var tray = new NotifyIcon { Text = "Spotify 歌詞浮窗", ContextMenuStrip = menu })
+            using (var menu = new TrayMenu())
+            using (var tray = new NotifyIcon { Text = "Spotify 歌詞浮窗" })
             {
-                menu.Items.Add("結束");
-                using (var updates = new DesktopUpdates(tray, delegate { }, () => release,
+                using (var updates = new DesktopUpdates(tray, menu, delegate { }, () => release,
                     notify: (title, message) => notices++, isFullscreen: () => true))
                 {
                     await updates.Check(false);
-                    var entry = menu.Items.Cast<ToolStripItem>().Single(item => item.Text == "有新版本 " + tag);
+                    var entry = menu.Items.Cast<ToolStripItem>().Single(item => item.Text == "立即更新  " + tag);
                     Assert(notices == 0 && entry.Available && tray.Text.Contains(tag),
                         "keep an update entry even when popup delivery is delayed");
                     entry.PerformClick();
                     var dialog = Application.OpenForms.OfType<UpdateDialog>().Single();
                     Assert(ContainsText(dialog, tag), "open the detected version directly from the tray entry");
                     dialog.Close();
-                    Assert(entry.Available, "keep the update entry after closing the dialog");
+                    Assert(entry.Available && entry.Text.Contains(tag), "keep the update entry after closing the dialog");
                 }
             }
         });
@@ -802,6 +912,7 @@ internal static class OverlayUpdateTests
     [STAThread]
     private static int Main(string[] args)
     {
+        Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-lyrics")
         {
@@ -812,11 +923,10 @@ internal static class OverlayUpdateTests
         {
             RunWindowsForms(async delegate
             {
-                using (var menu = new ContextMenuStrip())
-                using (var tray = new NotifyIcon { ContextMenuStrip = menu })
+                using (var menu = new TrayMenu())
+                using (var tray = new NotifyIcon())
                 {
-                    menu.Items.Add("結束");
-                    using (var updates = new DesktopUpdates(tray, delegate { }))
+                    using (var updates = new DesktopUpdates(tray, menu, delegate { }))
                     {
                         await updates.Check(true);
                         var status = Application.OpenForms.OfType<UpdateDialog>().Single();
@@ -836,7 +946,10 @@ internal static class OverlayUpdateTests
             CheckReplace(folder, windows);
             if (windows)
             {
+                if (Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") == "pull_request") ProbeCatalog();
                 CheckAllLyrics();
+                CheckTrayMenu();
+                CheckDownloadNotification();
                 CheckUpdateFeedback();
                 CheckPendingNotification();
                 CheckWindows(args[0]);
