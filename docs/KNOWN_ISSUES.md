@@ -68,7 +68,7 @@
 
 ### L07　YouTube Music 及瀏覽器播放的辨識有限
 
-**條件與影響。** Windows 媒體工作階段只提供播放程式的識別碼，不提供網址。YouTube Music PWA 以工作階段識別碼中的 `_crx_cinhimbnkk` 辨識（Windows 11 的 Chrome 實測為 `Chrome._crx_cinhimbnkkghhklpknlkffjgod`，與瀏覽器分頁的 `Chrome` 分開回報），電腦版以識別碼中的 `youtube-music`、`th-ch.` 等字樣辨識。同一個瀏覽器的所有分頁只回報一個工作階段，無法分辨是 YouTube Music、一般 YouTube 影片或其他網站，後開始播放的分頁會取代前一個，所以「讀取瀏覽器播放」預設關閉，開啟後由使用者自行承擔誤判。Firefox 的識別碼依安裝而不同，可能無法辨識。
+**條件與影響。** Windows 媒體工作階段只提供播放程式的識別碼，不提供網址。YouTube Music PWA 以工作階段識別碼中的 `_crx_cinhimbnkk` 辨識（Windows 11 的 Chrome 實測為 `Chrome._crx_cinhimbnkkghhklpknlkffjgod`，與瀏覽器分頁的 `Chrome` 分開回報），電腦版以識別碼中的 `youtube-music`、`th-ch.` 等字樣辨識。同一個瀏覽器的所有分頁只回報一個工作階段，無法分辨是 YouTube Music、一般 YouTube 影片或其他網站，後開始播放的分頁會取代前一個。「讀取瀏覽器播放」預設開啟，一般影片可能被誤當成歌曲，不需要時可在設定關閉。播放中的 App 優先於分頁。Firefox 的識別碼依安裝而不同，可能無法辨識。
 
 **處理。** 影片標題只清理明顯的「Official」、「MV」、「Lyrics」、「- YouTube」及「- Topic」等字樣。「歌手 - 歌名」只在前段與頻道名相同時才去掉，避免把翻唱者或其他資訊當成歌手。清理後仍查無歌詞時，可匯入 LRC 或手選來源。播放中的 App 優先於瀏覽器分頁。Chrome 的 PWA 已實測可與分頁影片並存。Edge 安裝的 PWA 是否使用相同識別碼、th-ch 用戶端的識別碼，**待確認**。
 

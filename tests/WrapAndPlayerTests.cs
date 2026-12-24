@@ -202,6 +202,14 @@ internal static partial class OverlayUpdateTests
             SyncedLyrics.SessionRank(SyncedLyrics.SpotifyPlayer, true, false),
             "playback keys stay on the player whose lyrics are shown");
 
+        var fresh = new SyncedLyrics();
+        Assert(fresh.Translation == SyncedLyrics.OriginalOnly && !fresh.IncludeBrowsers && fresh.Karaoke && fresh.Provider == 0,
+            "the lyric engine itself keeps neutral defaults");
+        Overlay.ApplyDefaults(fresh);
+        Assert(fresh.Translation == SyncedLyrics.ExistingTranslation && fresh.IncludeBrowsers && fresh.Karaoke &&
+            fresh.Provider == SyncedLyrics.Automatic && fresh.RowCount == 3,
+            "a new install starts with existing translations, browser playback, KTV and automatic sources");
+
         string title = "Song (Live) - Remastered", artist = "Band";
         SyncedLyrics.CleanMetadata(SyncedLyrics.SpotifyPlayer, ref title, ref artist);
         Assert(title == "Song (Live) - Remastered" && artist == "Band", "keep Spotify metadata and local keys unchanged");

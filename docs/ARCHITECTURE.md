@@ -122,7 +122,7 @@ LRCLIB 與更新使用 [WindowsHttp.cs](../src/WindowsHttp.cs)。其餘歌詞來
 | `%LOCALAPPDATA%\SpotifyLyricsOverlay\Lyrics` | 依曲目鍵命名的匯入歌詞 |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `SpotifyLyricsOverlay` 值指向加上引號的執行檔路徑與 `--startup` |
 
-[UpdateUi.cs](../src/UpdateUi.cs) 的 `DesktopUpdates` 管理手動與自動檢查。自動檢查預設開啟，正常啟動時及每六小時查詢。全螢幕時延後通知，稍後提醒與略過版本依標籤記錄。手動檢查可查看被延後的版本。登入啟動預設關閉。
+[UpdateUi.cs](../src/UpdateUi.cs) 的 `DesktopUpdates` 管理手動與自動檢查。自動檢查預設開啟，正常啟動時及每六小時查詢。全螢幕時延後通知，稍後提醒與略過版本依標籤記錄。手動檢查可查看被延後的版本。登入啟動只在第一次執行時由 `Overlay.EnableStartupOnce` 開啟，並寫入 `StartupDefault` 標記。已有設定機碼的安裝只補標記，不改啟動狀態。新安裝的其他預設值由 `Overlay.ApplyDefaults` 提供：僅現成譯文、讀取瀏覽器播放、陰影加深。
 
 [ReleaseUpdates.cs](../src/ReleaseUpdates.cs) 的 `OverlayRelease` 先查 GitHub 正式版 API。特定 HTTP 或連線錯誤可改查官方發布頁轉址。使用者確認後，下載並檢查來源、檔案大小、SHA-256、ZIP 內容及 EXE 版本。關閉進度視窗不會終止下載。
 

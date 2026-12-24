@@ -89,7 +89,7 @@ internal sealed class Overlay : Form
     private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
     private const string SettingsKey = @"Software\SpotifyLyricsOverlay";
     private static readonly float[] TextScales = { 0.8f, 1f, 1.25f };
-    private int textSize = 1, shadowStyle;
+    private int textSize = 1, shadowStyle = 1;
 
     internal Overlay(IntPtr testSource, string[] args, SyncedLyrics source = null)
     {
@@ -233,25 +233,35 @@ internal sealed class Overlay : Form
         return menu;
     }
 
+    // Defaults for settings the user has never saved. The lyric engine keeps
+    // its own neutral defaults for tests and library use.
+    internal static void ApplyDefaults(SyncedLyrics engine)
+    {
+        engine.Translation = SyncedLyrics.ExistingTranslation;
+        engine.IncludeBrowsers = true;
+    }
+
     private void LoadSettings()
     {
         if (testSource != IntPtr.Zero) return;
+        ApplyDefaults(syncedLyrics);
         try
         {
             using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(SettingsKey))
             {
+                if (key == null || key.GetValue("StartupDefault") == null) EnableStartupOnce();
                 if (key == null) return;
                 object storedSize = key.GetValue("TextSize", 1);
                 int size = storedSize is int ? (int)storedSize : 1;
                 if (size >= 0 && size < TextScales.Length) textSize = size;
-                shadowStyle = object.Equals(key.GetValue("ShadowStyle"), 1) ? 1 : 0;
+                shadowStyle = object.Equals(key.GetValue("ShadowStyle"), 0) ? 0 : 1;
                 // 1, 3 or 5. Older versions read anything other than 1 as three rows.
                 syncedLyrics.RowCount = key.GetValue("LyricRows") as int? ?? 3;
                 syncedLyrics.Karaoke = !object.Equals(key.GetValue("Karaoke"), 0);
                 syncedLyrics.Centered = !object.Equals(key.GetValue("LyricAlignment"), 0);
-                syncedLyrics.IncludeBrowsers = object.Equals(key.GetValue("IncludeBrowsers"), 1);
+                syncedLyrics.IncludeBrowsers = !object.Equals(key.GetValue("IncludeBrowsers"), 0);
                 int provider = key.GetValue("LyricProvider") as int? ?? 0;
-                int translation = key.GetValue("Translation") as int? ?? 0;
+                int translation = key.GetValue("Translation") as int? ?? SyncedLyrics.ExistingTranslation;
                 if (provider >= 0 && provider < SyncedLyrics.Providers.Length) syncedLyrics.Provider = provider;
                 if (translation >= 0 && translation <= SyncedLyrics.OnlineTranslation) syncedLyrics.Translation = translation;
                 var saved = key.GetValue("Position") as string;
@@ -276,6 +286,24 @@ internal sealed class Overlay : Form
         catch (UnauthorizedAccessException) { }
         catch (System.Security.SecurityException) { }
         catch (System.IO.IOException) { }
+    }
+
+    // Start with Windows by default, but only on the very first run. Existing
+    // installs and a later "off" in the menu are never overridden.
+    private void EnableStartupOnce()
+    {
+        try
+        {
+            bool firstRun;
+            using (var existing = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(SettingsKey)) firstRun = existing == null;
+            if (firstRun) UpdateWorker.SetStartup(true);
+            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey))
+                if (key != null) key.SetValue("StartupDefault", 1);
+        }
+        catch (UnauthorizedAccessException) { }
+        catch (System.Security.SecurityException) { }
+        catch (System.IO.IOException) { }
+        catch (System.IO.InvalidDataException) { }
     }
 
     private void SaveAppearance()
