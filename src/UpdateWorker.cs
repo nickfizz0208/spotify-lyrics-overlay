@@ -40,6 +40,30 @@ internal static class UpdateWorker
                 StringComparison.OrdinalIgnoreCase);
     }
 
+    // The executable named by the startup entry, or null when there is none.
+    internal static string StartupTarget(string command)
+    {
+        if (string.IsNullOrEmpty(command) || command[0] != '"') return null;
+        int end = command.IndexOf('"', 1);
+        return end > 1 ? command.Substring(1, end - 1) : null;
+    }
+
+    // After the EXE was moved or its folder deleted, the entry points nowhere.
+    // Move it to the running copy so startup keeps working; never touch an entry
+    // that names another copy which still exists.
+    internal static bool RepairStartup(string executable, Func<string, bool> exists)
+    {
+        using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
+        {
+            string target = key == null ? null : StartupTarget(key.GetValue(RunValue) as string);
+            if (target == null || exists(target) ||
+                string.Equals(target, executable, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
+            key.SetValue(RunValue, StartupCommand(executable), RegistryValueKind.String);
+        return true;
+    }
+
     internal static void SetStartup(bool enabled)
     {
         using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
@@ -99,6 +123,16 @@ internal static class UpdateWorker
     private static string StageFor(string target, string id)
     {
         return Path.Combine(Path.GetDirectoryName(target), Prefix + id);
+    }
+
+    // The updater marks the candidate as downloaded so Windows treats it as such
+    // while it is checked. Once this verified copy is running as the update child,
+    // drop the mark: an unsigned EXE with it shows "開啟檔案 - 安全性警告" on every
+    // later launch from Explorer or at sign-in. Decided with the user on 2026-12-25.
+    internal static bool ClearDownloadMark(string[] args)
+    {
+        if (!IsChild(args) || args[0] != "--update-ready") return false;
+        return DeleteFile(Executable + ":Zone.Identifier");
     }
 
     internal static void SignalReady(string[] args)
@@ -409,6 +443,9 @@ internal static class UpdateWorker
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool MoveFileEx(string source, string target, uint flags);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool DeleteFile(string name);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access,

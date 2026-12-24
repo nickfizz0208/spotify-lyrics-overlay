@@ -93,9 +93,11 @@ try {
         $updateGate.ReleaseMutex()
     } finally { $updateGate.Dispose() }
     Write-Output 'PASS Windows startup registration still references the same EXE with --startup.'
-    $zone = Get-Content -LiteralPath $target -Stream Zone.Identifier -Raw
-    if ($zone -notmatch '(?m)^ZoneId=3\s*$') { throw 'The installed EXE lost its Windows download marker.' }
-    Write-Output 'PASS the installed EXE retains the Windows Internet-zone marker.'
+    # The updater marks the candidate while it is checked; the verified new version
+    # removes the mark before reporting healthy so Windows stops warning on each launch.
+    $zone = Get-Content -LiteralPath $target -Stream Zone.Identifier -Raw -ErrorAction SilentlyContinue
+    if ($zone -match '(?m)^ZoneId=3\s*$') { throw 'The verified update left the Windows download marker on the EXE.' }
+    Write-Output 'PASS the verified update cleared the Windows download marker, so no security prompt on later launches.'
 
     $running | Stop-Process
     foreach ($process in $running) {

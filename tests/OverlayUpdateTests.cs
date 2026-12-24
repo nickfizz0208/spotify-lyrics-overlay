@@ -284,7 +284,8 @@ internal static partial class OverlayUpdateTests
                 "old process restarts after unhealthy candidate") + (complete ? "" : ": " + details));
             Assert(OverlayRelease.HashFile(target) == (healthy ? newHash : oldHash),
                 healthy ? "separate updater installs the new executable" : "separate updater restores the exact old executable");
-            Assert(HasInternetMark(target) == healthy, "download mark on the new EXE and original mark state on rollback");
+            Assert(!HasInternetMark(target), healthy ? "the verified new EXE clears its download mark so Windows stops warning on each launch" :
+                "rollback restores the old EXE without a download mark");
             Assert(File.ReadAllText(settings) == "[00:01.00] settings must survive", "full update preserves the user's data");
         }
         finally
@@ -631,6 +632,7 @@ internal static partial class OverlayUpdateTests
         CheckVideoHiding();
         CheckWordSources();
         CheckHelp();
+        CheckStartupRepair();
         CheckPlayers();
         CheckAlignment();
         CheckPlacement();

@@ -438,6 +438,38 @@ internal static partial class OverlayUpdateTests
         });
     }
 
+    private static void CheckStartupRepair()
+    {
+        Assert(UpdateWorker.StartupTarget("\"C:\\a\\b.exe\" --startup") == "C:\\a\\b.exe" && UpdateWorker.StartupTarget(null) == null &&
+            UpdateWorker.StartupTarget("plain") == null, "read the executable from a startup command");
+        // Uses the real current-user startup entry, restored afterwards.
+        using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(UpdateWorker.RunKey))
+        {
+            object original = key.GetValue(UpdateWorker.RunValue);
+            try
+            {
+                string moved = Path.Combine(Path.GetTempPath(), "deleted-folder", "SpotifyLyricsOverlay.exe");
+                string current = Path.Combine(Path.GetTempPath(), "new-folder", "SpotifyLyricsOverlay.exe");
+                key.SetValue(UpdateWorker.RunValue, UpdateWorker.StartupCommand(moved));
+                Assert(UpdateWorker.RepairStartup(current, path => false) &&
+                    (string)key.GetValue(UpdateWorker.RunValue) == UpdateWorker.StartupCommand(current),
+                    "startup follows the running copy after the registered one was deleted");
+                key.SetValue(UpdateWorker.RunValue, UpdateWorker.StartupCommand(moved));
+                Assert(!UpdateWorker.RepairStartup(current, path => true) &&
+                    (string)key.GetValue(UpdateWorker.RunValue) == UpdateWorker.StartupCommand(moved),
+                    "another copy that still exists keeps its startup entry");
+                key.DeleteValue(UpdateWorker.RunValue, false);
+                Assert(!UpdateWorker.RepairStartup(current, path => false) && key.GetValue(UpdateWorker.RunValue) == null,
+                    "a user who turned startup off stays off");
+            }
+            finally
+            {
+                if (original == null) key.DeleteValue(UpdateWorker.RunValue, false);
+                else key.SetValue(UpdateWorker.RunValue, original);
+            }
+        }
+    }
+
     private static void CheckPlayers()
     {
         Assert(SyncedLyrics.PlayerKind("Spotify.exe", false) == SyncedLyrics.SpotifyPlayer &&

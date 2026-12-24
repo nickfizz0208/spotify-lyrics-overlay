@@ -211,6 +211,8 @@ internal sealed class Overlay : Form
             const int lowLevelMouse = 14;
             mouseHook = Native.SetWindowsHookEx(lowLevelMouse, mouseCallback, Native.GetModuleHandle(null), 0);
             UpdateOverlay();
+            // Before reporting healthy, so the updater only finishes after the mark is gone.
+            UpdateWorker.ClearDownloadMark(args);
             UpdateWorker.SignalReady(args);
             UpdateWorker.ScheduleCleanup();
             updates.Start(UpdateWorker.IsChild(args) && args[0] == "--update-failed");
@@ -266,7 +268,7 @@ internal sealed class Overlay : Form
         {
             using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(SettingsKey))
             {
-                if (key == null || key.GetValue("StartupDefault") == null) EnableStartupOnce();
+                EnableStartupOnce();
                 if (key == null) return;
                 object storedSize = key.GetValue("TextSize", 1);
                 int size = storedSize is int ? (int)storedSize : 1;
@@ -320,6 +322,7 @@ internal sealed class Overlay : Form
             bool firstRun;
             using (var existing = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(SettingsKey)) firstRun = existing == null;
             if (firstRun) UpdateWorker.SetStartup(true);
+            else UpdateWorker.RepairStartup(UpdateWorker.Executable, System.IO.File.Exists);
             using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey))
                 if (key != null) key.SetValue("StartupDefault", 1);
         }

@@ -129,4 +129,4 @@ LRCLIB 與更新使用 [WindowsHttp.cs](../src/WindowsHttp.cs)。其餘歌詞來
 
 [ReleaseUpdates.cs](../src/ReleaseUpdates.cs) 的 `OverlayRelease` 先查 GitHub 正式版 API。特定 HTTP 或連線錯誤可改查官方發布頁轉址。使用者確認後，下載並檢查來源、檔案大小、SHA-256、ZIP 內容及 EXE 版本。關閉進度視窗不會終止下載。
 
-[UpdateWorker.cs](../src/UpdateWorker.cs) 在原程式旁準備候選檔與更新程序，驗證適用簽章、寫入 Windows 下載安全標記，再由更新程序重新核對檔案。等待原程序結束後替換 EXE，啟動新版並等待確認。失敗時嘗試回復舊檔及重啟。檔案遭鎖定或中斷時的處理見 [已知限制](KNOWN_ISSUES.md)。
+[UpdateWorker.cs](../src/UpdateWorker.cs) 在原程式旁準備候選檔與更新程序，驗證適用簽章、寫入 Windows 下載安全標記，再由更新程序重新核對檔案。等待原程序結束後替換 EXE，啟動新版並等待確認。新版在 `Shown` 先呼叫 `ClearDownloadMark` 移除自身標記，再以 `SignalReady` 回報正常。失敗時嘗試回復舊檔及重啟。檔案遭鎖定或中斷時的處理見 [已知限制](KNOWN_ISSUES.md)。
