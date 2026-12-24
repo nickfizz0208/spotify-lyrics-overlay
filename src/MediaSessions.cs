@@ -10,9 +10,10 @@ internal sealed partial class SyncedLyrics
 {
     internal const int NoPlayer = -1, SpotifyPlayer = 0, YouTubeMusicPlayer = 1, BrowserPlayer = 2;
     internal const int PreviousTrack = 0, TogglePlayback = 1, NextTrack = 2;
-    // Chromium derives an installed web app's id from its manifest, so the
-    // YouTube Music PWA keeps this id in Chrome and Edge.
-    private const string YouTubeMusicApp = "cinhimbnkkaeohfgghhklpknlkffjgod";
+    // The installed YouTube Music web app reports its own session, observed on
+    // Windows 11 as "Chrome._crx_cinhimbnkkghhklpknlkffjgod". Match the stable
+    // prefix so other Chromium browsers with the same app id also qualify.
+    private const string YouTubeMusicApp = "_crx_cinhimbnkk";
     private static readonly string[] Browsers = { "chrome", "msedge", "brave", "opera", "vivaldi", "firefox", "arc" };
     private static readonly Regex VideoTag = new Regex(
         @"\s*[\(\[（【「『]\s*[^\)\]）】」』]*?(?:official|music\s*video|lyrics?\s*video|lyrics?|visuali[sz]er|audio|" +
@@ -65,7 +66,16 @@ internal sealed partial class SyncedLyrics
         return MetadataPunctuation.Replace(value, "").ToLowerInvariant();
     }
 
-    // Prefer the session already shown, then any playing session, then the first paused one.
+    // Higher wins; ties keep Windows' order. A playing session beats a paused
+    // one, and a dedicated player beats a browser tab, so a video in another
+    // tab cannot take over the YouTube Music app or Spotify.
+    internal static int SessionRank(int player, bool playing, bool preferred)
+    {
+        if (preferred) return 4;
+        return (playing ? 2 : 0) + (player == BrowserPlayer ? 0 : 1);
+    }
+
+    // Commands go to the session already shown; reads follow the ranking above.
     private static GlobalSystemMediaTransportControlsSession SelectSession(
         GlobalSystemMediaTransportControlsSessionManager sessions, bool browsers, string preferred,
         out GlobalSystemMediaTransportControlsSessionPlaybackInfo playback, out int player)
@@ -73,6 +83,7 @@ internal sealed partial class SyncedLyrics
         GlobalSystemMediaTransportControlsSession session = null;
         playback = null;
         player = NoPlayer;
+        int best = -1;
         foreach (var candidate in sessions.GetSessions())
         {
             string app = candidate.SourceAppUserModelId;
@@ -82,12 +93,12 @@ internal sealed partial class SyncedLyrics
             if (info == null || info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed ||
                 info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped) continue;
             bool active = info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-            if (session != null && !active && app != preferred) continue;
+            int rank = SessionRank(kind, active, preferred != null && app == preferred);
+            if (rank <= best) continue;
+            best = rank;
             session = candidate;
             playback = info;
             player = kind;
-            if (preferred != null && app == preferred) break;
-            if (active && preferred == null) break;
         }
         return session;
     }
@@ -97,7 +108,6 @@ internal sealed partial class SyncedLyrics
         if (manager == null) manager = Await(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
         GlobalSystemMediaTransportControlsSessionPlaybackInfo playback;
         int player;
-        // As before, a playing session wins over a paused one.
         var session = SelectSession(manager, IncludeBrowsers, null, out playback, out player);
         if (session == null) { followedApp = null; return null; }
         var properties = Await(session.TryGetMediaPropertiesAsync());

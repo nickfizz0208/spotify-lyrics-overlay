@@ -115,8 +115,9 @@ internal static partial class OverlayUpdateTests
         Assert(SyncedLyrics.PlayerKind("Spotify.exe", false) == SyncedLyrics.SpotifyPlayer &&
             SyncedLyrics.PlayerKind("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", false) == SyncedLyrics.SpotifyPlayer,
             "recognise both Spotify desktop builds");
-        Assert(SyncedLyrics.PlayerKind("Chrome._crx_cinhimbnkkaeohfgghhklpknlkffjgod", false) == SyncedLyrics.YouTubeMusicPlayer &&
-            SyncedLyrics.PlayerKind("MSEdge._crx_cinhimbnkkaeohfgghhklpknlkffjgod", false) == SyncedLyrics.YouTubeMusicPlayer &&
+        // Observed on Windows 11 with the app installed from Chrome while a video played in a tab.
+        Assert(SyncedLyrics.PlayerKind("Chrome._crx_cinhimbnkkghhklpknlkffjgod", false) == SyncedLyrics.YouTubeMusicPlayer &&
+            SyncedLyrics.PlayerKind("MSEdge._crx_cinhimbnkkghhklpknlkffjgod", false) == SyncedLyrics.YouTubeMusicPlayer &&
             SyncedLyrics.PlayerKind("com.github.th-ch.youtube-music", false) == SyncedLyrics.YouTubeMusicPlayer,
             "recognise the YouTube Music app without enabling browsers");
         Assert(SyncedLyrics.PlayerKind("Chrome", false) == SyncedLyrics.NoPlayer &&
@@ -127,6 +128,17 @@ internal static partial class OverlayUpdateTests
             SyncedLyrics.PlayerKind("MSEdge", true) == SyncedLyrics.BrowserPlayer &&
             SyncedLyrics.PlayerKind("VLC", true) == SyncedLyrics.NoPlayer && SyncedLyrics.PlayerKind(null, true) == SyncedLyrics.NoPlayer,
             "follow browsers only after opting in, never unrelated players");
+
+        int app = SyncedLyrics.SessionRank(SyncedLyrics.YouTubeMusicPlayer, true, false);
+        Assert(app > SyncedLyrics.SessionRank(SyncedLyrics.BrowserPlayer, true, false) &&
+            app == SyncedLyrics.SessionRank(SyncedLyrics.SpotifyPlayer, true, false),
+            "a playing app wins over a video playing in a browser tab");
+        Assert(SyncedLyrics.SessionRank(SyncedLyrics.BrowserPlayer, true, false) >
+            SyncedLyrics.SessionRank(SyncedLyrics.YouTubeMusicPlayer, false, false),
+            "an opted-in browser tab still wins once the app is paused");
+        Assert(SyncedLyrics.SessionRank(SyncedLyrics.BrowserPlayer, false, true) >
+            SyncedLyrics.SessionRank(SyncedLyrics.SpotifyPlayer, true, false),
+            "playback keys stay on the player whose lyrics are shown");
 
         string title = "Song (Live) - Remastered", artist = "Band";
         SyncedLyrics.CleanMetadata(SyncedLyrics.SpotifyPlayer, ref title, ref artist);
