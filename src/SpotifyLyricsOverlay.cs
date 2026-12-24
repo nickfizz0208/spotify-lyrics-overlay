@@ -211,11 +211,15 @@ internal sealed class Overlay : Form
             const int lowLevelMouse = 14;
             mouseHook = Native.SetWindowsHookEx(lowLevelMouse, mouseCallback, Native.GetModuleHandle(null), 0);
             UpdateOverlay();
+            // Read before reporting healthy: the updater removes its stage afterwards.
+            bool updated = UpdateWorker.IsChild(args) && args[0] == "--update-ready";
+            bool rolledBack = UpdateWorker.IsChild(args) && args[0] == "--update-failed";
             // Before reporting healthy, so the updater only finishes after the mark is gone.
             UpdateWorker.ClearDownloadMark(args);
             UpdateWorker.SignalReady(args);
             UpdateWorker.ScheduleCleanup();
-            updates.Start(UpdateWorker.IsChild(args) && args[0] == "--update-failed");
+            if (updated) updates.AnnounceUpdate();
+            updates.Start(rolledBack);
         };
         timer.Interval = 150;
         timer.Tick += delegate { UpdateOverlay(); };

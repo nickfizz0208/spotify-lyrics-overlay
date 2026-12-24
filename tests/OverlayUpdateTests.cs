@@ -799,6 +799,13 @@ internal static partial class OverlayUpdateTests
                 Assert(menu.Quit.Text.Contains("v" + OverlayRelease.CurrentVersion) &&
                     menu.General.Items.Any(i => i.Text == "開機自動啟動"),
                     "the exit row uses the running version and startup is under settings");
+                var notices = new List<string>();
+                using (var otherTray = new NotifyIcon())
+                using (var otherMenu = new TrayMenu())
+                using (var announcing = new DesktopUpdates(otherTray, otherMenu, delegate { }, notify: (title, text) => notices.Add(title + "|" + text)))
+                    announcing.AnnounceUpdate();
+                Assert(notices.Count == 1 && notices[0].StartsWith("更新完成|已更新到 v" + OverlayRelease.CurrentVersion),
+                    "a successful one-click update announces the new version");
                 Assert(string.Join(",", menu.Settings.DropDownItems.OfType<TrayMenu.SectionCaption>().Select(i => i.Text)) == "外觀,歌詞,播放器,一般" &&
                     menu.General.Items.Any(i => i.Text == "自動檢查更新"),
                     "settings are grouped by purpose");

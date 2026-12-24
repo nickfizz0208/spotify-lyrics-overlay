@@ -84,6 +84,12 @@
 
 依據見 [LineWrap.cs](../src/LineWrap.cs)、[RenderRows](../src/SyncedLyrics.cs) 及 [CheckWrappedRender](../tests/WrapAndPlayerTests.cs)。
 
+### L09　歌詞服務可能暫時拒絕查詢
+
+**條件與影響。** 2026-12-25 連續大量查詢後，QQ 音樂的搜尋回應 HTTP 200，但內部代碼為 2001 且結果為空，所有歌曲都查無結果。推測是服務端限流或防爬機制，恢復時間待確認。自動模式會略過並改查下一個來源。
+
+**處理。** 查無結果時先用其他來源確認同一首歌是否存在，再判斷是否為程式問題。檢查時記錄回應代碼，避免短時間反覆大量查詢。
+
 ## 環境待確認項目
 
 - **媒體 API 存取遭拒。** 若測試程序在 `GlobalSystemMediaTransportControlsSessionManager.RequestAsync` 就回傳 `0x80070005`，該程序尚未取得工作階段清單。分別觀察一般桌面浮窗和測試程序。只有測試程序受阻時，將該項標成「無法執行」，不要推論整台電腦無法播放或浮窗必定失效。具體權限原因需在相同環境重現後確認。

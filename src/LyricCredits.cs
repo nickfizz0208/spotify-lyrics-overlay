@@ -40,15 +40,87 @@ internal sealed partial class SyncedLyrics
 
     // Song-structure tags copied from annotation sites: "[Chorus: Roy Blair]",
     // "[Verse 1]", "(Bridge)", "【副歌】". A whole-line tag is never sung.
-    private static readonly Regex SectionTag = new Regex(
-        @"^\s*[\[【(（]\s*(?:verse|chorus|pre-?chorus|post-?chorus|hook|bridge|intro|outro|refrain|interlude|" +
+    private const string SectionWords =
+        @"(?:verse|chorus|pre-?chorus|post-?chorus|hook|bridge|intro|outro|refrain|interlude|" +
         @"instrumental|break(?:down)?|drop|spoken|rap|ad-?libs?|part|主歌|副歌|間奏|间奏|前奏|尾奏|橋段|桥段|導歌|导歌|" +
-        @"說唱|说唱|合唱|獨白|独白)(?![a-z])[^\]】)）]*[\]】)）]\s*$",
+        @"說唱|说唱|合唱|獨白|独白)(?![a-z])";
+    // The section word must be followed by an optional number and then the closing
+    // bracket or a colon, so sung asides like "(break it down)" are not tags.
+    private const string Bracketed = @"[\[【(（]\s*" + SectionWords +
+        @"\s*\d{0,2}(?:\s*[x×]\s*\d{1,2})?\s*(?:[:：\-–][^\]】)）]*)?[\]】)）]";
+    private static readonly Regex SectionTag = new Regex(@"^\s*" + Bracketed + @"\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex LeadingTag = new Regex(@"^\s*" + Bracketed + @"\s*",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex TrailingTag = new Regex(@"\s*" + Bracketed + @"\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // "(x2)", "×3", "[Repeat]", "(Repeat x2)", "(2x)", or a bare " x2" at the end.
+    private static readonly Regex RepeatMark = new Regex(
+        @"(?:\s*[\(\[（【]\s*(?:[x×]\s*\d{1,2}|\d{1,2}\s*[x×]|repeat(?:\s*[x×]?\s*\d{1,2})?|重複|重复)\s*[\)\]）】]|\s+[x×]\s?\d{1,2})\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static bool IsSectionTag(string text)
     {
         return SectionTag.IsMatch(text);
+    }
+
+    // Who sings the line, when it is one of this song's artists: "[Roy Blair] ..."
+    // or "Roy Blair: ...". Member names that are not credited are left alone.
+    private static int SingerPrefix(string text, Track track)
+    {
+        if (track == null || string.IsNullOrEmpty(track.Artist)) return 0;
+        foreach (string raw in Regex.Split(track.Artist, @",\s*|;\s*|\s*&\s*|\s+(?:feat\.?|ft\.?|x|with)\s+|、",
+            RegexOptions.IgnoreCase))
+        {
+            string name = raw.Trim();
+            if (name.Length < 2) continue;
+            var label = new Regex(@"^\s*(?:[\[(（【]\s*" + Regex.Escape(name) + @"\s*[\])）】]\s*|" +
+                Regex.Escape(name) + @"\s*[:：]\s*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            Match match = label.Match(text);
+            if (match.Success && match.Length < text.Length) return match.Length;
+        }
+        return 0;
+    }
+
+    // Remove annotations at the edges of a sung line and keep word timing on
+    // the remaining characters. Text in between, such as "(oh yeah)", is sung.
+    internal static void TrimAnnotations(Line line, Track track)
+    {
+        while (true)
+        {
+            string text = line.Text;
+            int start = 0, end = text.Length;
+            Match lead = LeadingTag.Match(text);
+            if (lead.Success && lead.Length < text.Length) start = lead.Length;
+            else start = SingerPrefix(text, track);
+            Match tail = TrailingTag.Match(text, start);
+            if (!tail.Success || tail.Index <= start) tail = RepeatMark.Match(text, start);
+            if (tail.Success && tail.Index > start) end = tail.Index;
+            if (start == 0 && end == text.Length) return;
+            Keep(line, start, end - start);
+        }
+    }
+
+    // Keep text[start, start + length) and move the word boundaries with it.
+    private static void Keep(Line line, int start, int length)
+    {
+        string text = line.Text;
+        while (length > 0 && char.IsWhiteSpace(text[start])) { start++; length--; }
+        while (length > 0 && char.IsWhiteSpace(text[start + length - 1])) length--;
+        if (line.Words != null)
+        {
+            var kept = new List<Word>();
+            int previous = 0;
+            foreach (Word word in line.Words)
+            {
+                int from = Math.Max(previous, start), to = Math.Min(word.Until, start + length);
+                previous = word.Until;
+                if (to > from) kept.Add(new Word { Start = word.Start, End = word.End, Until = to - start });
+            }
+            if (kept.Count > 0) kept[kept.Count - 1].Until = length;
+            line.Words = kept.Count == 0 ? null : kept.ToArray();
+        }
+        line.Text = text.Substring(start, length);
     }
 
     // Lines such as "♫" or "* * *" carry no words; treat them as timed gaps.
@@ -111,7 +183,11 @@ internal sealed partial class SyncedLyrics
         }
         var drop = new bool[lines.Count];
         // Dropped rather than blanked, so the previous line stays until the next one.
-        for (int i = 0; i < lines.Count; i++) if (IsSectionTag(lines[i].Text)) drop[i] = true;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            if (IsSectionTag(lines[i].Text)) drop[i] = true;
+            else if (lines[i].Text.Trim().Length > 0) TrimAnnotations(lines[i], track);
+        }
         Func<int, bool> credit = i => IsCreditLine(lines[i].Text) || IsTitleHeader(lines[i].Text, track) ||
             IsHeaderBeforeCredits(lines, i);
         for (int pass = 0; pass < 2; pass++)

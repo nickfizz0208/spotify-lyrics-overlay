@@ -341,6 +341,32 @@ internal static partial class OverlayUpdateTests
             "section tags such as [Chorus: Roy Blair] are removed anywhere, sung brackets stay (" +
             string.Join(" | ", tagClean.Select(x => x.Text)) + ")");
         Assert(SyncedLyrics.DisplayIndex(tagClean, 10.5, 60) == 0, "the line before a removed tag stays on screen");
+        var feat = new SyncedLyrics.Track { Title = "Call Me", Artist = "Daniel Caesar, Roy Blair" };
+        Func<string, string> trimmed = text =>
+        {
+            var row = SyncedLyrics.Parse("[00:01]" + text)[0];
+            SyncedLyrics.TrimAnnotations(row, feat);
+            return row.Text;
+        };
+        Assert(trimmed("[Chorus] Do you ever wanna call me up?") == "Do you ever wanna call me up?" &&
+            trimmed("Do you ever wanna call me up? [Hook]") == "Do you ever wanna call me up?" &&
+            trimmed("[Verse 2: Roy Blair] Do you") == "Do you",
+            "section tags at either edge of a sung line are removed");
+        Assert(trimmed("Baby (x2)") == "Baby" && trimmed("Tonight ×3") == "Tonight" && trimmed("Come on (Repeat)") == "Come on" &&
+            trimmed("I know (2x)") == "I know" && trimmed("Say it x2") == "Say it" && trimmed("[Chorus] Baby (x2)") == "Baby",
+            "repeat markers are removed");
+        Assert(trimmed("[Roy Blair] Do you ever") == "Do you ever" && trimmed("Roy Blair: Do you ever") == "Do you ever" &&
+            trimmed("(Daniel Caesar) Call me") == "Call me",
+            "a credited singer's name in front of the line is removed");
+        Assert(trimmed("RM: we are bulletproof") == "RM: we are bulletproof" && trimmed("(break it down) now") == "(break it down) now" &&
+            trimmed("I want you (part of me)") == "I want you (part of me)" && trimmed("Hold on tight (for your life)") == "Hold on tight (for your life)" &&
+            trimmed("(Hey, hey) here we go") == "(Hey, hey) here we go" && trimmed("Hook me up") == "Hook me up",
+            "sung asides, uncredited names and lyric words are never cut");
+        var timedTag = SyncedLyrics.Parse("[00:01][Chorus] Hello world")[0];
+        timedTag.Words = new[] { new SyncedLyrics.Word { Start = 1, End = 2, Until = 14 }, new SyncedLyrics.Word { Start = 2, End = 3, Until = 20 } };
+        SyncedLyrics.TrimAnnotations(timedTag, feat);
+        Assert(timedTag.Text == "Hello world" && timedTag.Words.Length == 2 && timedTag.Words[0].Until == 5 &&
+            timedTag.Words[1].Until == 11 && timedTag.Words[1].Start == 2, "word timing follows the remaining text");
         var titleSung = SyncedLyrics.Parse("[00:00]Hot mess\n[00:03]A hot mess hot mess");
         Assert(SyncedLyrics.StripCredits(titleSung, hotTrack).Count == 2, "a first line that sings the title is kept");
         var dashLyric = SyncedLyrics.Parse("[00:00]Go - go - go\n[00:05]Second line");

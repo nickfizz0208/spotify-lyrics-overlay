@@ -58,6 +58,12 @@ internal sealed class DesktopUpdates : IDisposable
         quiet.Tick += delegate { NotifyWhenQuiet(); };
     }
 
+    // Shown once by the new version after a verified one-click update.
+    internal void AnnounceUpdate()
+    {
+        Notice("更新完成", "已更新到 v" + OverlayRelease.CurrentVersion + "，字幕位置、設定和匯入的歌詞都保留著。");
+    }
+
     internal async void Start(bool rolledBack)
     {
         if (rolledBack) Notice("更新未完成", "已重新啟動原本的版本。");
