@@ -66,7 +66,10 @@ internal sealed class Overlay : Form
     private readonly SyncedLyrics syncedLyrics;
     private readonly IntPtr testSource;
     private readonly TrayMenu menu = new TrayMenu();
-    private readonly ToolStripMenuItem alignmentMenu;
+    private readonly ToolStripMenuItem alignmentMenu, rowsMenu, translationMenu;
+    // The mode the toolbar's translation toggle turns back on. Online mode is
+    // only reached here after the user already confirmed it in the menu.
+    private int lastTranslation = SyncedLyrics.ExistingTranslation;
     private bool hasFrame;
     private bool retryFrame;
     // Ctrl + Alt + L, then the playback keys. Each id is unregistered only if it was registered.
@@ -120,12 +123,13 @@ internal sealed class Overlay : Form
             }
         }));
         menu.Settings.DropDownItems.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
-        menu.Settings.DropDownItems.Add(AppearanceMenu("歌詞行數", new[] { "單行", "三行" }, syncedLyrics.Single ? 0 : 1, value =>
+        rowsMenu = AppearanceMenu("歌詞行數", new[] { "單行", "三行" }, syncedLyrics.Single ? 0 : 1, value =>
         {
             syncedLyrics.Single = value == 0;
             ClearFrame();
             UpdateSyncedFrame();
-        }));
+        });
+        menu.Settings.DropDownItems.Add(rowsMenu);
         alignmentMenu = AppearanceMenu("歌詞對齊", new[] { "靠左", "置中" }, syncedLyrics.Centered ? 1 : 0, value =>
         {
             syncedLyrics.Centered = value == 1;
@@ -158,15 +162,18 @@ internal sealed class Overlay : Form
             syncedLyrics.ReloadLyrics();
             UpdateOverlay();
         }));
-        menu.Settings.DropDownItems.Add(AppearanceMenu("繁中翻譯", new[] { "關閉", "僅現成譯文", "含線上翻譯" },
+        if (syncedLyrics.Translation != SyncedLyrics.OriginalOnly) lastTranslation = syncedLyrics.Translation;
+        translationMenu = AppearanceMenu("繁中翻譯", new[] { "關閉", "僅現成譯文", "含線上翻譯" },
             syncedLyrics.Translation, value =>
             {
                 syncedLyrics.Translation = value;
+                if (value != SyncedLyrics.OriginalOnly) lastTranslation = value;
                 syncedLyrics.ReloadLyrics();
                 UpdateOverlay();
             }, value => value != SyncedLyrics.OnlineTranslation ||
                 MessageBox.Show("缺少譯文時，會把線上歌詞送到 Google 翻譯。匯入的 LRC 不會送出。要開啟嗎？",
-                    "線上翻譯", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes));
+                    "線上翻譯", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
+        menu.Settings.DropDownItems.Add(translationMenu);
         menu.Resync.Click += delegate { ResyncLyrics(); };
         menu.Quit.Click += delegate { Close(); };
         menu.Opening += delegate
@@ -584,11 +591,19 @@ internal sealed class Overlay : Form
         lyricHitArea = RectangleToScreen(hit);
     }
 
+    private static void CheckChoice(ToolStripMenuItem choices, int value)
+    {
+        for (int i = 0; i < choices.DropDownItems.Count; i++)
+            ((ToolStripMenuItem)choices.DropDownItems[i]).Checked = i == value;
+    }
+
     internal void PlaceOverlay()
     {
         if (adjusting || IsDisposed) return;
         Rectangle original = Bounds;
         bool originalAlignment = syncedLyrics.Centered;
+        bool originalSingle = syncedLyrics.Single;
+        int originalTranslation = syncedLyrics.Translation;
         bool wasVisible = Visible;
         adjusting = true;
         bool applied = false;
@@ -596,12 +611,19 @@ internal sealed class Overlay : Form
         {
             showingPlacementSample = syncedLyrics.LineIndex == SyncedLyrics.Hidden || shownFrame == null || !wasVisible;
             if (!wasVisible) Show();
-            using (var guide = new PlacementGuide(original, MinimumSize, originalAlignment))
+            using (var guide = new PlacementGuide(original, MinimumSize, originalAlignment, originalSingle,
+                originalTranslation != SyncedLyrics.OriginalOnly))
             {
                 guide.PreviewChanged += delegate
                 {
-                    bool render = ClientSize != guide.Target.Size || syncedLyrics.Centered != guide.Centered;
+                    // Preview with the translations already loaded; a reload waits for Apply.
+                    int translation = !guide.Translated ? SyncedLyrics.OriginalOnly :
+                        originalTranslation != SyncedLyrics.OriginalOnly ? originalTranslation : lastTranslation;
+                    bool render = ClientSize != guide.Target.Size || syncedLyrics.Centered != guide.Centered ||
+                        syncedLyrics.Single != guide.Single || syncedLyrics.Translation != translation;
                     syncedLyrics.Centered = guide.Centered;
+                    syncedLyrics.Single = guide.Single;
+                    syncedLyrics.Translation = translation;
                     PreviewPlacement(guide.Target, render);
                 };
                 PreviewPlacement(original, true);
@@ -611,22 +633,29 @@ internal sealed class Overlay : Form
         }
         finally
         {
+            bool reload = applied && originalTranslation != syncedLyrics.Translation;
+            bool restyled = originalSingle != syncedLyrics.Single || reload;
             if (!applied)
             {
                 syncedLyrics.Centered = originalAlignment;
+                syncedLyrics.Single = originalSingle;
+                syncedLyrics.Translation = originalTranslation;
                 Bounds = original;
             }
             else
             {
                 SavePosition();
-                if (originalAlignment != syncedLyrics.Centered)
+                if (originalAlignment != syncedLyrics.Centered || restyled)
                 {
-                    for (int i = 0; i < alignmentMenu.DropDownItems.Count; i++)
-                        ((ToolStripMenuItem)alignmentMenu.DropDownItems[i]).Checked = (i == 1) == syncedLyrics.Centered;
+                    CheckChoice(alignmentMenu, syncedLyrics.Centered ? 1 : 0);
+                    CheckChoice(rowsMenu, syncedLyrics.Single ? 0 : 1);
+                    CheckChoice(translationMenu, syncedLyrics.Translation);
                     SaveAppearance();
                 }
+                // Translation changes the lookup order, so fetch lyrics for the new mode as the menu does.
+                if (reload) syncedLyrics.ReloadLyrics();
             }
-            if (showingPlacementSample || !applied) ClearFrame();
+            if (showingPlacementSample || !applied || restyled) ClearFrame();
             showingPlacementSample = false;
             adjusting = false;
             if (wasVisible) UpdateOverlay();

@@ -19,6 +19,8 @@ internal sealed partial class PlacementGuide : Form
     internal event Action PreviewChanged;
     internal Rectangle Target { get; private set; }
     internal bool Centered { get; private set; }
+    internal bool Single { get; private set; }
+    internal bool Translated { get; private set; }
     internal bool SurfaceReady { get; private set; }
     internal Rectangle Frame { get { return frame; } }
     internal Rectangle Toolbar { get { return bar; } }
@@ -27,14 +29,16 @@ internal sealed partial class PlacementGuide : Form
     internal enum DragRegion
     {
         None = 0, Left = 1, Right = 2, Top = 4, Bottom = 8, Move = 16,
-        AlignLeft = 32, AlignCenter = 64, Cancel = 128, Apply = 256
+        AlignLeft = 32, AlignCenter = 64, Cancel = 128, Apply = 256, Rows = 512, Translate = 1024
     }
 
     private static readonly DragRegion[] Buttons =
-        { DragRegion.AlignLeft, DragRegion.AlignCenter, DragRegion.Cancel, DragRegion.Apply };
+        { DragRegion.AlignLeft, DragRegion.AlignCenter, DragRegion.Rows, DragRegion.Translate, DragRegion.Cancel, DragRegion.Apply };
 
-    internal PlacementGuide(Rectangle bounds, Size minimumSize, bool centered)
+    internal PlacementGuide(Rectangle bounds, Size minimumSize, bool centered, bool single = false, bool translated = false)
     {
+        Single = single;
+        Translated = translated;
         Text = "調整歌詞浮窗";
         AccessibleDescription = "拖曳移動，拉邊框調整大小。方向鍵微調，Enter 套用，Esc 取消。";
         AutoScaleMode = AutoScaleMode.None;
@@ -142,8 +146,11 @@ internal sealed partial class PlacementGuide : Form
     {
         if (action == DragRegion.Apply) { DialogResult = DialogResult.OK; return; }
         if (action == DragRegion.Cancel) { DialogResult = DialogResult.Cancel; return; }
-        if (action != DragRegion.AlignLeft && action != DragRegion.AlignCenter) return;
-        Centered = action == DragRegion.AlignCenter;
+        // Row count and translation preview like alignment: Apply keeps them, Cancel restores.
+        if (action == DragRegion.Rows) Single = !Single;
+        else if (action == DragRegion.Translate) Translated = !Translated;
+        else if (action == DragRegion.AlignLeft || action == DragRegion.AlignCenter) Centered = action == DragRegion.AlignCenter;
+        else return;
         if (PreviewChanged != null) PreviewChanged();
         RefreshGuide();
     }
@@ -220,6 +227,8 @@ internal sealed partial class PlacementGuide : Form
             default: Cursor = region == DragRegion.None ? Cursors.Default : Cursors.Hand; break;
         }
         tip.SetToolTip(this, region == DragRegion.AlignLeft ? "靠左" : region == DragRegion.AlignCenter ? "置中" :
+            region == DragRegion.Rows ? (Single ? "目前單行，點一下改成三行" : "目前三行，點一下改成單行") :
+            region == DragRegion.Translate ? (Translated ? "繁中翻譯已開啟，點一下關閉" : "繁中翻譯已關閉，點一下開啟") :
             region == DragRegion.Cancel ? "取消 (Esc)" : region == DragRegion.Apply ? "套用 (Enter)" : null);
         RefreshGuide();
     }

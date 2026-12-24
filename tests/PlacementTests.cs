@@ -54,6 +54,14 @@ internal static partial class OverlayUpdateTests
                 "the editing toolbar has its own space outside the overlay");
             ClickGuide(guide, RegionId.AlignLeft);
             Assert(!engine.Centered && !guide.Centered, "preview alignment immediately without committing");
+            ClickGuide(guide, RegionId.Rows);
+            Assert(engine.Single && guide.Single, "one click previews single-line mode");
+            ClickGuide(guide, RegionId.Translate);
+            Assert(guide.Translated && engine.Translation == SyncedLyrics.ExistingTranslation,
+                "one click previews existing translations without asking for online consent");
+            ClickGuide(guide, RegionId.Rows);
+            ClickGuide(guide, RegionId.Rows);
+            Assert(engine.Single, "the row toggle flips back and forth");
             var handle = new Point(guide.Toolbar.Left + 20, Midpoint(guide.Toolbar).Y);
             DragGuide(guide, handle, 12, 9);
             Assert(guide.Target.Left == original.Left + 12 && guide.Target.Top == original.Top + 9,
@@ -86,7 +94,11 @@ internal static partial class OverlayUpdateTests
                 Assert(screen.Contains(bar) && !bar.IntersectsWith(guide.Target) && bar.Top > guide.Target.Bottom,
                     "toolbar moves below the lyrics at the top of the screen at " + dpi + " DPI");
                 Assert(guide.RegionAt(Midpoint(guide.ButtonArea(RegionId.AlignCenter))) == RegionId.AlignCenter &&
-                    guide.RegionAt(Midpoint(guide.ButtonArea(RegionId.Apply))) == RegionId.Apply,
+                    guide.RegionAt(Midpoint(guide.ButtonArea(RegionId.Rows))) == RegionId.Rows &&
+                    guide.RegionAt(Midpoint(guide.ButtonArea(RegionId.Translate))) == RegionId.Translate &&
+                    guide.RegionAt(Midpoint(guide.ButtonArea(RegionId.Apply))) == RegionId.Apply &&
+                    !guide.ButtonArea(RegionId.Translate).IntersectsWith(guide.ButtonArea(RegionId.Cancel)) &&
+                    guide.Toolbar.Contains(guide.ButtonArea(RegionId.Apply)),
                     "the paint and hit areas agree at " + dpi + " DPI");
                 var r = guide.Frame;
                 Assert(guide.RegionAt(new Point(r.Left, r.Top)) == (RegionId.Left | RegionId.Top) &&
@@ -117,10 +129,18 @@ internal static partial class OverlayUpdateTests
                             original.Width + 28, original.Height + 22) : original;
                         Assert(overlay.Bounds == expected && source.Centered == !accept,
                             accept ? "apply both alignment and overlay bounds" : "cancel restores both alignment and overlay bounds");
+                        Assert(source.Single == accept && source.Translation == (accept ? SyncedLyrics.ExistingTranslation : 0),
+                            accept ? "apply keeps the row count and translation" : "cancel restores the row count and translation");
                     }
                     var align = overlay.MenuView.Settings.DropDownItems.OfType<ToolStripMenuItem>().Single(x => x.Text == "歌詞對齊");
                     Assert(((ToolStripMenuItem)align.DropDownItems[0]).Checked &&
                         !((ToolStripMenuItem)align.DropDownItems[1]).Checked, "toolbar alignment matches the tray menu");
+                    var settings = overlay.MenuView.Settings.DropDownItems.OfType<ToolStripMenuItem>().ToArray();
+                    var rows = settings.Single(x => x.Text == "歌詞行數");
+                    var language = settings.Single(x => x.Text == "繁中翻譯");
+                    Assert(((ToolStripMenuItem)rows.DropDownItems[0]).Checked && !((ToolStripMenuItem)rows.DropDownItems[1]).Checked &&
+                        ((ToolStripMenuItem)language.DropDownItems[1]).Checked && !((ToolStripMenuItem)language.DropDownItems[0]).Checked,
+                        "toolbar row count and translation match the tray menu");
                 }
                 finally { overlay.Close(); }
             }

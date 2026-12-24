@@ -5,7 +5,7 @@ using System.Drawing.Text;
 
 internal sealed partial class PlacementGuide
 {
-    private const int BarWidth = 416, BarHeight = 50;
+    private const int BarWidth = 432, BarHeight = 50;
     private static readonly Color Mint = Color.FromArgb(126, 232, 190);
     private static readonly Color Ink = Color.FromArgb(243, 246, 248);
     private static readonly Color Soft = Color.FromArgb(178, 186, 195);
@@ -15,10 +15,12 @@ internal sealed partial class PlacementGuide
     {
         switch (action)
         {
-            case DragRegion.AlignLeft: return new Rectangle(191, 9, 35, 32);
-            case DragRegion.AlignCenter: return new Rectangle(226, 9, 35, 32);
-            case DragRegion.Cancel: return new Rectangle(280, 9, 50, 32);
-            case DragRegion.Apply: return new Rectangle(337, 9, 70, 32);
+            case DragRegion.AlignLeft: return new Rectangle(104, 9, 35, 32);
+            case DragRegion.AlignCenter: return new Rectangle(139, 9, 35, 32);
+            case DragRegion.Rows: return new Rectangle(182, 9, 48, 32);
+            case DragRegion.Translate: return new Rectangle(234, 9, 48, 32);
+            case DragRegion.Cancel: return new Rectangle(296, 9, 50, 32);
+            case DragRegion.Apply: return new Rectangle(353, 9, 70, 32);
             default: return Rectangle.Empty;
         }
     }
@@ -116,11 +118,10 @@ internal sealed partial class PlacementGuide
         {
             g.FillPath(surface, path);
             g.DrawPath(rim, path);
-            g.DrawLine(rim, 271.5f, 15, 271.5f, 35);
+            g.DrawLine(rim, 288.5f, 15, 288.5f, 35);
         }
         using (var dots = new SolidBrush(Soft))
         using (var label = new Font("Microsoft JhengHei UI", 13, FontStyle.Bold, GraphicsUnit.Pixel))
-        using (var numbers = new Font("Segoe UI", 13, FontStyle.Regular, GraphicsUnit.Pixel))
         using (var align = new StringFormat { Alignment = StringAlignment.Center,
             LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
         {
@@ -128,8 +129,7 @@ internal sealed partial class PlacementGuide
                 for (int column = 0; column < 2; column++)
                     g.FillEllipse(dots, 15 + column * 5, 18 + row * 6, 2.6f, 2.6f);
             g.DrawString("拖曳移動", label, Brushes.White, new RectangleF(29, 0, 68, BarHeight), align);
-            g.DrawString(Target.Width + " × " + Target.Height, numbers, dots, new RectangleF(94, 0, 92, BarHeight), align);
-            Fill(g, new RectangleF(191, 9, 70, 32), 9, Color.FromArgb(18, 21, 25));
+            Fill(g, new RectangleF(104, 9, 70, 32), 9, Color.FromArgb(18, 21, 25));
             foreach (DragRegion action in Buttons)
             {
                 RectangleF rect = ButtonBox(action);
@@ -154,6 +154,15 @@ internal sealed partial class PlacementGuide
                         }
                     }
                 }
+                else if (action == DragRegion.Rows || action == DragRegion.Translate)
+                {
+                    // One click each. Rows names the current mode; translation is lit while on.
+                    bool on = action == DragRegion.Translate && Translated;
+                    Fill(g, RectangleF.Inflate(rect, -2, -2), 7, on ? Color.FromArgb(50, 78, 71) :
+                        over ? Color.FromArgb(49, 54, 62) : Color.FromArgb(18, 21, 25));
+                    using (var text = new SolidBrush(on ? Mint : over || action == DragRegion.Rows ? Ink : Soft))
+                        g.DrawString(action == DragRegion.Rows ? (Single ? "單行" : "三行") : "翻譯", label, text, rect, align);
+                }
                 else if (action == DragRegion.Cancel)
                 {
                     if (over) Fill(g, rect, 8, Color.FromArgb(pressed ? 18 : 32, Color.White));
@@ -168,8 +177,8 @@ internal sealed partial class PlacementGuide
                     {
                         pen.StartCap = pen.EndCap = LineCap.Round;
                         pen.LineJoin = LineJoin.Round;
-                        g.DrawLines(pen, new[] { new Point(350, 25), new Point(354, 29), new Point(361, 21) });
-                        g.DrawString("套用", label, dark, new RectangleF(364, 9, 34, 32), align);
+                        g.DrawLines(pen, new[] { new Point(366, 25), new Point(370, 29), new Point(377, 21) });
+                        g.DrawString("套用", label, dark, new RectangleF(380, 9, 34, 32), align);
                     }
                 }
                 if (action == focused)
