@@ -29,8 +29,9 @@ internal sealed partial class SyncedLyrics
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex MetadataPunctuation = new Regex(@"[^\p{L}\p{M}\p{N}]+");
     private const string LatinFont = "Segoe UI";
-    private static readonly string JapaneseFont = ResolveFont("Yu Gothic UI Semibold", "Yu Gothic UI");
-    private static readonly string ChineseFont = ResolveFont("Noto Sans TC Medium", "Microsoft JhengHei UI");
+    // Bold system UI faces with smooth antialiasing, matching the YouTube Music lyric view.
+    private static readonly string JapaneseFont = ResolveFont("Yu Gothic UI", "Meiryo UI");
+    private static readonly string ChineseFont = ResolveFont("Microsoft JhengHei UI", "Microsoft JhengHei");
     private readonly Dictionary<string, CachedLyrics> cache = new Dictionary<string, CachedLyrics>();
     private readonly SpotifyTimeline timeline = new SpotifyTimeline();
     private readonly SemaphoreSlim networkSlots = new SemaphoreSlim(2, 2);
@@ -787,8 +788,7 @@ internal sealed partial class SyncedLyrics
         // onto a second row instead of drawing one tiny strip across the window.
         int floor = Math.Min(requested, Math.Max(minimum, (int)Math.Round(requested * 0.72)));
         bool wrap = false;
-        FontStyle weight = family == "Yu Gothic UI" || family == "Microsoft JhengHei UI" || family == "Malgun Gothic"
-            ? FontStyle.Bold : FontStyle.Regular;
+        const FontStyle weight = FontStyle.Bold;
         using (var measuring = new Bitmap(1, 1))
         using (var measure = Graphics.FromImage(measuring))
         using (var format = new StringFormat(StringFormat.GenericTypographic)
@@ -804,11 +804,11 @@ internal sealed partial class SyncedLyrics
             Trimming = StringTrimming.EllipsisCharacter,
         })
         {
-            measure.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            measure.TextRenderingHint = TextRenderingHint.AntiAlias;
             float room = size.Width - 20;
             for (int pixels = requested; pixels > 0;)
             {
-                using (var primary = new Font(family, pixels, intro && family == LatinFont ? FontStyle.Bold : weight, GraphicsUnit.Pixel))
+                using (var primary = new Font(family, pixels, weight, GraphicsUnit.Pixel))
                 using (var context = intro || single ? null : new Font(family, Math.Max(1, (int)Math.Round(pixels * 2.0 / 3)),
                     weight, GraphicsUnit.Pixel))
                 using (var secondary = intro || bilingual ? new Font(intro ? family : ChineseFont, Math.Max(1, (int)Math.Round(pixels * 0.78)),
@@ -879,7 +879,7 @@ internal sealed partial class SyncedLyrics
                     using (var dim = new SolidBrush(Color.FromArgb(intro ? 190 : 158, Color.White)))
                     using (var soft = new SolidBrush(Color.FromArgb(223, Color.White)))
                     {
-                        graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                        graphics.TextRenderingHint = TextRenderingHint.AntiAlias;
                         if (intro)
                         {
                             graphics.DrawString(text[0], primary, Brushes.White, new RectangleF(6, 3, width - 12,
