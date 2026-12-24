@@ -38,6 +38,19 @@ internal sealed partial class SyncedLyrics
         return CreditLabel.IsMatch(text) || NoticeLine.IsMatch(text);
     }
 
+    // Song-structure tags copied from annotation sites: "[Chorus: Roy Blair]",
+    // "[Verse 1]", "(Bridge)", "【副歌】". A whole-line tag is never sung.
+    private static readonly Regex SectionTag = new Regex(
+        @"^\s*[\[【(（]\s*(?:verse|chorus|pre-?chorus|post-?chorus|hook|bridge|intro|outro|refrain|interlude|" +
+        @"instrumental|break(?:down)?|drop|spoken|rap|ad-?libs?|part|主歌|副歌|間奏|间奏|前奏|尾奏|橋段|桥段|導歌|导歌|" +
+        @"說唱|说唱|合唱|獨白|独白)(?![a-z])[^\]】)）]*[\]】)）]\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static bool IsSectionTag(string text)
+    {
+        return SectionTag.IsMatch(text);
+    }
+
     // Lines such as "♫" or "* * *" carry no words; treat them as timed gaps.
     private static bool HasWords(string text)
     {
@@ -97,6 +110,8 @@ internal sealed partial class SyncedLyrics
             if (line.Chinese != null && NoticeLine.IsMatch(line.Chinese)) line.Chinese = null;
         }
         var drop = new bool[lines.Count];
+        // Dropped rather than blanked, so the previous line stays until the next one.
+        for (int i = 0; i < lines.Count; i++) if (IsSectionTag(lines[i].Text)) drop[i] = true;
         Func<int, bool> credit = i => IsCreditLine(lines[i].Text) || IsTitleHeader(lines[i].Text, track) ||
             IsHeaderBeforeCredits(lines, i);
         for (int pass = 0; pass < 2; pass++)

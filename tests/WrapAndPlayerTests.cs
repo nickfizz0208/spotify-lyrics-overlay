@@ -333,6 +333,14 @@ internal static partial class OverlayUpdateTests
         SyncedLyrics.AttachKrc(single, "[21700,800]<0,800,0>LEMONADE");
         Assert(single[0].Words != null && single[0].Words.Length == 1 && single[0].Words[0].Until == 8,
             "a one-word line keeps its word timing");
+        var tags = SyncedLyrics.Parse("[00:00][Intro]\n[00:05]First line\n[00:10][Chorus: Roy Blair]\n[00:11]Do you ever wanna call me up?\n" +
+            "[00:15](Verse 2)\n[00:16](Hey, hey) here we go\n[00:20]【副歌1】\n[00:21](Oh)\n[00:24][Bridge]\n[00:25]Chorus line in the lyrics\n[00:30]Last line");
+        var tagClean = SyncedLyrics.StripCredits(tags, hotTrack);
+        Assert(string.Join(" | ", tagClean.Select(x => x.Text)) ==
+            "First line | Do you ever wanna call me up? | (Hey, hey) here we go | (Oh) | Chorus line in the lyrics | Last line",
+            "section tags such as [Chorus: Roy Blair] are removed anywhere, sung brackets stay (" +
+            string.Join(" | ", tagClean.Select(x => x.Text)) + ")");
+        Assert(SyncedLyrics.DisplayIndex(tagClean, 10.5, 60) == 0, "the line before a removed tag stays on screen");
         var titleSung = SyncedLyrics.Parse("[00:00]Hot mess\n[00:03]A hot mess hot mess");
         Assert(SyncedLyrics.StripCredits(titleSung, hotTrack).Count == 2, "a first line that sings the title is kept");
         var dashLyric = SyncedLyrics.Parse("[00:00]Go - go - go\n[00:05]Second line");
