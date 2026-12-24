@@ -368,6 +368,7 @@ internal sealed class Overlay : Form
     }
 
     internal bool HasVisibleLyrics { get { return Visible && hasFrame && !lyricHitArea.IsEmpty; } }
+    internal int SlideDirection { get { return previousFrame == null ? 0 : slideDirection; } }
 
     internal void ResyncLyrics()
     {
@@ -447,8 +448,9 @@ internal sealed class Overlay : Form
         }
 
         long difference = (long)line - shownSyncedLine;
-        bool adjacent = !syncedLyrics.Single && !changedTrack && shownTranslation == null &&
-            syncedLyrics.CurrentTranslation == null && line >= 0 && shownSyncedLine >= 0 && Math.Abs(difference) == 1;
+        bool adjacent = !syncedLyrics.Single && !changedTrack && line >= 0 && shownSyncedLine >= 0 &&
+            Math.Abs(difference) == 1;
+        bool refreshDuringSlide = !changedTrack && difference == 0 && previousFrame != null && queuedFrame == null;
         bool switchesTitle = (line == SyncedLyrics.Intro && shownSyncedLine >= 0) ||
             (line >= 0 && shownSyncedLine == SyncedLyrics.Intro);
         shownSyncedTrack = syncedLyrics.Lines;
@@ -456,6 +458,14 @@ internal sealed class Overlay : Form
         shownTranslation = syncedLyrics.CurrentTranslation;
         shownWords = syncedLyrics.CurrentWords;
         Bitmap frame = syncedLyrics.Render(ClientSize, TextScales[textSize]);
+        if (refreshDuringSlide && frame != null)
+        {
+            // A late translation or word timing update only changes the destination.
+            shownFrame.Dispose();
+            shownFrame = frame;
+            DrawFrame();
+            return;
+        }
         ShowFrame(frame, adjacent ? Math.Sign(difference) : 0, changedTrack || switchesTitle);
     }
 

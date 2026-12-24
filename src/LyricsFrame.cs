@@ -1,5 +1,5 @@
 ﻿using System;
-using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -8,6 +8,32 @@ internal static class LyricsFrame
 {
     [ThreadStatic] private static byte[] shadowSource, shadowHorizontal;
 
+    // Bitmap.Tag belongs to the optional KTV mask. Keep the measured slot with
+    // its bitmap even when highlighting is off or the next cue has no translation.
+    private sealed class Rows
+    {
+        internal int Slot, Extra;
+        internal float Primary, Context;
+        internal bool Centered;
+
+        internal int Top(int index) { return index * Slot + (index >= 2 ? Extra : 0); }
+        internal float FontSize(int index) { return index == 1 ? Primary : Context; }
+    }
+
+    private static readonly ConditionalWeakTable<Bitmap, Rows> layouts = new ConditionalWeakTable<Bitmap, Rows>();
+
+    internal static void SetRows(Bitmap frame, int slot, float primary, float context, bool centered)
+    {
+        layouts.Add(frame, new Rows { Slot = slot, Extra = frame.Height - slot * 3,
+            Primary = primary, Context = context, Centered = centered });
+    }
+
+    private static Rows Layout(Bitmap frame)
+    {
+        Rows rows;
+        return layouts.TryGetValue(frame, out rows) ? rows :
+            new Rows { Slot = frame.Height / 3, Primary = 1, Context = 1 };
+    }
 
     internal static bool Present(IntPtr window, Size size, Bitmap mask, Bitmap previous = null, float progress = 1,
         int direction = 1, float textScale = 1, bool deeperShadow = false, bool nativeText = false, byte opacity = 255,
@@ -158,14 +184,15 @@ internal static class LyricsFrame
         }
     }
 
-    private static void DrawTransition(Graphics graphics, Size size, Bitmap before, Bitmap after, Rectangle from,
+    internal static void DrawTransition(Graphics graphics, Size size, Bitmap before, Bitmap after, Rectangle from,
         Rectangle to, float progress, int direction, bool nativeText, ImageAttributes attributes)
     {
+        if (progress <= 0 && from.Size == before.Size) { graphics.DrawImageUnscaled(before, from.Location); return; }
+        if (progress >= 1 && to.Size == after.Size) { graphics.DrawImageUnscaled(after, to.Location); return; }
         float p = progress * progress * (3 - 2 * progress);
-        // Each mask already uses its own anchor. Only move the slots vertically.
+        Rows oldRows = Layout(before), newRows = Layout(after);
+        float top = from.Top + (to.Top - from.Top) * p;
         float height = from.Height + (to.Height - from.Height) * p;
-        float slot = height / 3;
-        float top = (size.Height - height) / 2;
         graphics.CompositingMode = CompositingMode.SourceOver;
         graphics.SetClip(new RectangleF(0, top, size.Width, height));
         // The edge lines take turns fading so only three positions can be visible.
@@ -175,23 +202,41 @@ internal static class LyricsFrame
         {
             float oldAlpha = i == outgoing ? Math.Max(0, 1 - 2 * p) : 1 - p;
             float newAlpha = i == incoming ? Math.Max(0, 2 * p - 1) : p;
-            float oldHeight = nativeText ? from.Height / 3f : slot;
-            float newHeight = nativeText ? to.Height / 3f : slot;
-            DrawSlot(graphics, before, i, from.X, top + (i - direction * p) * slot + (slot - oldHeight) / 2,
-                from.Width, oldHeight, oldAlpha, attributes);
-            DrawSlot(graphics, after, i, to.X, top + (i + direction * (1 - p)) * slot + (slot - newHeight) / 2,
-                to.Width, newHeight, newAlpha, attributes);
+            DrawSlot(graphics, before, i, oldRows, from, i - direction, newRows, to,
+                p, oldAlpha, nativeText, attributes);
+            DrawSlot(graphics, after, i, newRows, to, i + direction, oldRows, from,
+                1 - p, newAlpha, nativeText, attributes);
         }
     }
 
-    private static void DrawSlot(Graphics graphics, Bitmap frame, int index, float x, float y,
-        int width, float height, float opacity, ImageAttributes attributes)
+    private static void DrawSlot(Graphics graphics, Bitmap frame, int index, Rows rows, Rectangle area,
+        int target, Rows other, Rectangle otherArea, float p, float opacity,
+        bool nativeText, ImageAttributes attributes)
     {
         if (opacity <= 0) return;
-        var tint = new ColorMatrix { Matrix33 = opacity };
-        attributes.SetColorMatrix(tint);
-        int slot = frame.Height / 3;
-        var destination = new Rectangle((int)Math.Round(x), (int)Math.Round(y), width, Math.Max(1, (int)Math.Round(height)));
-        graphics.DrawImage(frame, destination, 0, index * slot, frame.Width, slot, GraphicsUnit.Pixel, attributes);
+        int start = rows.Top(index);
+        int height = rows.Top(index + 1) - start;
+        // Align the original lyrics, keeping the entire translation attached to
+        // the active row. Both copies of a shared line follow the same centre.
+        float scale = (float)area.Height / frame.Height;
+        float otherScale = (float)otherArea.Height / other.Top(3);
+        float center = area.Top + (start + rows.Slot / 2f) * scale;
+        float end = otherArea.Top + (other.Top(target) + other.Slot / 2f) * otherScale;
+        float x = area.X;
+        if (nativeText && (rows.Extra > 0 || other.Extra > 0) && target >= 0 && target <= 2)
+        {
+            // Match the two font sizes throughout the crossfade to avoid double lettering.
+            float ratio = other.FontSize(target) / rows.FontSize(index);
+            float zoom = 1 + (ratio - 1) * p;
+            x += (rows.Centered ? area.Width / 2f : 6) * (1 - zoom);
+            scale *= zoom;
+        }
+        else if (!nativeText) scale += (otherScale * other.Slot / rows.Slot - scale) * p;
+        float y = center + (end - center) * p - rows.Slot * scale / 2;
+        int width = nativeText ? (int)Math.Round(frame.Width * scale) : area.Width;
+        var destination = new Rectangle((int)Math.Round(x), (int)Math.Round(y), Math.Max(1, width),
+            Math.Max(1, (int)Math.Round(height * scale)));
+        attributes.SetColorMatrix(new ColorMatrix { Matrix33 = opacity });
+        graphics.DrawImage(frame, destination, 0, start, frame.Width, height, GraphicsUnit.Pixel, attributes);
     }
 }

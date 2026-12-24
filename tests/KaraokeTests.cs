@@ -89,6 +89,86 @@ internal static partial class OverlayUpdateTests
         if (Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") == "pull_request") SaveKaraokeFrames();
     }
 
+    private static void CheckTranslatedSlides()
+    {
+        RunWindowsForms(async delegate
+        {
+            var rows = SyncedLyrics.Parse("[00:00]Above\n[00:05]A quiet afternoon\n[00:10]Clouds above the city\n[00:15]Below");
+            rows[1].Chinese = "寧靜的午後";
+            rows[2].Chinese = "城市上空的雲";
+            var source = new SyncedLyrics { Translation = SyncedLyrics.ExistingTranslation };
+            var now = DateTimeOffset.UtcNow;
+            var sample = Sample("Slide", 6, now);
+            source.Remember(sample.Key, rows, now.UtcDateTime);
+            await source.ApplyTrack(sample);
+            using (var window = new Overlay(new IntPtr(1), new string[0], source))
+            {
+                window.Show();
+                await WaitForFrame(window, true, "present the initial translated cue");
+                source.Tick(now.AddSeconds(5));
+                Assert(window.SlideDirection == 1, "slide to a translated line");
+                source.Tick(now);
+                Assert(window.SlideDirection == -1, "reverse between translated lines");
+                rows[2].Chinese = null;
+                source.Tick(now.AddSeconds(5));
+                Assert(window.SlideDirection == 1, "slide even if the next translation is missing");
+                source.Tick(now.AddSeconds(10));
+                source.Tick(now);
+                Assert(window.SlideDirection == 0, "skip sliding across a non-adjacent seek");
+                window.Close();
+            }
+
+            var size = new Size(480, 264);
+            foreach (bool bilingual in new[] { true, false })
+            {
+                source.Karaoke = source.Centered = bilingual;
+                rows[2].Chinese = bilingual ? "城市上空的雲" : null;
+                source.Tick(now);
+                using (var before = source.Render(size, 1))
+                {
+                    source.Tick(now.AddSeconds(5));
+                    using (var after = source.Render(size, 1))
+                    using (var sheet = new Bitmap(size.Width * 3, size.Height * 3))
+                    using (var preview = Graphics.FromImage(sheet))
+                    {
+                        preview.Clear(Color.FromArgb(24, 24, 24));
+                        var from = LyricsFrame.Fit(size, before, 1, true, source.Centered);
+                        var to = LyricsFrame.Fit(size, after, 1, true, source.Centered);
+                        for (int i = 0; i <= 8; i++)
+                        using (var frame = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb))
+                        using (var graphics = Graphics.FromImage(frame))
+                        using (var attributes = new ImageAttributes())
+                        {
+                            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                            attributes.SetWrapMode(WrapMode.TileFlipXY);
+                            LyricsFrame.DrawTransition(graphics, size, before, after, from, to, i / 8f, 1, true, attributes);
+                            preview.DrawImageUnscaled(frame, i % 3 * size.Width, i / 3 * size.Height);
+                            if (i == 0 || i == 8)
+                            {
+                                using (var expected = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb))
+                                using (var g = Graphics.FromImage(expected))
+                                {
+                                    g.DrawImageUnscaled(i == 0 ? before : after, i == 0 ? from.Location : to.Location);
+                                    Assert(SamePixels(frame, expected), "slide endpoint matches the full rendered frame");
+                                }
+                            }
+                            if (i == 4)
+                            {
+                                var bands = ReadBands(frame, 32);
+                                Assert(bands.Count == (bilingual ? 4 : 3) &&
+                                    bands[0].Top > from.Top + ReadBands(before)[0].Top &&
+                                    bands[0].Top < from.Top + ReadBands(before)[1].Top,
+                                    "translated rows move between slots without clipping the translation");
+                            }
+                        }
+                        if (bilingual) sheet.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "slide-preview.png"), ImageFormat.Png);
+                    }
+                }
+            }
+        });
+    }
+
     private static bool SamePixels(Bitmap a, Bitmap b)
     {
         for (int y = 0; y < a.Height; y++)

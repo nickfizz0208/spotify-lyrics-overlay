@@ -66,6 +66,7 @@
 | [CheckLanguageBatches](../tests/LyricOptionTests.cs) | 重複句、本機列、回應合併、取消後回傳 | 略過本機與已有譯文的字句，沒有錯位、過期寫入或原文遺失 |
 | [CheckPhraseBoundaries](../tests/LyricOptionTests.cs) | 38.20 秒的長句，下一句從 50.31 秒開始 | 到 50.309 秒仍保留原句，50.31 秒換句，明確的空白段落應隱藏 |
 | [CheckKaraoke、CheckSlowVerse](../tests/KaraokeTests.cs) | 增強型 LRC、YRC、無效時間、反覆倒退 | 只有主句亮度改變，倒退可還原原始像素，慢歌原文與譯文共同維持到換句 |
+| [CheckTranslatedSlides](../tests/KaraokeTests.cs) | 連續譯文、下一句缺譯、倒退與跨句跳轉 | 相鄰句滑動，跨句跳轉直接定位。檢查 `dist/slide-preview.png` 的九個畫面，確認原文沒有大小不同的重影、譯文隨主句移動 |
 | [CheckPlacement、CheckAlignment](../tests/PlacementTests.cs) | 移動、縮放、預覽對齊，分別取消與套用 | 取消恢復原範圍與對齊，套用保留結果，選單與畫面一致 |
 | [CheckReplace、CheckWindows、CheckProcessTransaction](../tests/OverlayUpdateTests.cs) | 鎖檔、重複啟動、新版成功或無法啟動 | 保留單一執行個體，正常時替換，異常時還原舊 EXE，測試資料不被刪除 |
 

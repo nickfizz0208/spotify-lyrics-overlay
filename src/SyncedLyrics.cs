@@ -869,6 +869,8 @@ internal sealed partial class SyncedLyrics
                         continue;
                     }
                     var frame = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+                    if (!intro && !single)
+                        LyricsFrame.SetRows(frame, slot, primary.Size, context.Size, Centered);
                     using (var graphics = Graphics.FromImage(frame))
                     using (var dim = new SolidBrush(Color.FromArgb(intro ? 190 : 158, Color.White)))
                     using (var translated = new SolidBrush(Color.FromArgb(223, Color.White)))

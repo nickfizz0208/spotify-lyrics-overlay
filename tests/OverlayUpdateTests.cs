@@ -622,6 +622,7 @@ internal static partial class OverlayUpdateTests
         CheckSourceAdapters();
         CheckPhraseBoundaries();
         CheckKaraoke();
+        CheckTranslatedSlides();
         CheckLanguageBatches().GetAwaiter().GetResult();
         CheckRowOptions();
         CheckAlignment();
