@@ -68,6 +68,7 @@
 | [CheckKaraoke、CheckSlowVerse](../tests/KaraokeTests.cs) | 增強型 LRC、YRC、無效時間、反覆倒退 | 只有主句亮度改變，倒退可還原原始像素，慢歌原文與譯文共同維持到換句 |
 | [CheckTranslatedSlides](../tests/KaraokeTests.cs) | 連續譯文、下一句缺譯、倒退與跨句跳轉 | 相鄰句滑動，跨句跳轉直接定位。檢查 `dist/slide-preview.png` 的九個畫面，確認原文沒有大小不同的重影、譯文隨主句移動 |
 | [CheckLineWrap、CheckWrappedRender](../tests/WrapAndPlayerTests.cs) | 36 字的日文長句、空格位置不同的句子、表情符號、長譯文 | 主句分成兩行且字高至少 18px，KTV 先掃第一行再接第二行，倒退還原，上下句不變亮，短句維持單行 |
+| [CheckWordSources](../tests/WrapAndPlayerTests.cs) | KRC 解碼、拆分與合併斷句、開頭結尾製作名單、只用逐字時間 | KRC 依行內偏移接上，文字不同不接，名單只從兩端拿掉，沒有逐字時間的句子不跑高亮 |
 | [CheckPlayers](../tests/WrapAndPlayerTests.cs) | Spotify、YouTube Music PWA、th-ch 用戶端與瀏覽器識別碼，各種影片標題 | 瀏覽器預設不跟隨，Spotify 資料不清理，影片標題去掉 MV／Official／Topic 等字樣 |
 | [CheckPlacement、CheckAlignment](../tests/PlacementTests.cs) | 移動、縮放、預覽對齊、切換行數與翻譯，分別取消與套用 | 取消恢復原範圍、對齊、行數與翻譯，套用保留結果，選單與畫面一致 |
 | [CheckReplace、CheckWindows、CheckProcessTransaction](../tests/OverlayUpdateTests.cs) | 鎖檔、重複啟動、新版成功或無法啟動 | 保留單一執行個體，正常時替換，異常時還原舊 EXE，測試資料不被刪除 |

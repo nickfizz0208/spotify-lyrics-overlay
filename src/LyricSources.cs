@@ -147,7 +147,7 @@ internal sealed partial class SyncedLyrics
 
     private static List<Line> ReadSong(int source, object song, string query, CancellationToken token, Request send)
     {
-        string original, translation = "", timed = "";
+        string original, translation = "", timed = "", krc = null;
         if (source == NetEase)
         {
             object data = send("https://music.163.com/api/song/lyric?lv=1&tv=1&yv=1&id=" + Escape(Str(song, "id")),
@@ -177,8 +177,14 @@ internal sealed partial class SyncedLyrics
             object candidate = Items(send("https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=" +
                 Escape(query) + "&hash=" + Escape(hash), token), "candidates").FirstOrDefault();
             if (candidate == null) return null;
-            original = Decode64(Str(send("https://lyrics.kugou.com/download?ver=1&client=pc&fmt=lrc&charset=utf8&id=" +
-                Escape(Str(candidate, "id")) + "&accesskey=" + Escape(Str(candidate, "accesskey")), token), "content"));
+            string download = "https://lyrics.kugou.com/download?ver=1&client=pc&charset=utf8&id=" +
+                Escape(Str(candidate, "id")) + "&accesskey=" + Escape(Str(candidate, "accesskey"));
+            original = Decode64(Str(send(download + "&fmt=lrc", token), "content"));
+            // KRC carries per-word timing from the same recording. It is optional.
+            try { krc = DecodeKrc(Convert.FromBase64String(Str(send(download + "&fmt=krc", token), "content"))); }
+            catch (FormatException) { krc = null; }
+            catch (WebException) { krc = null; }
+            catch (InvalidDataException) { krc = null; }
         }
         var lines = Parse(original);
         if (lines == null) return null;
@@ -187,6 +193,7 @@ internal sealed partial class SyncedLyrics
         if (!lines.Any(x => x.Text.Length > 0)) return null;
         AttachTranslations(lines, Parse(translation));
         if (timed.Length > 0) AttachYrc(lines, timed);
+        if (krc != null) AttachKrc(lines, krc);
         return lines;
     }
 
@@ -285,7 +292,7 @@ internal sealed partial class SyncedLyrics
         });
         // The translation search may already have visited NetEase.
         MatchTiming(rows, netease);
-        return rows;
+        return StripCredits(rows, track);
     }
 
     private static bool ServiceError(Exception ex)

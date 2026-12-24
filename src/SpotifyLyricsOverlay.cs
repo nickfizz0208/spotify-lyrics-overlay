@@ -138,14 +138,15 @@ internal sealed class Overlay : Form
             UpdateSyncedFrame();
         });
         menu.Settings.DropDownItems.Add(alignmentMenu);
-        var karaoke = new ToolStripMenuItem("KTV 逐字高亮") { Checked = syncedLyrics.Karaoke, CheckOnClick = true };
-        karaoke.Click += delegate
+        // 0 off, 1 only with real word timing, 2 also estimate from line length.
+        var karaoke = AppearanceMenu("KTV 逐字高亮", new[] { "關閉", "只用逐字時間", "含估算" }, KaraokeMode, value =>
         {
-            syncedLyrics.Karaoke = karaoke.Checked;
-            SaveAppearance();
+            syncedLyrics.Karaoke = value != 0;
+            syncedLyrics.EstimateKaraoke = value == 2;
             ClearFrame();
             UpdateSyncedFrame();
-        };
+        });
+        karaoke.ToolTipText = "「只用逐字時間」只在歌詞有每個字的時間時跑高亮，其他歌整句顯示白字。";
         menu.Settings.DropDownItems.Add(karaoke);
         var browsers = new ToolStripMenuItem("讀取瀏覽器播放") { Checked = syncedLyrics.IncludeBrowsers, CheckOnClick = true,
             ToolTipText = "也跟隨瀏覽器分頁中的 YouTube Music 等播放。一般影片也可能被當成歌曲查詢歌詞。" };
@@ -247,6 +248,12 @@ internal sealed class Overlay : Form
     internal static void ApplyDefaults(SyncedLyrics engine)
     {
         engine.Translation = SyncedLyrics.ExistingTranslation;
+        engine.EstimateKaraoke = false;
+    }
+
+    private int KaraokeMode
+    {
+        get { return !syncedLyrics.Karaoke ? 0 : syncedLyrics.EstimateKaraoke ? 2 : 1; }
     }
 
     private void LoadSettings()
@@ -265,7 +272,10 @@ internal sealed class Overlay : Form
                 shadowStyle = object.Equals(key.GetValue("ShadowStyle"), 0) ? 0 : 1;
                 // 1, 3 or 5. Older versions read anything other than 1 as three rows.
                 syncedLyrics.RowCount = key.GetValue("LyricRows") as int? ?? 3;
-                syncedLyrics.Karaoke = !object.Equals(key.GetValue("Karaoke"), 0);
+                // Older versions stored 1 for on; they read 2 as on as well.
+                object karaokeValue = key.GetValue("Karaoke");
+                syncedLyrics.Karaoke = !object.Equals(karaokeValue, 0);
+                syncedLyrics.EstimateKaraoke = object.Equals(karaokeValue, 2);
                 syncedLyrics.Centered = !object.Equals(key.GetValue("LyricAlignment"), 0);
                 syncedLyrics.IncludeBrowsers = object.Equals(key.GetValue("IncludeBrowsers"), 1);
                 syncedLyrics.HideDuringVideo = object.Equals(key.GetValue("HideDuringVideo"), 1);
@@ -324,7 +334,7 @@ internal sealed class Overlay : Form
             {
                 if (key == null) return;
                 key.SetValue("LyricRows", syncedLyrics.RowCount);
-                key.SetValue("Karaoke", syncedLyrics.Karaoke ? 1 : 0);
+                key.SetValue("Karaoke", KaraokeMode);
                 key.SetValue("LyricAlignment", syncedLyrics.Centered ? 1 : 0);
                 key.SetValue("IncludeBrowsers", syncedLyrics.IncludeBrowsers ? 1 : 0);
                 key.SetValue("HideDuringVideo", syncedLyrics.HideDuringVideo ? 1 : 0);

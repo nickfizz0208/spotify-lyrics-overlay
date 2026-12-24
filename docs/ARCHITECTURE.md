@@ -8,6 +8,8 @@
 |---|---|---|
 | 通知區沒有曲目 | `SyncedLyrics.ReadPlayer`、`SelectSession`、`PlayerKind` | 檢查播放器識別碼、瀏覽器選項、必要欄位及 `Refresh` 重試 |
 | 快捷鍵沒反應 | `Overlay.HandleHotkey`、`SyncedLyrics.SendCommand` | 確認 `RegisterHotKey` 是否成功，以及選到的工作階段 |
+| 製作名單出現在字幕 | `StripCredits`、`IsCreditLine` | 只處理開頭與結尾連續的名單、標題行及相鄰的括號名單 |
+| 高亮跟不上唱法 | `OptionalWords`、`AttachKrc`、`MatchTiming` | 確認是否有 YRC／KRC、文字是否相符，以及 `EstimateKaraoke` |
 | 長句太小或換行怪 | `RenderRows`、`LineWrap.Break` | 檢查字級下限、斷點與 `KaraokeMask` 各行範圍 |
 | 換歌後還在等待 | `SpotifyTimeline.Accept` | 比較原始位置、更新時間、曲長及新曲等待起點 |
 | 曲目正確但歌詞錯誤 | `ApplyTrack`、`Lookup` | 核對曲目鍵、本機命中、來源設定與錄音比對 |

@@ -50,6 +50,7 @@ using System.Reflection;
         'src\SyncedLyrics.cs'
         'src\MediaSessions.cs'
         'src\LineWrap.cs'
+        'src\LyricCredits.cs'
         'src\WordTiming.cs'
         'src\KaraokeMask.cs'
         'src\LyricSources.cs'

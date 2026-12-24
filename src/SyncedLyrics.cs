@@ -51,6 +51,15 @@ internal sealed partial class SyncedLyrics
     private int index = Hidden;
     internal bool Centered = true;
     internal bool Karaoke = true;
+    // Sweep lines that only have a start time by spreading the line evenly.
+    internal bool EstimateKaraoke = true;
+
+    // .NET Framework may default to SSL 3 and TLS 1.0 without an app config.
+    // Kugou refuses those, so also allow TLS 1.1 and 1.2 for lyric lookups.
+    static SyncedLyrics()
+    {
+        ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls11 | SecurityProtocolType.Tls12;
+    }
 
     internal SyncedLyrics(Func<Track, CancellationToken, List<Line>> download = null,
         Func<string, List<Line>> readLocal = null)
@@ -277,11 +286,12 @@ internal sealed partial class SyncedLyrics
             if (lyrics == null || lyrics[0].Source == 0) return;
             if (Provider == Automatic)
             {
-                // A successful LRCLIB lookup in original-only mode has not yet
-                // visited NetEase. Keep displaying it while both refinements run.
-                bool supplement = Karaoke && Translation == OriginalOnly && lyrics[0].Source == Lrclib &&
-                    !lyrics.Any(row => row.Words != null);
-                var words = supplement ? Task.Run(() => OptionalWords(track, token), token) : null;
+                // Lyrics without word timing borrow it from NetEase (unless the
+                // translation search already visited it) or Kugou's KRC. Keep
+                // displaying the lines while both refinements run.
+                bool supplement = Karaoke && !lyrics.Any(row => row.Words != null);
+                bool visited = Translation != OriginalOnly || lyrics[0].Source == NetEase;
+                var words = supplement ? Task.Run(() => OptionalWords(track, token, visited), token) : null;
                 var refined = await Task.Run(() => ImproveTiming(lyrics, track, token), token);
                 if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
                 if (refined != lyrics)
@@ -741,7 +751,9 @@ internal sealed partial class SyncedLyrics
             if (next >= Lines.Count || VisibleUntil(Lines, next - 1, latestTrack.Length) < Lines[next].Seconds) break;
             text[center + k] = Lines[next].Text;
         }
-        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, Karaoke ? line : null);
+        // Without real word timing the sweep is only a guess, so it is optional.
+        bool sweep = Karaoke && (line.Words != null || EstimateKaraoke);
+        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, sweep ? line : null);
     }
 
     internal bool AdvanceHighlight(Bitmap frame, DateTimeOffset now)

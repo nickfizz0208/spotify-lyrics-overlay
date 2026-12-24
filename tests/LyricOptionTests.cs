@@ -62,9 +62,13 @@ internal static partial class OverlayUpdateTests
                 new { songname = "Demo", singername = "Artist", hash = "test", duration = 180 }
             } } });
             if (calls == 2) return Payload(new { candidates = new[] { new { id = "2", accesskey = "fixture" } } });
+            if (url.Contains("fmt=krc"))
+                return Payload(new { content = Convert.ToBase64String(EncodeKrc("[5000,1000]<0,400,0>Wor<400,600,0>ld")) });
             return Payload(new { content = Encoded(original) });
         });
         Assert(kugou.Count == 2 && kugou[1].Text == "World" && kugou[1].Chinese == null, "Kugou returns timed originals");
+        Assert(kugou[1].Words != null && kugou[1].Words.Length == 2 && Math.Abs(kugou[1].Words[1].Start - 5.4) < 0.001 &&
+            kugou[0].Words == null, "Kugou KRC adds word timing from the same recording");
         var log = new List<int>();
         var choice = SyncedLyrics.SelectLyrics(0, SyncedLyrics.OriginalOnly, id =>
         {
@@ -168,13 +172,18 @@ internal static partial class OverlayUpdateTests
                     menu.Settings.ShowDropDown();
                     var settings = menu.Settings.DropDownItems.OfType<ToolStripMenuItem>().ToArray();
                     var karaoke = settings.Single(x => x.Text == "KTV 逐字高亮");
-                    Assert(engine.Karaoke && karaoke.Checked, "enable KTV by default");
-                    karaoke.PerformClick();
+                    Assert(engine.Karaoke && karaoke.DropDownItems.Count == 3 &&
+                        ((ToolStripMenuItem)karaoke.DropDownItems[2]).Checked, "the test engine sweeps with estimates");
+                    karaoke.DropDownItems[0].PerformClick();
                     using (var plain = engine.Render(window.ClientSize, 1))
                         Assert(!engine.Karaoke && plain.Tag == null && engine.Lines == rows,
                             "disable the highlight without another network request");
-                    karaoke.PerformClick();
-                    Assert(engine.Karaoke && karaoke.Checked && engine.LineIndex == 1, "turn on KTV without seeking");
+                    karaoke.DropDownItems[1].PerformClick();
+                    using (var timedOnly = engine.Render(window.ClientSize, 1))
+                        Assert(engine.Karaoke && !engine.EstimateKaraoke && (timedOnly.Tag != null) == (engine.CurrentWords != null),
+                            "timed-only KTV sweeps only lines with word timing");
+                    karaoke.DropDownItems[2].PerformClick();
+                    Assert(engine.Karaoke && engine.EstimateKaraoke && engine.LineIndex == 1, "turn on estimated KTV without seeking");
                     var count = settings.Single(x => x.Text == "歌詞行數");
                     var align = settings.Single(x => x.Text == "歌詞對齊");
                     Assert(engine.Centered && ((ToolStripMenuItem)align.DropDownItems[1]).Checked,

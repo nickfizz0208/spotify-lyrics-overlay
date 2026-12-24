@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Text;
 
 internal static partial class OverlayUpdateTests
 {
@@ -170,6 +173,97 @@ internal static partial class OverlayUpdateTests
         }
         engine.RowCount = 4;
         Assert(engine.RowCount == 3, "unsupported row counts fall back to three");
+    }
+
+    private static byte[] EncodeKrc(string text)
+    {
+        using (var packed = new MemoryStream())
+        {
+            packed.WriteByte(0x78);
+            packed.WriteByte(0x9c);
+            using (var deflate = new System.IO.Compression.DeflateStream(packed, System.IO.Compression.CompressionMode.Compress, true))
+            {
+                var bytes = Encoding.UTF8.GetBytes(text);
+                deflate.Write(bytes, 0, bytes.Length);
+            }
+            var body = packed.ToArray();
+            var result = new byte[body.Length + 4];
+            result[0] = (byte)'k'; result[1] = (byte)'r'; result[2] = (byte)'c'; result[3] = (byte)'1';
+            for (int i = 0; i < body.Length; i++) result[i + 4] = (byte)(body[i] ^ SyncedLyrics.KrcKey[i % SyncedLyrics.KrcKey.Length]);
+            return result;
+        }
+    }
+
+    private static void CheckWordSources()
+    {
+        string krc = "[id:1]NL[1000,2400]<0,500,0>Hel<500,500,0>lo <1000,1400,0>worldNL[4000,900]<0,400,0>Next<400,500,0> one";
+        krc = krc.Replace("NL", "\n");
+        Assert(SyncedLyrics.DecodeKrc(EncodeKrc(krc)) == krc, "decode a Kugou KRC payload");
+        Assert(SyncedLyrics.DecodeKrc(Encoding.UTF8.GetBytes("[00:01]plain")) == null &&
+            SyncedLyrics.DecodeKrc(new byte[] { (byte)'k', (byte)'r', (byte)'c', (byte)'1', 1, 2, 3 }) == null,
+            "reject anything that is not KRC");
+        var rows = SyncedLyrics.Parse("[00:01.00]Hello world\n[00:04.00]Next one");
+        SyncedLyrics.AttachKrc(rows, krc);
+        Assert(rows[0].Words != null && rows[0].Words.Length == 3 && Math.Abs(rows[0].Words[1].Start - 1.5) < 0.001 &&
+            Math.Abs(rows[0].Words[2].End - 3.4) < 0.001 && rows[1].Words != null,
+            "KRC offsets are relative to each line");
+        var other = SyncedLyrics.Parse("[00:01.00]Something else\n[00:04.00]Next one");
+        SyncedLyrics.AttachKrc(other, krc);
+        Assert(other[0].Words == null && other[1].Words != null, "KRC words attach only where the text matches");
+
+        var split = SyncedLyrics.Parse("[00:19.39]Baby\n[00:20.60]Got me looking so crazy");
+        var joined = SyncedLyrics.Parse("[00:19.68]Baby got me looking so crazy");
+        joined[0].Words = new[] {
+            new SyncedLyrics.Word { Start = 19.68, End = 20.0, Until = 4 },
+            new SyncedLyrics.Word { Start = 20.6, End = 20.9, Until = 8 },
+            new SyncedLyrics.Word { Start = 20.9, End = 21.2, Until = 11 },
+            new SyncedLyrics.Word { Start = 21.2, End = 21.8, Until = 19 },
+            new SyncedLyrics.Word { Start = 21.8, End = 22.6, Until = 28 } };
+        SyncedLyrics.MatchTiming(split, joined);
+        Assert(split[0].Words != null && split[0].Words.Length == 1 && split[0].Words[0].Until == 4 &&
+            split[1].Words != null && split[1].Words.Length == 4 && Math.Abs(split[1].Words[0].Start - 20.6) < 0.001 &&
+            split[1].Words.Last().Until == split[1].Text.Length,
+            "split one timed phrase across two rows when the joined text matches");
+        var whole = SyncedLyrics.Parse("[00:30]Hello world");
+        var parts = SyncedLyrics.Parse("[00:30.20]Hello\n[00:31.00]world");
+        parts[0].Words = new[] { new SyncedLyrics.Word { Start = 30.2, End = 30.5, Until = 3 }, new SyncedLyrics.Word { Start = 30.5, End = 30.9, Until = 5 } };
+        parts[1].Words = new[] { new SyncedLyrics.Word { Start = 31.0, End = 31.4, Until = 3 }, new SyncedLyrics.Word { Start = 31.4, End = 32.0, Until = 5 } };
+        SyncedLyrics.MatchTiming(whole, parts);
+        Assert(whole[0].Words != null && whole[0].Words.Length == 4 && Math.Abs(whole[0].Words[2].Start - 31.0) < 0.001 &&
+            whole[0].Words.Last().Until == whole[0].Text.Length, "join two timed phrases into one row");
+        var different = SyncedLyrics.Parse("[00:19.39]Baby\n[00:20.60]Something else");
+        SyncedLyrics.MatchTiming(different, joined);
+        Assert(different[0].Words == null && different[1].Words == null, "never split when the text differs");
+
+        var track = new SyncedLyrics.Track { Title = "Perfect Night", Artist = "LE SSERAFIM" };
+        var credits = SyncedLyrics.Parse("[00:00]Perfect Night - LE SSERAFIM\n[00:01]Lyrics by : A/B\n" +
+            "[00:02]Composed by : C/\"hitman\" bang\n[00:03]Produced by : 13\n[00:04](SCORE(13)/Megatone(13))\n" +
+            "[00:10](Hey, hey) here we go\n[00:20]作曲 : this is sung\n[01:00]Last line\n[01:05]Mixed by : X\n" +
+            "[01:06](Y/Z)\n[01:07]作词：某人\n[01:10]");
+        var cleaned = SyncedLyrics.StripCredits(credits, track);
+        Assert(cleaned[0].Text == "(Hey, hey) here we go" && cleaned.Any(x => x.Text == "作曲 : this is sung") &&
+            cleaned[cleaned.Count - 2].Text == "Last line" && cleaned.Last().Text == "",
+            "strip credits and the title header from both ends only (" + string.Join(" | ", cleaned.Select(x => x.Text)) + ")");
+        var korean = SyncedLyrics.Parse("[00:00]작사 : 누군가\n[00:01]작곡：누군가\n[00:05]노래 시작");
+        Assert(SyncedLyrics.StripCredits(korean, track).Single().Text == "노래 시작", "strip Korean credit labels");
+        var onlyCredits = SyncedLyrics.Parse("[00:00]Lyrics by : A");
+        Assert(SyncedLyrics.StripCredits(onlyCredits, track) == onlyCredits, "never empty a lyric list");
+
+        var plain = SyncedLyrics.Parse("[00:00]First\n[00:04]Second line here\n[00:09]Third");
+        var engine = new SyncedLyrics();
+        Overlay.ApplyDefaults(engine);
+        var now = DateTimeOffset.UtcNow;
+        var sample = Sample("Timed", 5, now, 60);
+        engine.Remember(sample.Key, plain, now.UtcDateTime);
+        engine.ApplyTrack(sample).GetAwaiter().GetResult();
+        using (var frame = engine.Render(new Size(600, 330), 1))
+            Assert(engine.Karaoke && !engine.EstimateKaraoke && frame.Tag == null,
+                "by default a line without word timing stays white instead of guessing");
+        plain[1].Words = new[] { new SyncedLyrics.Word { Start = 4, End = 5, Until = 6 },
+            new SyncedLyrics.Word { Start = 6, End = 8, Until = plain[1].Text.Length } };
+        engine.Tick(now.AddMilliseconds(1));
+        using (var frame = engine.Render(new Size(600, 330), 1))
+            Assert(frame.Tag is KaraokeMask, "real word timing still sweeps by default");
     }
 
     private static void CheckVideoHiding()
