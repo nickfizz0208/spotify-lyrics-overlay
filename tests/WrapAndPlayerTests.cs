@@ -504,6 +504,123 @@ internal static partial class OverlayUpdateTests
         }
     }
 
+    private static void CheckLyricStore()
+    {
+        var now = DateTimeOffset.UtcNow;
+        // Timing offsets: positive shows lyrics earlier, remembered per song.
+        var rows = SyncedLyrics.Parse("[00:00]A\n[00:05]B\n[00:10]C");
+        var engine = new SyncedLyrics();
+        var song = Sample("Offset song", 4.8, now, 60);
+        engine.Remember(song.Key, rows, now.UtcDateTime);
+        engine.ApplyTrack(song).GetAwaiter().GetResult();
+        Assert(engine.LineIndex == 0 && engine.Offset == 0, "no offset by default");
+        Assert(engine.AdjustOffset(SyncedLyrics.OffsetStep) == 0.5 && engine.LineIndex == 1,
+            "shifting lyrics earlier moves to the line about to be sung");
+        Assert(song.PositionAt(now) == 4.8, "the playback clock itself is not shifted");
+        var reopened = new SyncedLyrics();
+        reopened.Remember(song.Key, rows, now.UtcDateTime);
+        reopened.ApplyTrack(Sample("Offset song", 4.8, now, 60)).GetAwaiter().GetResult();
+        Assert(reopened.Offset == 0.5 && reopened.LineIndex == 1, "the offset is remembered for this song after a restart");
+        var other = new SyncedLyrics();
+        var otherSong = Sample("Different song", 4.8, now, 60);
+        other.Remember(otherSong.Key, rows, now.UtcDateTime);
+        other.ApplyTrack(otherSong).GetAwaiter().GetResult();
+        Assert(other.Offset == 0, "other songs keep their own timing");
+        Assert(engine.ResetOffset() == 0 && engine.LineIndex == 0, "reset returns to the original timing");
+        engine.AdjustOffset(-SyncedLyrics.OffsetStep);
+        Assert(engine.Offset == -0.5 && Overlay.DescribeOffset(-0.5) == "這首歌的歌詞延後 0.5 秒" &&
+            Overlay.DescribeOffset(1) == "這首歌的歌詞提早 1.0 秒" && Overlay.DescribeOffset(0) == "已回到原本的時間",
+            "offsets are described in plain words");
+        for (int i = 0; i < 100; i++) engine.AdjustOffset(SyncedLyrics.OffsetStep);
+        Assert(engine.Offset == SyncedLyrics.OffsetLimit, "offsets stop at the limit");
+        engine.ResetOffset();
+
+        // Lyrics on disk.
+        var store = new SyncedLyrics((t, c) => null, k => null) { UseDisk = true };
+        var track = Sample("Stored song", 1, now, 120);
+        var lines = SyncedLyrics.Parse("[00:01]Hello world\n[00:05]Next");
+        foreach (var line in lines) line.Source = SyncedLyrics.Kugou;
+        lines[0].Chinese = "你好世界";
+        lines[0].Words = new[] { new SyncedLyrics.Word { Start = 1, End = 1.5, Until = 5 }, new SyncedLyrics.Word { Start = 1.5, End = 2, Until = 11 } };
+        store.WriteStored(track, lines, 2);
+        int chosen;
+        var back = store.ReadStored(track, out chosen);
+        Assert(back != null && back.Count == 2 && back[0].Text == "Hello world" && back[0].Chinese == "你好世界" &&
+            back[0].Source == SyncedLyrics.Kugou && back[0].Words.Length == 2 && back[0].Words[1].Until == 11 &&
+            back[0].Words[1].Start == 1.5 && chosen == 2, "saved lyrics keep text, translation, word timing and the chosen version");
+        store.Provider = SyncedLyrics.NetEase;
+        Assert(store.ReadStored(track, out chosen) == null, "a different source setting has its own copy");
+        store.Provider = SyncedLyrics.Automatic;
+        store.WriteStored(track, lines, 1, DateTime.UtcNow.AddDays(-31));
+        Assert(store.ReadStored(track, out chosen) == null && chosen == 1, "copies older than 30 days are fetched again with the same version");
+        var imported = SyncedLyrics.Parse("[00:01]Mine");
+        var importedTrack = Sample("Imported song", 1, now, 60);
+        store.WriteStored(importedTrack, imported, 0);
+        Assert(store.ReadStored(importedTrack, out chosen) == null, "imported LRCs are never copied into the online store");
+        int limit = SyncedLyrics.CacheLimit;
+        SyncedLyrics.CacheLimit = 3;
+        try
+        {
+            for (int i = 0; i < 6; i++) store.WriteStored(Sample("Limit " + i, 1, now, 60), lines, 0);
+            Assert(Directory.GetFiles(Path.Combine(SyncedLyrics.StoreRoot, "Cache"), "*.lyrics.gz").Length == 3,
+                "the oldest copies are removed beyond the limit");
+        }
+        finally { SyncedLyrics.CacheLimit = limit; }
+
+        int downloads = 0;
+        Func<SyncedLyrics.Track, System.Threading.CancellationToken, List<SyncedLyrics.Line>> online = (t, c) =>
+        {
+            downloads++;
+            var result = SyncedLyrics.Parse("[00:01]From the service\n[00:06]Second");
+            foreach (var line in result) line.Source = SyncedLyrics.Kugou;
+            return result;
+        };
+        var first = new SyncedLyrics(online, k => null) { UseDisk = true, Provider = SyncedLyrics.Kugou };
+        first.ApplyTrack(Sample("Disk song", 1, now, 90)).GetAwaiter().GetResult();
+        var second = new SyncedLyrics(online, k => null) { UseDisk = true, Provider = SyncedLyrics.Kugou };
+        second.ApplyTrack(Sample("Disk song", 1, now, 90)).GetAwaiter().GetResult();
+        Assert(downloads == 1 && second.Lines != null && second.Lines[0].Text == "From the service",
+            "a restarted overlay reuses saved lyrics without asking the service again");
+        var local = new SyncedLyrics(online, k => SyncedLyrics.Parse("[00:01]Imported line")) { UseDisk = true, Provider = SyncedLyrics.Kugou };
+        local.ApplyTrack(Sample("Disk song", 1, now, 90)).GetAwaiter().GetResult();
+        Assert(local.Lines[0].Text == "Imported line" && !local.NextVersion(), "an imported LRC still wins over saved lyrics and has no other versions");
+
+        // Versions.
+        SyncedLyrics picker = null;
+        picker = new SyncedLyrics((t, c) =>
+        {
+            var result = SyncedLyrics.Parse("[00:01]Version " + picker.VariantFor(t.Key));
+            result[0].Source = SyncedLyrics.Kugou;
+            return result;
+        }, k => null) { Provider = SyncedLyrics.Kugou };
+        var picked = Sample("Version song", 1, now, 90);
+        picker.ApplyTrack(picked).GetAwaiter().GetResult();
+        Assert(picker.Lines[0].Text == "Version 0" && picker.NextVersion(), "switch to another lyric version");
+        picker.ApplyTrack(Sample("Version song", 1.2, now.AddMilliseconds(200), 90)).GetAwaiter().GetResult();
+        Assert(picker.Lines != null && picker.Lines[0].Text == "Version 1", "the next lookup asks for the next version");
+
+        var asked = new List<int>();
+        Func<int, List<SyncedLyrics.Line>> catalogs = id => { asked.Add(id); return SyncedLyrics.Parse("[00:01]From " + id); };
+        Func<int, string> version = v => { var r = SyncedLyrics.SelectVariant(0, SyncedLyrics.OriginalOnly, catalogs, v); return r == null ? null : r[0].Text; };
+        Assert(version(0) == "From 4" && version(1) == "From 2" && version(2) == "From 3" && version(3) == "From 1" && version(4) == null,
+            "automatic versions follow Kugou, NetEase, QQ, LRCLIB and end after the last");
+        asked.Clear();
+        version(2);
+        Assert(asked.Distinct().Count() == asked.Count, "each catalog is asked once per version change");
+
+        var pair = new SyncedLyrics.Track { Title = "Demo", Artist = "Artist", Duration = 180 };
+        int step = 0;
+        var later = SyncedLyrics.ProviderLyrics(SyncedLyrics.Kugou, pair, System.Threading.CancellationToken.None, (url, ct, referer, body) =>
+        {
+            if (++step == 1) return Payload(new { data = new { info = new[] {
+                new { songname = "Demo", singername = "Artist", hash = "first", duration = 180 },
+                new { songname = "Demo", singername = "Artist", hash = "second", duration = 181 } } } });
+            if (url.Contains("/search?")) return Payload(new { candidates = new[] { new { id = url.Contains("hash=second") ? "2" : "1", accesskey = "k" } } });
+            return Payload(new { content = Encoded(url.Contains("id=2") ? "[00:01]Second result" : "[00:01]First result") });
+        }, 1);
+        Assert(later != null && later[0].Text == "Second result", "a manual source offers its next search result as the next version");
+    }
+
     private static void CheckPlayers()
     {
         Assert(SyncedLyrics.PlayerKind("Spotify.exe", false) == SyncedLyrics.SpotifyPlayer &&

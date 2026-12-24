@@ -242,10 +242,12 @@ internal sealed partial class SyncedLyrics
         return lines;
     }
 
-    internal static List<Line> ProviderLyrics(int source, Track track, CancellationToken token, Request send = null)
+    // skip > 0 asks for a later search result of the same catalog ("換一個歌詞版本").
+    internal static List<Line> ProviderLyrics(int source, Track track, CancellationToken token, Request send = null,
+        int skip = 0)
     {
         token.ThrowIfCancellationRequested();
-        if (source == Lrclib) return Download(track, token);
+        if (source == Lrclib) return skip > 0 ? null : Download(track, token);
         if (send == null) send = Json;
         string artist = ArtistSeparator.Split(track.Artist)[0].Trim();
         string query = track.Title + " " + (ArtistKey(artist) == "sakanaction" ? "サカナクション" : artist);
@@ -253,7 +255,7 @@ internal sealed partial class SyncedLyrics
         if (!ContainsKana(query)) query = Simplified(query);
         var candidates = SearchCatalog(source, query, token, send)
             .Where(song => Matches(source, song, track, artist))
-            .OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).Take(2);
+            .OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).Skip(skip).Take(2);
         foreach (var song in candidates)
         {
             token.ThrowIfCancellationRequested();
@@ -305,12 +307,40 @@ internal sealed partial class SyncedLyrics
         catch (IOException) { return rows; }
     }
 
+    internal static readonly int[] AutomaticOrder = { Kugou, NetEase, QQMusic, Lrclib };
+
+    // Version 0 is the usual choice. Later versions are the other catalogs that
+    // returned lyrics, in the automatic order; null once they run out.
+    internal static List<Line> SelectVariant(int provider, int translation, Func<int, List<Line>> fetch, int variant)
+    {
+        if (variant <= 0) return SelectLyrics(provider, translation, fetch);
+        var seen = new Dictionary<int, List<Line>>();
+        Func<int, List<Line>> once = id =>
+        {
+            List<Line> rows;
+            if (!seen.TryGetValue(id, out rows)) { rows = fetch(id); seen[id] = rows; }
+            return rows;
+        };
+        var first = SelectLyrics(provider, translation, once);
+        if (first == null) return null;
+        var others = new List<List<Line>>();
+        foreach (int id in AutomaticOrder)
+        {
+            List<Line> rows;
+            try { rows = once(id); }
+            catch (WebException) { continue; }
+            catch (IOException) { continue; }
+            if (rows != null && rows != first) others.Add(rows);
+        }
+        return variant - 1 < others.Count ? others[variant - 1] : null;
+    }
+
     internal static List<Line> SelectLyrics(int provider, int translation, Func<int, List<Line>> fetch)
     {
         if (provider != Automatic) return fetch(provider);
         // Measured on 2026-12-25: Kugou had word timing for every sampled song and the
         // most translations, NetEase the next most translations, LRCLIB the least.
-        var order = new[] { Kugou, NetEase, QQMusic, Lrclib };
+        var order = AutomaticOrder;
         List<Line> original = null;
         Exception failure = null;
         foreach (int source in order)
@@ -332,16 +362,31 @@ internal sealed partial class SyncedLyrics
 
     private List<Line> Fetch(Track track, CancellationToken token)
     {
+        int variant = VariantFor(track.Key);
+        var rows = FetchVariant(track, token, variant);
+        if (rows == null && variant > 0)
+        {
+            // Past the last version: start again from the first.
+            RememberVariant(track.Key, 0);
+            rows = FetchVariant(track, token, 0);
+        }
+        return StripCredits(rows, track);
+    }
+
+    // A manual source only ever offers its own later search results.
+    private List<Line> FetchVariant(Track track, CancellationToken token, int variant)
+    {
+        if (Provider != Automatic) return FromSource(Provider, track, token, variant);
         List<Line> netease = null;
-        var rows = SelectLyrics(Provider, Translation, id =>
+        var rows = SelectVariant(Provider, Translation, id =>
         {
             var result = FromSource(id, track, token);
             if (id == NetEase) netease = result;
             return result;
-        });
+        }, variant);
         // The translation search may already have visited NetEase.
         MatchTiming(rows, netease);
-        return StripCredits(rows, track);
+        return rows;
     }
 
     private static bool ServiceError(Exception ex)
@@ -350,11 +395,11 @@ internal sealed partial class SyncedLyrics
             ex is ArgumentException || ex is InvalidOperationException || ex is TimeoutException || ex is OverflowException;
     }
 
-    private static List<Line> FromSource(int id, Track track, CancellationToken token)
+    private static List<Line> FromSource(int id, Track track, CancellationToken token, int skip = 0)
     {
         try
         {
-            var rows = ProviderLyrics(id, track, token);
+            var rows = ProviderLyrics(id, track, token, null, skip);
             if (rows != null) foreach (var row in rows) row.Source = id;
             return rows;
         }

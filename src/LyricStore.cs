@@ -1,0 +1,267 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Web.Script.Serialization;
+
+// Per-song timing offsets, the chosen lyric version and a small on-disk copy of
+// online lyrics. Everything stays under %LOCALAPPDATA%\SpotifyLyricsOverlay and is
+// never uploaded. Imported LRCs live in the separate Lyrics folder and still win.
+internal sealed partial class SyncedLyrics
+{
+    // Tests point this at a temporary folder before creating any engine.
+    internal static string StoreRoot = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SpotifyLyricsOverlay");
+    internal static int CacheLimit = 2000;
+    internal static readonly TimeSpan CacheLifetime = TimeSpan.FromDays(30);
+    internal const double OffsetStep = 0.5, OffsetLimit = 30;
+    private const int CacheFormat = 1;
+
+    private Dictionary<string, double> offsets;
+    private readonly Dictionary<string, int> variants = new Dictionary<string, int>();
+    private readonly HashSet<string> skipDisk = new HashSet<string>();
+    private double offset;
+    internal bool UseDisk;
+
+    private static string Hash(string text)
+    {
+        using (var sha = SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "");
+    }
+
+    // ---- Timing offset: positive shows lyrics earlier. ----
+
+    internal double Offset { get { return offset; } }
+
+    private string OffsetFile { get { return Path.Combine(StoreRoot, "Offsets.txt"); } }
+
+    private double OffsetFor(Track track)
+    {
+        if (track == null) return 0;
+        LoadOffsets();
+        double value;
+        return offsets.TryGetValue(Hash(track.Song), out value) ? value : 0;
+    }
+
+    private void LoadOffsets()
+    {
+        if (offsets != null) return;
+        offsets = new Dictionary<string, double>();
+        try
+        {
+            if (!File.Exists(OffsetFile)) return;
+            foreach (string row in File.ReadAllLines(OffsetFile))
+            {
+                string[] parts = row.Split('\t');
+                double value;
+                if (parts.Length == 2 && parts[0].Length == 64 &&
+                    double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out value) &&
+                    Math.Abs(value) <= OffsetLimit)
+                    offsets[parts[0]] = value;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private void SaveOffsets()
+    {
+        try
+        {
+            Directory.CreateDirectory(StoreRoot);
+            string temporary = OffsetFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllLines(temporary, offsets.Select(pair =>
+                pair.Key + "\t" + pair.Value.ToString("0.0", CultureInfo.InvariantCulture)));
+            if (File.Exists(OffsetFile)) File.Replace(temporary, OffsetFile, null);
+            else File.Move(temporary, OffsetFile);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    // Shift this song's lyrics; returns the new offset in seconds.
+    internal double AdjustOffset(double delta)
+    {
+        if (latestTrack == null) return offset;
+        LoadOffsets();
+        double next = Math.Round(Math.Max(-OffsetLimit, Math.Min(OffsetLimit, offset + delta)) * 10) / 10;
+        string key = Hash(latestTrack.Song);
+        if (Math.Abs(next) < 0.05) offsets.Remove(key);
+        else offsets[key] = next;
+        offset = Math.Abs(next) < 0.05 ? 0 : next;
+        SaveOffsets();
+        Tick(DateTimeOffset.UtcNow);
+        Notify();
+        return offset;
+    }
+
+    internal double ResetOffset()
+    {
+        return AdjustOffset(-offset);
+    }
+
+    // Lyric decisions use the shifted position; the playback clock itself does not.
+    private double LyricPosition(Track track, DateTimeOffset now)
+    {
+        return track.PositionAt(now) + offset;
+    }
+
+    // ---- Lyric versions ----
+
+    internal int VariantFor(string key)
+    {
+        int value;
+        lock (variants) return key != null && variants.TryGetValue(key, out value) ? value : 0;
+    }
+
+    private void RememberVariant(string key, int value)
+    {
+        lock (variants)
+        {
+            if (value <= 0) variants.Remove(key);
+            else variants[key] = value;
+        }
+    }
+
+    // Ask for the next version of the current song. Imported LRCs always win, so
+    // there is nothing to switch while one is shown.
+    internal bool NextVersion()
+    {
+        if (latestTrack == null || (Lines != null && Lines.Count > 0 && Lines[0].Source == 0)) return false;
+        string key = latestTrack.Key;
+        RememberVariant(key, VariantFor(key) + 1);
+        lock (skipDisk) skipDisk.Add(key);
+        cache.Remove(key);
+        CancelLookup();
+        retryAfter = DateTime.MinValue;
+        SetTrack(latestTrack, null);
+        return true;
+    }
+
+    // ---- On-disk lyrics ----
+
+    private string CachePath(Track track)
+    {
+        return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + Translation) + ".lyrics.gz");
+    }
+
+    private sealed class StoredLyrics
+    {
+        public int Format, Variant;
+        public long Fetched;
+        public List<StoredLine> Lines;
+    }
+
+    private sealed class StoredLine
+    {
+        public double S;
+        public string T, C;
+        public int O;
+        public double[] W;
+    }
+
+    // Returns null when missing, unreadable or older than the lifetime. The chosen
+    // version survives expiry so a refresh asks for the same one.
+    internal List<Line> ReadStored(Track track, out int variant)
+    {
+        variant = 0;
+        lock (skipDisk) if (skipDisk.Contains(track.Key)) return null;
+        string path = CachePath(track);
+        try
+        {
+            if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return null;
+            StoredLyrics stored;
+            using (var file = File.OpenRead(path))
+            using (var unzip = new GZipStream(file, CompressionMode.Decompress))
+            using (var reader = new StreamReader(unzip, Encoding.UTF8))
+            {
+                var buffer = new char[4 * 1024 * 1024];
+                int length = reader.ReadBlock(buffer, 0, buffer.Length);
+                if (length == buffer.Length) return null;
+                stored = new JavaScriptSerializer { MaxJsonLength = buffer.Length }
+                    .Deserialize<StoredLyrics>(new string(buffer, 0, length));
+            }
+            if (stored == null || stored.Format != CacheFormat || stored.Lines == null || stored.Lines.Count == 0) return null;
+            variant = Math.Max(0, stored.Variant);
+            if (DateTime.UtcNow - new DateTime(stored.Fetched, DateTimeKind.Utc) > CacheLifetime) return null;
+            var lines = new List<Line>();
+            foreach (var row in stored.Lines)
+            {
+                if (row.T == null || row.O <= 0) return null;
+                var line = new Line { Seconds = row.S, Text = row.T, Chinese = row.C, Source = row.O };
+                if (row.W != null && row.W.Length > 0 && row.W.Length % 3 == 0)
+                {
+                    line.Words = new Word[row.W.Length / 3];
+                    for (int i = 0; i < line.Words.Length; i++)
+                        line.Words[i] = new Word { Start = row.W[3 * i], End = row.W[3 * i + 1], Until = (int)row.W[3 * i + 2] };
+                    if (line.Words.Last().Until != line.Text.Length) line.Words = null;
+                }
+                lines.Add(line);
+            }
+            // Most recently used files survive the size limit.
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+            return lines;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (InvalidDataException) { return null; }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    // Only online results are stored; imported LRCs are already on disk.
+    internal void WriteStored(Track track, List<Line> lines, int variant)
+    {
+        WriteStored(track, lines, variant, DateTime.UtcNow);
+    }
+
+    internal void WriteStored(Track track, List<Line> lines, int variant, DateTime fetched)
+    {
+        if (lines == null || lines.Count == 0 || lines[0].Source == 0) return;
+        string path = CachePath(track);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            var stored = new StoredLyrics
+            {
+                Format = CacheFormat, Variant = variant, Fetched = fetched.Ticks,
+                Lines = lines.Select(line => new StoredLine
+                {
+                    S = line.Seconds, T = line.Text, C = line.Chinese, O = line.Source,
+                    W = line.Words == null ? null : line.Words.SelectMany(w => new[] { w.Start, w.End, w.Until }).ToArray(),
+                }).ToList(),
+            };
+            string json = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 }.Serialize(stored);
+            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            using (var file = File.Create(temporary))
+            using (var zip = new GZipStream(file, CompressionMode.Compress))
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(json);
+                zip.Write(bytes, 0, bytes.Length);
+            }
+            if (File.Exists(path)) File.Replace(temporary, path, null);
+            else File.Move(temporary, path);
+            lock (skipDisk) skipDisk.Remove(track.Key);
+            PruneStored(Path.GetDirectoryName(path));
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    private static void PruneStored(string folder)
+    {
+        var files = new DirectoryInfo(folder).GetFiles("*.lyrics.gz");
+        if (files.Length <= CacheLimit) return;
+        foreach (var old in files.OrderBy(f => f.LastWriteTimeUtc).Take(files.Length - CacheLimit))
+        {
+            try { old.Delete(); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+}

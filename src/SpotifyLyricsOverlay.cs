@@ -73,7 +73,8 @@ internal sealed class Overlay : Form
     private bool hasFrame;
     private bool retryFrame;
     // Ctrl + Alt + L, then the playback keys. Each id is unregistered only if it was registered.
-    private static readonly Keys[] HotkeyKeys = { Keys.L, Keys.Left, Keys.Space, Keys.Right };
+    private static readonly Keys[] HotkeyKeys =
+        { Keys.L, Keys.Left, Keys.Space, Keys.Right, Keys.OemOpenBrackets, Keys.OemCloseBrackets };
     private readonly bool[] hotkeys = new bool[HotkeyKeys.Length];
     private readonly Native.MouseHookCallback mouseCallback;
     private IntPtr mouseHook;
@@ -112,6 +113,12 @@ internal sealed class Overlay : Form
         menu.OverlayControls.DropDownItems.Add(toggle);
         menu.OverlayControls.DropDownItems.Add("移動／調整大小", null, delegate { PlaceOverlay(); });
         menu.OverlayControls.DropDownItems.Add("為目前歌曲匯入 LRC", null, delegate { ImportLyrics(); });
+        menu.OverlayControls.DropDownItems.Add(new ToolStripMenuItem("歌詞提早 0.5 秒", null,
+            delegate { ShiftLyrics(SyncedLyrics.OffsetStep); }) { ToolTipText = "Ctrl + Alt + [" });
+        menu.OverlayControls.DropDownItems.Add(new ToolStripMenuItem("歌詞延後 0.5 秒", null,
+            delegate { ShiftLyrics(-SyncedLyrics.OffsetStep); }) { ToolTipText = "Ctrl + Alt + ]" });
+        menu.OverlayControls.DropDownItems.Add("重設歌詞時間", null, delegate { ShiftLyrics(0); });
+        menu.OverlayControls.DropDownItems.Add("換一個歌詞版本", null, delegate { NextLyricVersion(); });
         menu.Appearance.Add(AppearanceMenu("字級", new[] { "小", "中", "大" }, textSize, value =>
         {
             if (textSize == value) return;
@@ -444,7 +451,9 @@ internal sealed class Overlay : Form
     private async void HandleHotkey(int id)
     {
         if (id == 1) { ToggleVisibility(); return; }
-        if (id < 2 || id > HotkeyKeys.Length) return;
+        if (id == 5) { ShiftLyrics(SyncedLyrics.OffsetStep); return; }
+        if (id == 6) { ShiftLyrics(-SyncedLyrics.OffsetStep); return; }
+        if (id < 2 || id > 4) return;
         int command = id == 2 ? SyncedLyrics.PreviousTrack : id == 3 ? SyncedLyrics.TogglePlayback : SyncedLyrics.NextTrack;
         await syncedLyrics.SendCommand(command);
         if (!IsDisposed) UpdateOverlay();
@@ -454,6 +463,38 @@ internal sealed class Overlay : Form
     {
         using (var help = new HelpDialog()) help.ShowDialog();
     }
+
+    // delta 0 resets this song. Positive shows the lyrics earlier.
+    internal void ShiftLyrics(double delta)
+    {
+        if (!syncedLyrics.HasTrack) { Hint("歌詞時間", "請先播放歌曲。"); return; }
+        double value = delta == 0 ? syncedLyrics.ResetOffset() : syncedLyrics.AdjustOffset(delta);
+        Hint("歌詞時間", DescribeOffset(value));
+    }
+
+    internal static string DescribeOffset(double value)
+    {
+        if (Math.Abs(value) < 0.05) return "已回到原本的時間";
+        return (value > 0 ? "這首歌的歌詞提早 " : "這首歌的歌詞延後 ") +
+            Math.Abs(value).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " 秒";
+    }
+
+    private void NextLyricVersion()
+    {
+        if (!syncedLyrics.HasTrack) { Hint("換一個歌詞版本", "請先播放歌曲。"); return; }
+        if (!syncedLyrics.NextVersion()) { Hint("換一個歌詞版本", "這首歌使用你匯入的 LRC，不會換成線上版本。"); return; }
+        Hint("換一個歌詞版本", "正在換成下一個版本，用完會回到第一個。");
+        ClearFrame();
+        UpdateOverlay();
+    }
+
+    private void Hint(string title, string text)
+    {
+        if (testSource != IntPtr.Zero) { LastHint = text; return; }
+        tray.ShowBalloonTip(2000, title, text, ToolTipIcon.None);
+    }
+
+    internal string LastHint { get; private set; }
 
     private void ToggleVisibility()
     {

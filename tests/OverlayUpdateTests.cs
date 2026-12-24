@@ -633,6 +633,7 @@ internal static partial class OverlayUpdateTests
         CheckWordSources();
         CheckHelp();
         CheckStartupRepair();
+        CheckLyricStore();
         CheckPlayers();
         CheckAlignment();
         CheckPlacement();
@@ -1066,6 +1067,8 @@ internal static partial class OverlayUpdateTests
     private static int Main(string[] args)
     {
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+        // Saved lyrics and timing offsets go to a throwaway folder, never the user's.
+        SyncedLyrics.StoreRoot = Path.Combine(Path.GetTempPath(), "SpotifyLyricsOverlayTests-" + Guid.NewGuid().ToString("N"));
         if (args.Length == 1 && args[0] == "--check-karaoke") return CheckLiveKaraoke();
         if (args.Length == 1 && args[0] == "--check-catalog") return CheckLiveCatalog();
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();

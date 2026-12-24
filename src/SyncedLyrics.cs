@@ -65,6 +65,8 @@ internal sealed partial class SyncedLyrics
         Func<string, List<Line>> readLocal = null)
     {
         this.download = download ?? (Func<Track, CancellationToken, List<Line>>)Fetch;
+        // Engines with injected sources (tests) keep the disk out of the picture.
+        UseDisk = download == null;
         this.readLocal = readLocal ?? (Func<string, List<Line>>)ReadLocal;
     }
 
@@ -94,7 +96,7 @@ internal sealed partial class SyncedLyrics
                         return source + (lookup != null && Translation == OnlineTranslation ? " 翻譯中" : " 僅原文");
                     return source + " 同步中";
                 }
-                double position = latestTrack.PositionAt(DateTimeOffset.UtcNow);
+                double position = LyricPosition(latestTrack, DateTimeOffset.UtcNow);
                 int next = FindLine(Lines, position) + 1;
                 while (next < Lines.Count && Lines[next].Text.Length == 0) next++;
                 return next == Lines.Count ? "已到歌曲尾段，等待換歌" :
@@ -157,7 +159,7 @@ internal sealed partial class SyncedLyrics
     {
         if (!IsPlaying) return 750;
         if (!HasLyrics || latestTrack == null) return 150;
-        double position = latestTrack.PositionAt(now);
+        double position = LyricPosition(latestTrack, now);
         int nextIndex = DisplayIndex(Lines, position, latestTrack.Length);
         if (nextIndex != index)
         {
@@ -257,6 +259,20 @@ internal sealed partial class SyncedLyrics
             // Imported LRCs remain available offline and during a server cooldown.
             List<Line> lyrics = await Task.Run(() => readLocal(key) ??
                 (track.Length > 0 ? readLocal(track.Song + "\n0") : null), token);
+            bool fromDisk = false;
+            if (lyrics == null && UseDisk)
+            {
+                // Lyrics fetched earlier are reused without another request.
+                var stored = await Task.Run(() =>
+                {
+                    int chosen;
+                    var rows = ReadStored(track, out chosen);
+                    return Tuple.Create(rows, chosen);
+                }, token);
+                if (stored.Item2 > 0) RememberVariant(key, stored.Item2);
+                lyrics = stored.Item1;
+                fromDisk = lyrics != null;
+            }
             if (lyrics == null)
             {
                 if (DateTime.UtcNow < serviceRetryAfter)
@@ -283,7 +299,7 @@ internal sealed partial class SyncedLyrics
             Remember(key, lyrics, DateTime.UtcNow);
             SetTrack(latestTrack, lyrics);
             // Publish originals immediately. An import or track switch invalidates this request.
-            if (lyrics == null || lyrics[0].Source == 0) return;
+            if (lyrics == null || lyrics[0].Source == 0 || fromDisk) return;
             if (Provider == Automatic)
             {
                 // Lyrics without word timing borrow it from NetEase (unless the
@@ -306,8 +322,9 @@ internal sealed partial class SyncedLyrics
                     var timed = await words;
                     if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
                     MatchTiming(lyrics, timed);
-                    // Prefer a fully word-timed version of the same recording over a guess.
-                    var better = PreferTimed(lyrics, StripCredits(timed, track));
+                    // Prefer a fully word-timed version of the same recording over a guess,
+                    // unless the user picked this version on purpose.
+                    var better = VariantFor(key) > 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, track));
                     if (better != lyrics)
                     {
                         lyrics = better;
@@ -320,6 +337,12 @@ internal sealed partial class SyncedLyrics
             }
             if (Translation == OnlineTranslation)
                 await TranslateMissing(lyrics, token, TranslateBatch);
+            if (UseDisk && lookup == request && latestTrack != null && latestTrack.Key == key)
+            {
+                var finished = lyrics;
+                int chosen = VariantFor(key);
+                await Task.Run(() => WriteStored(track, finished, chosen));
+            }
         }
         catch (OperationCanceledException) { if (!token.IsCancellationRequested) throw; }
         catch (Exception error)
@@ -440,6 +463,8 @@ internal sealed partial class SyncedLyrics
     private void SetTrack(Track track, List<Line> lyrics)
     {
         if (track == null) latestTrack = null;
+        // Each song keeps its own timing correction.
+        offset = OffsetFor(track);
         string key = track == null ? null : track.Key;
         int nextIndex = Hidden;
         bool isPlaying = track != null && track.Playing;
@@ -450,7 +475,7 @@ internal sealed partial class SyncedLyrics
             lookupError = null;
         }
         if (isPlaying && lyrics != null)
-            nextIndex = DisplayIndex(lyrics, track.PositionAt(DateTimeOffset.UtcNow), track.Length);
+            nextIndex = DisplayIndex(lyrics, LyricPosition(track, DateTimeOffset.UtcNow), track.Length);
         bool changedTrack = activeTrack != key || Lines != lyrics;
         if (!changedTrack && index == nextIndex && playing == isPlaying) return;
         activeTrack = key;
@@ -769,7 +794,7 @@ internal sealed partial class SyncedLyrics
     {
         if (!Karaoke || index < 0 || latestTrack == null || !playing || frame == null) return false;
         var mask = frame.Tag as KaraokeMask;
-        return mask != null && mask.Line == Lines[index] && mask.Advance(frame, latestTrack.PositionAt(now));
+        return mask != null && mask.Line == Lines[index] && mask.Advance(frame, LyricPosition(latestTrack, now));
     }
 
     internal Bitmap RenderPreview(Size size, float textScale)
@@ -967,7 +992,7 @@ internal sealed partial class SyncedLyrics
                         int[] breaks = rows.Length > 1 ? RowBreaks(active.Text, rows) : null;
                         if (rows.Length == 1 || breaks != null)
                             KaraokeMask.Attach(frame, bands.ToArray(), breaks, active, end, measure, primary,
-                                latestTrack.PositionAt(DateTimeOffset.UtcNow));
+                                LyricPosition(latestTrack, DateTimeOffset.UtcNow));
                     }
                     return frame;
                 }

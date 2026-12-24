@@ -51,6 +51,7 @@ using System.Reflection;
         'src\MediaSessions.cs'
         'src\LineWrap.cs'
         'src\LyricCredits.cs'
+        'src\LyricStore.cs'
         'src\WordTiming.cs'
         'src\KaraokeMask.cs'
         'src\LyricSources.cs'

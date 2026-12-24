@@ -8,6 +8,8 @@
 |---|---|---|
 | 通知區沒有曲目 | `SyncedLyrics.ReadPlayer`、`SelectSession`、`PlayerKind` | 檢查播放器識別碼、瀏覽器選項、必要欄位及 `Refresh` 重試 |
 | 快捷鍵沒反應 | `Overlay.HandleHotkey`、`SyncedLyrics.SendCommand` | 確認 `RegisterHotKey` 是否成功，以及選到的工作階段 |
+| 歌詞整首太快或太慢 | `LyricStore.cs` 的 `AdjustOffset`、`LyricPosition` | 偏移只用於選句與高亮，`SpotifyTimeline` 的播放時鐘不受影響；每首歌以 `Track.Song` 的雜湊存在 `Offsets.txt` |
+| 換一個歌詞版本、重開後不連網 | `NextVersion`、`SelectVariant`、`ReadStored`、`WriteStored` | 版本 0 為原本選擇，之後依自動順序換來源；手選來源用同一家的下一個搜尋結果。磁碟副本以曲目鍵、來源與翻譯設定分檔 |
 | 製作名單出現在字幕 | `StripCredits`、`IsCreditLine` | 只處理開頭與結尾連續的名單、標題行及相鄰的括號名單 |
 | 高亮跟不上唱法 | `OptionalWords`、`AttachKrc`、`MatchTiming` | 確認是否有 YRC／KRC、文字是否相符，以及 `EstimateKaraoke` |
 | 長句太小或換行怪 | `RenderRows`、`LineWrap.Break` | 檢查字級下限、斷點與 `KaraokeMask` 各行範圍 |
