@@ -10,6 +10,9 @@
 
 下載、解壓縮、雙擊 `SpotifyLyricsOverlay.exe`，然後用 Spotify 或 YouTube Music 播歌，歌詞就會出現在桌面上。其他操作都在下面這張表裡。
 
+> **YouTube Music 使用者：請下載 App，並打開「讀取瀏覽器播放」。**
+> 用 Chrome 或 Edge 開 `music.youtube.com`，點網址列右邊的「安裝」圖示安裝成 App，之後從 App 播歌。再到通知區綠色圖示按右鍵 →「設定」→ 勾選「讀取瀏覽器播放」。
+
 ### 快捷鍵（在任何程式裡都能用）
 
 | 按鍵 | 功能 |
@@ -53,7 +56,7 @@
 ### YouTube Music
 
 - 用 Chrome 或 Edge 開啟 `music.youtube.com`，從網址列的「安裝」圖示安裝成 App（PWA），或使用 th-ch/youtube-music 等電腦版用戶端。浮窗會自動跟隨，不需要額外設定。
-- 在一般瀏覽器分頁播放也能顯示歌詞，「設定 → 讀取瀏覽器播放」預設開啟。瀏覽器裡的一般影片也可能被當成歌曲、把影片標題送去查歌詞，不想這樣可以關掉。播放中的 App 永遠優先於瀏覽器分頁。
+- 在一般瀏覽器分頁播放時，到「設定 → 讀取瀏覽器播放」打開。這個選項預設關閉，因為瀏覽器裡的一般影片也可能被當成歌曲，把影片標題送去查歌詞。播放中的 App 永遠優先於瀏覽器分頁。
 - YouTube 影片標題常帶有「(Official Music Video)」、「【MV】」、「- YouTube」等字樣，頻道名稱也可能是「歌手 - Topic」。查歌詞前會先清掉這些字樣。Spotify 的曲目資料維持原樣，原本匯入的 LRC 照常使用。
 - Spotify 和 YouTube Music 同時開著時，浮窗跟隨正在播放的那個。播放中的 App 優先於瀏覽器分頁，想一邊聽 YouTube Music 一邊在瀏覽器看影片，請用安裝成 App 的版本。
 

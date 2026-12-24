@@ -238,7 +238,6 @@ internal sealed class Overlay : Form
     internal static void ApplyDefaults(SyncedLyrics engine)
     {
         engine.Translation = SyncedLyrics.ExistingTranslation;
-        engine.IncludeBrowsers = true;
     }
 
     private void LoadSettings()
@@ -259,7 +258,7 @@ internal sealed class Overlay : Form
                 syncedLyrics.RowCount = key.GetValue("LyricRows") as int? ?? 3;
                 syncedLyrics.Karaoke = !object.Equals(key.GetValue("Karaoke"), 0);
                 syncedLyrics.Centered = !object.Equals(key.GetValue("LyricAlignment"), 0);
-                syncedLyrics.IncludeBrowsers = !object.Equals(key.GetValue("IncludeBrowsers"), 0);
+                syncedLyrics.IncludeBrowsers = object.Equals(key.GetValue("IncludeBrowsers"), 1);
                 int provider = key.GetValue("LyricProvider") as int? ?? 0;
                 int translation = key.GetValue("Translation") as int? ?? SyncedLyrics.ExistingTranslation;
                 if (provider >= 0 && provider < SyncedLyrics.Providers.Length) syncedLyrics.Provider = provider;

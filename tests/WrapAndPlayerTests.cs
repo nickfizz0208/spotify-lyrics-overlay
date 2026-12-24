@@ -206,9 +206,9 @@ internal static partial class OverlayUpdateTests
         Assert(fresh.Translation == SyncedLyrics.OriginalOnly && !fresh.IncludeBrowsers && fresh.Karaoke && fresh.Provider == 0,
             "the lyric engine itself keeps neutral defaults");
         Overlay.ApplyDefaults(fresh);
-        Assert(fresh.Translation == SyncedLyrics.ExistingTranslation && fresh.IncludeBrowsers && fresh.Karaoke &&
+        Assert(fresh.Translation == SyncedLyrics.ExistingTranslation && !fresh.IncludeBrowsers && fresh.Karaoke &&
             fresh.Provider == SyncedLyrics.Automatic && fresh.RowCount == 3,
-            "a new install starts with existing translations, browser playback, KTV and automatic sources");
+            "a new install starts with existing translations, KTV and automatic sources, browsers off");
 
         string title = "Song (Live) - Remastered", artist = "Band";
         SyncedLyrics.CleanMetadata(SyncedLyrics.SpotifyPlayer, ref title, ref artist);
