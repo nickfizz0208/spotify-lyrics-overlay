@@ -8,8 +8,8 @@
 
 | 畫面或通知區狀態 | 先檢查什麼 | 建議處理 |
 |---|---|---|
-| 等待 Spotify 播放 | Spotify 桌面版是否有可讀的曲名和歌手 | 確認播放來源，再選「重新同步歌詞」 |
-| 暫時無法讀取 Spotify | Windows 媒體工作階段是否可存取 | 等待重連。若只有測試工具報錯，依下方環境檢查分開判讀 |
+| 等待 Spotify 或 YouTube Music 播放 | 播放器是否有可讀的曲名和歌手。瀏覽器分頁需開啟「讀取瀏覽器播放」 | 確認播放來源，再選「重新同步歌詞」 |
+| 暫時無法讀取播放器 | Windows 媒體工作階段是否可存取 | 等待重連。若只有測試工具報錯，依下方環境檢查分開判讀 |
 | 等待新曲的播放進度／暫用估計進度 | 是否剛切歌、秒數是否仍像上一首 | 觀察位置是否自動校正，持續異常時記錄時間順序 |
 | 找不到同步歌詞／限制查詢 | 手選來源、曲庫、限流及網路狀態 | 等待重試、手動切回自動或匯入本機 LRC |
 | 間奏中／已到歌曲尾段 | 下一句時間、明確空白、曲長 | 對照播放位置。若仍在唱就消失，記錄前後時間戳 |
@@ -66,10 +66,25 @@
 
 依據見 [UpdateUi.cs](../src/UpdateUi.cs)、[ReleaseUpdates.cs](../src/ReleaseUpdates.cs) 及 [UpdateWorker.cs](../src/UpdateWorker.cs)。
 
+### L07　YouTube Music 及瀏覽器播放的辨識有限
+
+**條件與影響。** Windows 媒體工作階段只提供播放程式的識別碼，不提供網址。YouTube Music PWA 以 Chromium 的 App ID `cinhimbnkkaeohfgghhklpknlkffjgod` 辨識，電腦版以識別碼中的 `youtube-music`、`th-ch.` 等字樣辨識。一般瀏覽器分頁無法分辨是 YouTube Music、一般 YouTube 影片或其他網站，所以「讀取瀏覽器播放」預設關閉，開啟後由使用者自行承擔誤判。Firefox 的識別碼依安裝而不同，可能無法辨識。
+
+**處理。** 影片標題只清理明顯的「Official」、「MV」、「Lyrics」、「- YouTube」及「- Topic」等字樣。「歌手 - 歌名」只在前段與頻道名相同時才去掉，避免把翻唱者或其他資訊當成歌手。清理後仍查無歌詞時，可匯入 LRC 或手選來源。Edge 安裝的 PWA 是否使用相同 App ID、各用戶端是否回報播放進度，**待確認**。
+
+依據見 [MediaSessions.cs](../src/MediaSessions.cs) 與 [CheckPlayers](../tests/WrapAndPlayerTests.cs)。
+
+### L08　長句換行與快捷鍵
+
+**條件與影響。** 長句的字級先縮到原本的 72% 左右，仍放不下才分兩行。最多兩行，更長時縮到最小字級並以「…」截斷，這時不顯示 KTV 高亮。上下句不會讓主句縮小，太長時以「…」省略。逐句時間的高亮依兩行的實際字寬分配進度。播放快捷鍵使用 `Ctrl + Alt` 加方向鍵或空白鍵，若被其他程式或顯示卡驅動佔用就會略過，目前沒有提示。
+
+依據見 [LineWrap.cs](../src/LineWrap.cs)、[RenderRows](../src/SyncedLyrics.cs) 及 [CheckWrappedRender](../tests/WrapAndPlayerTests.cs)。
+
 ## 環境待確認項目
 
 - **媒體 API 存取遭拒。** 若測試程序在 `GlobalSystemMediaTransportControlsSessionManager.RequestAsync` 就回傳 `0x80070005`，該程序尚未取得工作階段清單。分別觀察一般桌面浮窗和測試程序。只有測試程序受阻時，將該項標成「無法執行」，不要推論整台電腦無法播放或浮窗必定失效。具體權限原因需在相同環境重現後確認。
 - **多螢幕與縮放。** 單一解析度的預覽無法涵蓋跨螢幕移動、不同 DPI 或喚醒後的位置。沒有實機證據時記錄待測的組合。
+- **YouTube Music 實機。** PWA、th-ch 電腦版及瀏覽器分頁的工作階段識別碼、播放進度與上一首／下一首控制，需在實機播放確認。
 - **長時間資源使用。** 沒有固定場景、量測時間與對照值時，不推論發生記憶體洩漏或效能改善。
 
 ## 已修正且需持續回歸的案例

@@ -69,7 +69,9 @@ internal sealed class Overlay : Form
     private readonly ToolStripMenuItem alignmentMenu;
     private bool hasFrame;
     private bool retryFrame;
-    private bool hotkey;
+    // Ctrl + Alt + L, then the playback keys. Each id is unregistered only if it was registered.
+    private static readonly Keys[] HotkeyKeys = { Keys.L, Keys.Left, Keys.Space, Keys.Right };
+    private readonly bool[] hotkeys = new bool[HotkeyKeys.Length];
     private readonly Native.MouseHookCallback mouseCallback;
     private IntPtr mouseHook;
     private bool middlePressed, adjusting, showingPlacementSample;
@@ -140,6 +142,16 @@ internal sealed class Overlay : Form
             UpdateSyncedFrame();
         };
         menu.Settings.DropDownItems.Add(karaoke);
+        var browsers = new ToolStripMenuItem("讀取瀏覽器播放") { Checked = syncedLyrics.IncludeBrowsers, CheckOnClick = true,
+            ToolTipText = "也跟隨瀏覽器分頁中的 YouTube Music 等播放。一般影片也可能被當成歌曲查詢歌詞。" };
+        browsers.Click += delegate
+        {
+            syncedLyrics.IncludeBrowsers = browsers.Checked;
+            SaveAppearance();
+            syncedLyrics.Resync();
+            UpdateOverlay();
+        };
+        menu.Settings.DropDownItems.Add(browsers);
         menu.Settings.DropDownItems.Add(AppearanceMenu("歌詞來源", SyncedLyrics.Providers, syncedLyrics.Provider, value =>
         {
             syncedLyrics.Provider = value;
@@ -174,7 +186,9 @@ internal sealed class Overlay : Form
         Shown += delegate
         {
             if (testSource != IntPtr.Zero) { UpdateOverlay(); return; }
-            hotkey = Native.RegisterHotKey(Handle, 1, 0x4003, (uint)Keys.L);
+            // MOD_CONTROL | MOD_ALT | MOD_NOREPEAT. A key another program owns is simply skipped.
+            for (int i = 0; i < HotkeyKeys.Length; i++)
+                hotkeys[i] = Native.RegisterHotKey(Handle, i + 1, 0x4003, (uint)HotkeyKeys[i]);
             const int lowLevelMouse = 14;
             mouseHook = Native.SetWindowsHookEx(lowLevelMouse, mouseCallback, Native.GetModuleHandle(null), 0);
             UpdateOverlay();
@@ -226,6 +240,7 @@ internal sealed class Overlay : Form
                 syncedLyrics.Single = object.Equals(key.GetValue("LyricRows"), 1);
                 syncedLyrics.Karaoke = !object.Equals(key.GetValue("Karaoke"), 0);
                 syncedLyrics.Centered = !object.Equals(key.GetValue("LyricAlignment"), 0);
+                syncedLyrics.IncludeBrowsers = object.Equals(key.GetValue("IncludeBrowsers"), 1);
                 int provider = key.GetValue("LyricProvider") as int? ?? 0;
                 int translation = key.GetValue("Translation") as int? ?? 0;
                 if (provider >= 0 && provider < SyncedLyrics.Providers.Length) syncedLyrics.Provider = provider;
@@ -265,6 +280,7 @@ internal sealed class Overlay : Form
                 key.SetValue("LyricRows", syncedLyrics.Single ? 1 : 3);
                 key.SetValue("Karaoke", syncedLyrics.Karaoke ? 1 : 0);
                 key.SetValue("LyricAlignment", syncedLyrics.Centered ? 1 : 0);
+                key.SetValue("IncludeBrowsers", syncedLyrics.IncludeBrowsers ? 1 : 0);
                 key.SetValue("LyricProvider", syncedLyrics.Provider);
                 key.SetValue("Translation", syncedLyrics.Translation);
                 key.SetValue("TextSize", textSize);
@@ -344,7 +360,7 @@ internal sealed class Overlay : Form
 
     protected override void WndProc(ref Message message)
     {
-        if (message.Msg == 0x0312 && message.WParam.ToInt32() == 1) ToggleVisibility();
+        if (message.Msg == 0x0312) HandleHotkey(message.WParam.ToInt32());
         base.WndProc(ref message);
         const int displayChange = 0x007e, compositionChange = 0x031e, powerBroadcast = 0x0218;
         if (message.Msg == displayChange || message.Msg == compositionChange ||
@@ -354,6 +370,15 @@ internal sealed class Overlay : Form
             retryFrame = shownFrame != null;
             if (message.Msg == powerBroadcast) syncedLyrics.Resync();
         }
+    }
+
+    private async void HandleHotkey(int id)
+    {
+        if (id == 1) { ToggleVisibility(); return; }
+        if (id < 2 || id > HotkeyKeys.Length) return;
+        int command = id == 2 ? SyncedLyrics.PreviousTrack : id == 3 ? SyncedLyrics.TogglePlayback : SyncedLyrics.NextTrack;
+        await syncedLyrics.SendCommand(command);
+        if (!IsDisposed) UpdateOverlay();
     }
 
     private void ToggleVisibility()
@@ -399,7 +424,7 @@ internal sealed class Overlay : Form
     {
         if (!syncedLyrics.HasTrack)
         {
-            MessageBox.Show("請先在 Spotify 播放要匯入歌詞的歌曲。", "匯入歌詞", MessageBoxButtons.OK);
+            MessageBox.Show("請先在 Spotify 或 YouTube Music 播放要匯入歌詞的歌曲。", "匯入歌詞", MessageBoxButtons.OK);
             return;
         }
         string track = syncedLyrics.TrackKey;
@@ -644,7 +669,8 @@ internal sealed class Overlay : Form
         if (mouseHook != IntPtr.Zero) Native.UnhookWindowsHookEx(mouseHook);
         ClearFrame();
         animation.Dispose();
-        if (hotkey) Native.UnregisterHotKey(Handle, 1);
+        for (int i = 0; i < hotkeys.Length; i++)
+            if (hotkeys[i]) Native.UnregisterHotKey(Handle, i + 1);
         updates.Dispose();
         tray.Visible = false;
         tray.Dispose();

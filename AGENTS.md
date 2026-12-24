@@ -20,8 +20,8 @@
 | 工作 | 優先查閱 | 主要入口 |
 |---|---|---|
 | 使用方式、預設值、版本差異 | [README](README.md)、[更新日誌](CHANGELOG.md) | `VERSION`、`src/TrayMenu.cs` |
-| 切歌、時間、快取、歌詞與翻譯 | [系統架構](docs/ARCHITECTURE.md) | `src/` 下的 `SyncedLyrics.cs`、`SpotifyTimeline.cs`、`LyricSources.cs`、`LyricTranslation.cs` |
-| 逐字、顯示、位置調整 | [系統架構](docs/ARCHITECTURE.md)、[決策紀錄](docs/DECISIONS.md) | `src/` 下的 `WordTiming.cs`、`KaraokeMask.cs`、`LyricsFrame.cs`、`SpotifyLyricsOverlay.cs`、`PlacementGuide.cs`、`PlacementArtwork.cs` |
+| 切歌、時間、快取、歌詞與翻譯 | [系統架構](docs/ARCHITECTURE.md) | `src/` 下的 `SyncedLyrics.cs`、`MediaSessions.cs`、`SpotifyTimeline.cs`、`LyricSources.cs`、`LyricTranslation.cs` |
+| 逐字、顯示、位置調整 | [系統架構](docs/ARCHITECTURE.md)、[決策紀錄](docs/DECISIONS.md) | `src/` 下的 `WordTiming.cs`、`KaraokeMask.cs`、`LineWrap.cs`、`LyricsFrame.cs`、`SpotifyLyricsOverlay.cs`、`PlacementGuide.cs`、`PlacementArtwork.cs` |
 | 重現異常、判斷影響 | [已知問題與限制](docs/KNOWN_ISSUES.md)、[測試指南](docs/TESTING.md) | `tests/`、[Build.ps1](Build.ps1) |
 | 更新、安全檢查、發布 | [決策紀錄](docs/DECISIONS.md)、[Windows 工作流程](.github/workflows/windows.yml) | `src/` 下的 `WindowsHttp.cs`、`ReleaseUpdates.cs`、`UpdateUi.cs`、`UpdateWorker.cs` |
 

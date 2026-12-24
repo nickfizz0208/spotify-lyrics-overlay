@@ -48,6 +48,8 @@ using System.Reflection;
         'src\SpotifyLyricsOverlay.cs'
         'src\LyricsFrame.cs'
         'src\SyncedLyrics.cs'
+        'src\MediaSessions.cs'
+        'src\LineWrap.cs'
         'src\WordTiming.cs'
         'src\KaraokeMask.cs'
         'src\LyricSources.cs'
@@ -75,7 +77,7 @@ using System.Reflection;
     }
 
     $testRefs = @('/r:System.Drawing.dll', '/r:System.Windows.Forms.dll')
-    $testSources = @('tests\OverlayUpdateTests.cs', 'tests\LyricOptionTests.cs', 'tests\PlacementTests.cs', 'tests\KaraokeTests.cs')
+    $testSources = @('tests\OverlayUpdateTests.cs', 'tests\LyricOptionTests.cs', 'tests\PlacementTests.cs', 'tests\KaraokeTests.cs', 'tests\WrapAndPlayerTests.cs')
     if ($Test) {
         $testExe = 'dist\OverlayUpdateTests.exe'
         & $compiler $options /target:exe "/out:$testExe" $references $testRefs $sources $icon /main:OverlayUpdateTests $testSources

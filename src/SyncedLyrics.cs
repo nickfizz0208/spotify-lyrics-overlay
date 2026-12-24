@@ -68,9 +68,9 @@ internal sealed partial class SyncedLyrics
     {
         get
         {
-            if (unavailable) return "暫時無法讀取 Spotify，會自動重連";
+            if (unavailable) return "暫時無法讀取播放器，會自動重連";
             if (timeline.Waiting) return "已偵測到換歌，等待新曲的播放進度…";
-            if (!HasTrack) return "等待 Spotify 播放";
+            if (!HasTrack) return IdleStatus;
             if (!playing) return "播放已暫停";
             if (HasLyrics)
             {
@@ -116,6 +116,7 @@ internal sealed partial class SyncedLyrics
         internal DateTimeOffset PositionTime;
         internal bool Playing, Estimated;
         internal double Rate, Anchor;
+        internal int Player;
         internal double Length { get { return Estimated ? 0 : Duration; } }
         internal string Song { get { return Title + "\n" + Artist + "\n" + Album; } }
         internal string Key { get { return Song + "\n" + Math.Round(Length); } }
@@ -130,6 +131,11 @@ internal sealed partial class SyncedLyrics
     {
         internal List<Line> Lines;
         internal DateTime Expires, Used;
+    }
+
+    internal string IdleStatus
+    {
+        get { return IncludeBrowsers ? "等待 Spotify、YouTube Music 或瀏覽器播放" : "等待 Spotify 或 YouTube Music 播放"; }
     }
 
     internal bool IsPlaying { get { return playing || timeline.Waiting; } }
@@ -178,7 +184,7 @@ internal sealed partial class SyncedLyrics
         Track track;
         try
         {
-            track = await Task.Run((Func<Track>)ReadSpotify);
+            track = await Task.Run((Func<Track>)ReadPlayer);
             unavailable = false;
         }
         catch (Exception error)
@@ -448,41 +454,6 @@ internal sealed partial class SyncedLyrics
     private void Notify()
     {
         if (Changed != null) Changed();
-    }
-
-    private Track ReadSpotify()
-    {
-        if (manager == null) manager = Await(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
-        GlobalSystemMediaTransportControlsSession session = null;
-        GlobalSystemMediaTransportControlsSessionPlaybackInfo playback = null;
-        foreach (var candidate in manager.GetSessions())
-        {
-            if (candidate.SourceAppUserModelId.IndexOf("spotify", StringComparison.OrdinalIgnoreCase) < 0) continue;
-            var info = candidate.GetPlaybackInfo();
-            if (info == null || info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed ||
-                info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped) continue;
-            if (session != null && info.PlaybackStatus != GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
-                continue;
-            session = candidate;
-            playback = info;
-            if (info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing) break;
-        }
-        if (session == null) return null;
-        var properties = Await(session.TryGetMediaPropertiesAsync());
-        var timeline = session.GetTimelineProperties();
-        if (properties == null || timeline == null || string.IsNullOrWhiteSpace(properties.Title) ||
-            string.IsNullOrWhiteSpace(properties.Artist)) return null;
-        double duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;
-        return new Track
-        {
-            Title = properties.Title.Trim(), Artist = properties.Artist.Trim(),
-            Album = (properties.AlbumTitle ?? "").Trim(),
-            Position = Math.Max(0, (timeline.Position - timeline.StartTime).TotalSeconds),
-            Duration = duration > 0 && duration < 86400 ? duration : 0,
-            Updated = timeline.LastUpdatedTime,
-            Playing = playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
-            Rate = playback.PlaybackRate.GetValueOrDefault(1),
-        };
     }
 
     private static T Await<T>(IAsyncOperation<T> result)
@@ -812,6 +783,10 @@ internal sealed partial class SyncedLyrics
             }
         int requested = (int)Math.Round(Math.Max(16, Math.Min(32, size.Height / 12f)) * 1.25f * textScale);
         int minimum = Math.Min(requested, 12);
+        // Stop shrinking a long current line at a readable size and wrap it
+        // onto a second row instead of drawing one tiny strip across the window.
+        int floor = Math.Min(requested, Math.Max(minimum, (int)Math.Round(requested * 0.72)));
+        bool wrap = false;
         FontStyle weight = family == "Yu Gothic UI" || family == "Microsoft JhengHei UI" || family == "Malgun Gothic"
             ? FontStyle.Bold : FontStyle.Regular;
         using (var measuring = new Bitmap(1, 1))
@@ -822,8 +797,15 @@ internal sealed partial class SyncedLyrics
             FormatFlags = intro ? 0 : StringFormatFlags.NoWrap,
             Trimming = StringTrimming.None,
         })
+        using (var clipped = new StringFormat(StringFormat.GenericTypographic)
+        {
+            Alignment = Centered ? StringAlignment.Center : StringAlignment.Near,
+            FormatFlags = StringFormatFlags.NoWrap,
+            Trimming = StringTrimming.EllipsisCharacter,
+        })
         {
             measure.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            float room = size.Width - 20;
             for (int pixels = requested; pixels > 0;)
             {
                 using (var primary = new Font(family, pixels, intro && family == LatinFont ? FontStyle.Bold : weight, GraphicsUnit.Pixel))
@@ -833,18 +815,30 @@ internal sealed partial class SyncedLyrics
                     weight, GraphicsUnit.Pixel) : null)
                 {
                     float longest = 0;
-                    for (int i = 0; i < text.Length; i++)
+                    string[] rows = null, translated = null;
+                    if (intro)
                     {
-                        Font font = intro ? (i == 0 ? primary : secondary) : (i == 1 ? primary : context);
-                        if (font != null) longest = Math.Max(longest,
-                            measure.MeasureString(text[i], font, PointF.Empty, format).Width);
+                        longest = Math.Max(measure.MeasureString(text[0], primary, PointF.Empty, format).Width,
+                            measure.MeasureString(text[1], secondary, PointF.Empty, format).Width);
                     }
-                    if (bilingual) longest = Math.Max(longest,
-                        measure.MeasureString(translation, secondary, PointF.Empty, format).Width);
+                    else
+                    {
+                        rows = Wrapped(text[1], primary, measure, format, wrap, room, ref longest);
+                        if (bilingual) translated = Wrapped(translation, secondary, measure, format, wrap, room, ref longest);
+                        // Neighbours never force the current line smaller. They are elided instead.
+                        if (!single)
+                            for (int i = 0; i < text.Length; i += 2)
+                                longest = Math.Max(longest, Math.Min(room,
+                                    measure.MeasureString(text[i], context, PointF.Empty, format).Width));
+                    }
                     int width = (int)Math.Ceiling(longest) + 12;
-                    int slot = (int)Math.Ceiling(primary.GetHeight(measure) * 1.55);
+                    float lineHeight = primary.GetHeight(measure);
+                    int slot = (int)Math.Ceiling(lineHeight * 1.55);
                     int titleHeight = 0, artistHeight = 0, artistTop = 0;
-                    int extra = bilingual ? (int)Math.Ceiling(secondary.GetHeight(measure) * 1.12) : 0;
+                    int step = (int)Math.Ceiling(lineHeight * 1.08);
+                    int wrapExtra = rows != null ? step * (rows.Length - 1) : 0;
+                    int translationStep = bilingual ? (int)Math.Ceiling(secondary.GetHeight(measure) * 1.12) : 0;
+                    int extra = wrapExtra + (bilingual ? translationStep * translated.Length : 0);
                     int height = slot * (single ? 1 : 3) + extra;
                     if (intro)
                     {
@@ -855,25 +849,35 @@ internal sealed partial class SyncedLyrics
                         artistTop = 3 + titleHeight + 5;
                         height = artistTop + artistHeight + 6;
                     }
-                    bool trim = !intro && pixels == minimum && width > size.Width - 8;
+                    bool wide = width > size.Width - 8;
+                    bool trim = !intro && pixels == minimum && wide;
                     if (trim)
                     {
                         width = size.Width - 8;
-                        format.Trimming = StringTrimming.EllipsisCharacter;
+                        wide = false;
                     }
-                    if (width > size.Width - 8 || height > size.Height - 8)
+                    if (wide || height > size.Height - 8)
                     {
+                        if (!intro && !wrap && wide && pixels <= floor)
+                        {
+                            wrap = true;
+                            pixels = requested;
+                            continue;
+                        }
                         double fit = Math.Min((size.Width - 8.0) / width, (size.Height - 8.0) / height);
                         int fitted = Math.Min(pixels - 1, (int)(pixels * fit));
-                        pixels = intro ? pixels - 1 : (pixels > minimum ? Math.Max(minimum, fitted) : fitted);
+                        if (intro) pixels--;
+                        else if (!wrap && wide && pixels > floor) pixels = Math.Max(floor, fitted);
+                        else pixels = pixels > minimum ? Math.Max(minimum, fitted) : fitted;
                         continue;
                     }
                     var frame = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
                     if (!intro && !single)
                         LyricsFrame.SetRows(frame, slot, primary.Size, context.Size, Centered);
+                    var bands = new List<Rectangle>();
                     using (var graphics = Graphics.FromImage(frame))
                     using (var dim = new SolidBrush(Color.FromArgb(intro ? 190 : 158, Color.White)))
-                    using (var translated = new SolidBrush(Color.FromArgb(223, Color.White)))
+                    using (var soft = new SolidBrush(Color.FromArgb(223, Color.White)))
                     {
                         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                         if (intro)
@@ -892,28 +896,84 @@ internal sealed partial class SyncedLyrics
                                 Brush brush = i == 1 ? Brushes.White : dim;
                                 int padding = (int)Math.Round((slot - font.GetHeight(graphics)) / 2);
                                 int top = (single ? 0 : i * slot) + padding + (i == 2 ? extra : 0);
-                                if (bilingual && i == 1)
-                                    graphics.DrawString(translation, secondary, translated,
-                                        new RectangleF(6, top + slot - padding * 2 + 2, width - 12, extra + padding), format);
-                                if (trim)
-                                    graphics.DrawString(text[i], font, brush,
-                                        new RectangleF(6, top, width - 12, slot - padding), format);
-                                else graphics.DrawString(text[i], font, brush,
-                                    new PointF(Centered ? width / 2f : 6, top), format);
+                                if (i != 1)
+                                {
+                                    DrawFitted(graphics, text[i], font, brush, top, slot - padding, width, format, clipped, trim);
+                                    continue;
+                                }
+                                int rowTop = single ? 0 : slot;
+                                for (int r = 0; r < rows.Length; r++)
+                                {
+                                    DrawFitted(graphics, rows[r], font, brush, top + r * step, slot - padding,
+                                        width, format, clipped, trim);
+                                    // Each visual row gets its own sweep band, clear of the next row and the translation.
+                                    int bandTop = r == 0 ? rowTop : top + r * step;
+                                    int bandBottom = r + 1 < rows.Length ? top + (r + 1) * step :
+                                        rowTop + wrapExtra + (bilingual ? slot - padding : slot);
+                                    bandBottom = Math.Min(bandBottom, height);
+                                    bands.Add(new Rectangle(0, bandTop, width, Math.Max(1, bandBottom - bandTop)));
+                                }
+                                if (bilingual)
+                                {
+                                    int below = top + wrapExtra + slot - padding * 2 + 2;
+                                    for (int r = 0; r < translated.Length; r++)
+                                        DrawFitted(graphics, translated[r], secondary, soft, below + r * translationStep,
+                                            translationStep + padding, width, format, clipped, trim);
+                                }
                             }
                         }
                     }
-                    if (active != null && !trim && active.Text.Length <= 1024)
+                    if (active != null && !trim && active.Text.Length <= 1024 && bands.Count > 0)
                     {
-                        int padding = (int)Math.Round((slot - primary.GetHeight(measure)) / 2);
-                        var band = new Rectangle(0, single ? 0 : slot, width, bilingual ? slot - padding : slot);
                         double end = VisibleUntil(Lines, index, latestTrack.Length);
-                        KaraokeMask.Attach(frame, band, active, end, measure, primary, latestTrack.PositionAt(DateTimeOffset.UtcNow));
+                        int[] breaks = rows.Length > 1 ? RowBreaks(active.Text, rows) : null;
+                        if (rows.Length == 1 || breaks != null)
+                            KaraokeMask.Attach(frame, bands.ToArray(), breaks, active, end, measure, primary,
+                                latestTrack.PositionAt(DateTimeOffset.UtcNow));
                     }
                     return frame;
                 }
             }
         }
         return null;
+    }
+
+    // One row when it fits or wrapping is off, otherwise two balanced rows.
+    private static string[] Wrapped(string value, Font font, Graphics measure, StringFormat format, bool wrap,
+        float room, ref float longest)
+    {
+        float width = measure.MeasureString(value, font, PointF.Empty, format).Width;
+        string[] rows = wrap && width > room ? LineWrap.Split(value) : null;
+        if (rows == null)
+        {
+            longest = Math.Max(longest, width);
+            return new[] { value };
+        }
+        foreach (string row in rows)
+            longest = Math.Max(longest, measure.MeasureString(row, font, PointF.Empty, format).Width);
+        return rows;
+    }
+
+    private void DrawFitted(Graphics graphics, string value, Font font, Brush brush, int top, int height, int width,
+        StringFormat format, StringFormat clipped, bool trim)
+    {
+        if (trim || graphics.MeasureString(value, font, PointF.Empty, format).Width > width - 12)
+            graphics.DrawString(value, font, brush, new RectangleF(6, top, width - 12, height), clipped);
+        else graphics.DrawString(value, font, brush, new PointF(Centered ? width / 2f : 6, top), format);
+    }
+
+    // Locate where each wrapped row starts in the original line for the sweep.
+    internal static int[] RowBreaks(string text, string[] rows)
+    {
+        var breaks = new int[rows.Length - 1];
+        int at = 0;
+        for (int r = 0; r < rows.Length; r++)
+        {
+            int found = text.IndexOf(rows[r], at, StringComparison.Ordinal);
+            if (found < 0 || (r == 0 && found != 0)) return null;
+            if (r > 0) breaks[r - 1] = found;
+            at = found + rows[r].Length;
+        }
+        return breaks;
     }
 }

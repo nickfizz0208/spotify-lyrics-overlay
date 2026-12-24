@@ -4,28 +4,57 @@ using System.Drawing.Imaging;
 
 // Keep the rendered glyph shapes for the active row. Moving the sweep should
 // never relayout the song or dim the translation and neighboring lines.
+// A wrapped line has one band per visual row, swept in reading order.
 internal sealed class KaraokeMask
 {
     internal readonly SyncedLyrics.Line Line;
-    private readonly Rectangle band;
-    private readonly byte[] coverage;
+    private readonly Band[] bands;
     private readonly double end;
     private readonly float[] advances;
-    private int first, last;
     private const int Feather = 4;
-    private float edge;
-    internal bool Complete { get { return edge >= last + Feather; } }
-
-    private KaraokeMask(Rectangle band, SyncedLyrics.Line line, double end, float[] advances)
+    internal int Rows { get { return bands.Length; } }
+    internal bool Complete
     {
-        this.band = band;
+        get
+        {
+            foreach (var band in bands) if (band.HasInk && band.Edge < band.Last + Feather) return false;
+            return true;
+        }
+    }
+
+    private sealed class Band
+    {
+        internal Rectangle Area;
+        internal byte[] Coverage;
+        internal int First, Last;
+        internal float Edge;
+        // Share of the whole sweep that precedes this row, and its own share.
+        internal float Start, Span;
+        internal bool HasInk { get { return Last > First; } }
+    }
+
+    private KaraokeMask(Rectangle[] areas, float[] starts, SyncedLyrics.Line line, double end, float[] advances)
+    {
         this.Line = line;
         this.end = end;
         this.advances = advances;
-        coverage = new byte[band.Width * band.Height];
+        bands = new Band[areas.Length];
+        for (int i = 0; i < areas.Length; i++)
+        {
+            float start = starts[i], stop = i + 1 < starts.Length ? starts[i + 1] : 1;
+            bands[i] = new Band { Area = areas[i], Coverage = new byte[areas[i].Width * areas[i].Height],
+                Start = start, Span = Math.Max(0.0001f, stop - start) };
+        }
     }
 
     internal static void Attach(Bitmap frame, Rectangle band, SyncedLyrics.Line line, double end,
+        Graphics measure, Font font, double position)
+    {
+        Attach(frame, new[] { band }, null, line, end, measure, font, position);
+    }
+
+    // breaks[i] is the text index where visual row i + 1 begins.
+    internal static void Attach(Bitmap frame, Rectangle[] areas, int[] breaks, SyncedLyrics.Line line, double end,
         Graphics measure, Font font, double position)
     {
         if (end <= line.Seconds || (double.IsInfinity(end) && line.Words == null)) return;
@@ -34,11 +63,41 @@ internal sealed class KaraokeMask
             var final = line.Words[line.Words.Length - 1];
             end = final.End > final.Start ? final.End : final.Start + 1;
         }
-        var mask = new KaraokeMask(band, line, end, MeasureStops(line, end, measure, font));
-        mask.Capture(frame);
-        if (mask.last <= mask.first) return;
+        float[] starts = RowStarts(line.Text, breaks, areas.Length, measure, font);
+        if (starts == null) return;
+        var mask = new KaraokeMask(areas, starts, line, end, MeasureStops(line, end, measure, font));
+        if (!mask.Capture(frame)) return;
         frame.Tag = mask;
         mask.Advance(frame, position);
+    }
+
+    private static StringFormat Typographic()
+    {
+        var format = (StringFormat)StringFormat.GenericTypographic.Clone();
+        format.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+        return format;
+    }
+
+    // Map each wrapped row to the part of the single-line advance it carries,
+    // so word timings measured on the whole line stay valid after the break.
+    private static float[] RowStarts(string text, int[] breaks, int rows, Graphics g, Font font)
+    {
+        var starts = new float[rows];
+        if (rows == 1) return starts;
+        if (breaks == null || breaks.Length != rows - 1) return null;
+        using (var format = Typographic())
+        {
+            float width = g.MeasureString(text, font, PointF.Empty, format).Width;
+            if (width <= 0) return null;
+            for (int i = 1; i < rows; i++)
+            {
+                int at = breaks[i - 1];
+                if (at <= 0 || at >= text.Length) return null;
+                starts[i] = Math.Min(1, g.MeasureString(text.Substring(0, at), font, PointF.Empty, format).Width / width);
+                if (starts[i] < starts[i - 1]) return null;
+            }
+        }
+        return starts;
     }
 
     // Use typographic advances, not character counts. For example "ill" and
@@ -48,9 +107,8 @@ internal sealed class KaraokeMask
         var parts = line.Words;
         if (parts == null || parts.Length == 0 || parts[parts.Length - 1].Start >= end) return null;
         var stops = new float[parts.Length];
-        using (var format = StringFormat.GenericTypographic)
+        using (var format = Typographic())
         {
-            format.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
             float width = g.MeasureString(line.Text, font, PointF.Empty, format).Width;
             if (width <= 0) return null;
             for (int i = 0; i + 1 < parts.Length; i++)
@@ -84,50 +142,66 @@ internal sealed class KaraokeMask
         return 1;
     }
 
-    private unsafe void Capture(Bitmap frame)
+    private unsafe bool Capture(Bitmap frame)
     {
-        first = band.Width;
-        last = 0;
-        var bits = frame.LockBits(band, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
-        try
+        bool any = false;
+        foreach (var band in bands)
         {
-            for (int y = 0; y < band.Height; y++)
+            band.First = band.Area.Width;
+            band.Last = 0;
+            var bits = frame.LockBits(band.Area, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+            try
             {
-                byte* src = (byte*)bits.Scan0 + y * bits.Stride;
-                for (int x = 0; x < band.Width; x++)
+                for (int y = 0; y < band.Area.Height; y++)
                 {
-                    byte alpha = src[4 * x + 3];
-                    coverage[y * band.Width + x] = alpha;
-                    if (alpha == 0) continue;
-                    first = Math.Min(x, first);
-                    last = Math.Max(x + 1, last);
+                    byte* src = (byte*)bits.Scan0 + y * bits.Stride;
+                    for (int x = 0; x < band.Area.Width; x++)
+                    {
+                        byte alpha = src[4 * x + 3];
+                        band.Coverage[y * band.Area.Width + x] = alpha;
+                        if (alpha == 0) continue;
+                        band.First = Math.Min(x, band.First);
+                        band.Last = Math.Max(x + 1, band.Last);
+                    }
                 }
             }
+            finally { frame.UnlockBits(bits); }
+            band.Edge = band.Last + Feather;
+            any |= band.HasInk;
         }
-        finally { frame.UnlockBits(bits); }
-        edge = last + Feather;
+        return any;
     }
 
-    internal unsafe bool Advance(Bitmap frame, double position)
+    internal bool Advance(Bitmap frame, double position)
     {
         double progress = Fraction(position);
+        bool changed = false;
+        foreach (var band in bands)
+            if (band.HasInk) changed |= Advance(frame, band, (progress - band.Start) / band.Span);
+        return changed;
+    }
+
+    private unsafe bool Advance(Bitmap frame, Band band, double progress)
+    {
+        int first = band.First, last = band.Last;
         float next = progress <= 0 ? first - Feather : progress >= 1 ? last + Feather :
             first + (float)Math.Round(progress * (last - first) * 2) / 2;
-        if (edge == next) return false;
+        if (band.Edge == next) return false;
         // Rebuild only the changed columns, from the original coverage even
         // when seeking backwards. White premultiplied pixels have B=G=R=A.
-        int left = Math.Max(first, (int)Math.Min(edge, next) - Feather);
-        int right = Math.Min(last, (int)Math.Ceiling(Math.Max(edge, next)) + Feather);
-        var bits = frame.LockBits(band, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+        int left = Math.Max(first, (int)Math.Min(band.Edge, next) - Feather);
+        int right = Math.Min(last, (int)Math.Ceiling(Math.Max(band.Edge, next)) + Feather);
+        int width = band.Area.Width;
+        var bits = frame.LockBits(band.Area, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
         try
         {
             for (int x = left; x < right; x++)
             {
                 float mix = Math.Max(0, Math.Min(1, (next - x - 0.5f + Feather) / (2 * Feather)));
                 int alpha = 145 + (int)Math.Round(110 * mix);
-                for (int y = 0; y < band.Height; y++)
+                for (int y = 0; y < band.Area.Height; y++)
                 {
-                    int value = coverage[y * band.Width + x];
+                    int value = band.Coverage[y * width + x];
                     if (value == 0) continue;
                     uint* dst = (uint*)((byte*)bits.Scan0 + y * bits.Stride);
                     dst[x] = (uint)((alpha * value + 127) / 255) * 0x01010101u;
@@ -135,7 +209,7 @@ internal sealed class KaraokeMask
             }
         }
         finally { frame.UnlockBits(bits); }
-        edge = next;
+        band.Edge = next;
         return true;
     }
 }

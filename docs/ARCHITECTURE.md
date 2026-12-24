@@ -6,7 +6,9 @@
 
 | 現象 | 從哪裡開始 | 下一步 |
 |---|---|---|
-| 通知區沒有曲目 | `SyncedLyrics.ReadSpotify` | 檢查工作階段選擇、必要欄位及 `Refresh` 重試 |
+| 通知區沒有曲目 | `SyncedLyrics.ReadPlayer`、`SelectSession`、`PlayerKind` | 檢查播放器識別碼、瀏覽器選項、必要欄位及 `Refresh` 重試 |
+| 快捷鍵沒反應 | `Overlay.HandleHotkey`、`SyncedLyrics.SendCommand` | 確認 `RegisterHotKey` 是否成功，以及選到的工作階段 |
+| 長句太小或換行怪 | `RenderRows`、`LineWrap.Break` | 檢查字級下限、斷點與 `KaraokeMask` 各行範圍 |
 | 換歌後還在等待 | `SpotifyTimeline.Accept` | 比較原始位置、更新時間、曲長及新曲等待起點 |
 | 曲目正確但歌詞錯誤 | `ApplyTrack`、`Lookup` | 核對曲目鍵、本機命中、來源設定與錄音比對 |
 | 譯文錯位或缺行 | `AttachTranslations`、`TranslateMissing` | 檢查時間差、語言分批、回應筆數及取消狀態 |
@@ -18,7 +20,9 @@
 
 [SpotifyLyricsOverlay.cs](../src/SpotifyLyricsOverlay.cs) 的 `Program.Main` 是程式入口。一般啟動先取得目前登入工作階段的互斥鎖，處理更新協調與 DPI 設定，再以 STA 執行緒啟動 Windows Forms 訊息迴圈。`--update-worker` 走獨立的更新程序。更新後啟動與回復啟動另有參數及身分檢查。
 
-`Overlay` 擁有通知區圖示、[TrayMenu](../src/TrayMenu.cs)、更新控制器、計時器及 `SyncedLyrics`。正常顯示時註冊快捷鍵和滑鼠 Hook。測試可傳入非零 `testSource` 及替代歌詞引擎，使用真實視窗與模擬資料，略過一般設定讀寫、即時 Spotify 輪詢和部分啟動動作。
+`Overlay` 擁有通知區圖示、[TrayMenu](../src/TrayMenu.cs)、更新控制器、計時器及 `SyncedLyrics`。正常顯示時註冊快捷鍵和滑鼠 Hook。快捷鍵 ID 1 是 `Ctrl + Alt + L`，2～4 依序為上一首、播放／暫停、下一首，各自註冊，失敗的那組不影響其他組。
+
+[MediaSessions.cs](../src/MediaSessions.cs) 負責選擇媒體工作階段。`PlayerKind` 依識別碼分成 Spotify、YouTube Music 及瀏覽器，瀏覽器需 `IncludeBrowsers`（登錄值 `IncludeBrowsers`，預設 0）。優先選播放中的工作階段。非 Spotify 來源由 `CleanMetadata` 清理標題與頻道名，Spotify 原樣保留，所以 `Track.Key` 與本機 LRC 檔名不變。`SendCommand` 在背景執行緒對目前跟隨的工作階段送出控制指令，完成後提前下一次讀取。測試可傳入非零 `testSource` 及替代歌詞引擎，使用真實視窗與模擬資料，略過一般設定讀寫、即時 Spotify 輪詢和部分啟動動作。
 
 ## 播放資訊與字幕時鐘
 

@@ -20,7 +20,7 @@ internal sealed class TrayMenu : ContextMenuStrip
     {
         ShowItemToolTips = true;
         Items.AddRange(new ToolStripItem[] { header, OverlayControls, Settings, UpdateAction, Resync, Quit });
-        SetStatus(null, null, "等待 Spotify 播放");
+        SetStatus(null, null, "等待 Spotify 或 YouTube Music 播放");
     }
 
     internal void SetStatus(string song, string artist, string status)

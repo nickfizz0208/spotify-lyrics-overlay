@@ -625,6 +625,9 @@ internal static partial class OverlayUpdateTests
         CheckTranslatedSlides();
         CheckLanguageBatches().GetAwaiter().GetResult();
         CheckRowOptions();
+        CheckLineWrap();
+        CheckWrappedRender();
+        CheckPlayers();
         CheckAlignment();
         CheckPlacement();
         var rows = SyncedLyrics.Parse("[00:01.00]<00:01.10>一<00:01.50>句\r[00:01,00]\u200b\r" +
