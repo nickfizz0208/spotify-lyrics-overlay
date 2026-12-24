@@ -47,10 +47,9 @@ internal sealed partial class SyncedLyrics
     private bool pending, unavailable, playing, reconnect;
     internal const int Intro = -1;
     internal const int Hidden = int.MinValue;
-    private const double LongGapSeconds = 12;
-    private const double LineHoldSeconds = 6;
     private int index = Hidden;
     internal bool Centered = true;
+    internal bool Karaoke = true;
 
     internal SyncedLyrics(Func<Track, CancellationToken, List<Line>> download = null,
         Func<string, List<Line>> readLocal = null)
@@ -105,6 +104,7 @@ internal sealed partial class SyncedLyrics
     {
         internal double Seconds;
         internal string Text, Chinese;
+        internal Word[] Words;
         internal int Source;
     }
 
@@ -149,9 +149,7 @@ internal sealed partial class SyncedLyrics
         }
         int next = FindLine(Lines, position) + 1;
         double boundary = next < Lines.Count ? Lines[next].Seconds : latestTrack.Length;
-        if (nextIndex >= 0 && (next == Lines.Count || Lines[next].Text.Length > 0) &&
-            IsLongGap(Lines[nextIndex].Seconds, boundary))
-            boundary = Lines[nextIndex].Seconds + LineHoldSeconds;
+        if (nextIndex >= 0) boundary = VisibleUntil(Lines, nextIndex, latestTrack.Length);
         return boundary <= position ? 150 :
             (int)Math.Max(16, Math.Min(150, Math.Ceiling((boundary - position) * 1000 / latestTrack.Rate)));
     }
@@ -270,6 +268,11 @@ internal sealed partial class SyncedLyrics
             if (lyrics == null || lyrics[0].Source == 0) return;
             if (Provider == Automatic)
             {
+                // A successful LRCLIB lookup in original-only mode has not yet
+                // visited NetEase. Keep displaying it while both refinements run.
+                bool supplement = Karaoke && Translation == OriginalOnly && lyrics[0].Source == Lrclib &&
+                    !lyrics.Any(row => row.Words != null);
+                var words = supplement ? Task.Run(() => OptionalWords(track, token), token) : null;
                 var refined = await Task.Run(() => ImproveTiming(lyrics, track, token), token);
                 if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
                 if (refined != lyrics)
@@ -277,6 +280,14 @@ internal sealed partial class SyncedLyrics
                     lyrics = refined;
                     Remember(key, lyrics, DateTime.UtcNow);
                     SetTrack(latestTrack, lyrics);
+                }
+                if (words != null)
+                {
+                    var timed = await words;
+                    if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
+                    MatchTiming(lyrics, timed);
+                    Tick(DateTimeOffset.UtcNow);
+                    Notify();
                 }
             }
             if (Translation == OnlineTranslation)
@@ -663,14 +674,13 @@ internal sealed partial class SyncedLyrics
             MatchCollection tags = TimeTag.Matches(entry);
             if (tags.Count == 0) continue;
             Match last = tags[tags.Count - 1];
-            string text = WordTag.Replace(entry.Substring(last.Index + last.Length), "")
-                .Replace("\u200b", "").Replace("\ufeff", "").Trim();
+            string raw = entry.Substring(last.Index + last.Length).Replace("\u200b", "").Replace("\ufeff", "");
+            string text = WordTag.Replace(raw, "").Trim();
+            Word[] words = EnhancedWords(raw, TagTime(tags[0]), text);
             foreach (Match tag in tags)
             {
-                double seconds = double.Parse(tag.Groups[1].Value, CultureInfo.InvariantCulture) * 60 +
-                    double.Parse(tag.Groups[2].Value, CultureInfo.InvariantCulture);
-                if (tag.Groups[3].Success) seconds += double.Parse("0." + tag.Groups[3].Value, CultureInfo.InvariantCulture);
-                result.Add(new Line { Seconds = Math.Max(0, seconds + offset / 1000.0), Text = text });
+                double origin = TagTime(tag) + offset / 1000.0;
+                result.Add(new Line { Seconds = Math.Max(0, origin), Text = text, Words = ShiftWords(words, origin) });
             }
         }
         if (!result.Any(line => line.Text.Length > 0)) return null;
@@ -699,21 +709,38 @@ internal sealed partial class SyncedLyrics
         if (firstLyric < 0) return Hidden;
         int current = FindLine(lyrics, position);
         if (current < firstLyric) return Intro;
-        Line line = lyrics[current];
-        if (line.Text.Length == 0) return Hidden;
-
-        int next = current + 1;
-        double end = next < lyrics.Count ? lyrics[next].Seconds : duration;
-        // A timed empty row already tells us exactly when the instrumental starts.
-        if ((next == lyrics.Count || lyrics[next].Text.Length > 0) &&
-            IsLongGap(line.Seconds, end) && position - line.Seconds >= LineHoldSeconds)
+        if (lyrics[current].Text.Length == 0 || position >= VisibleUntil(lyrics, current, duration))
             return Hidden;
         return current;
     }
 
-    private static bool IsLongGap(double from, double to)
+    // A line timestamp marks its start, not a fixed singing duration. Some ballads
+    // have consecutive 12–15 second phrases. Respect explicit breaks and only
+    // infer a break for a gap substantially longer than the nearby vocal pace.
+    internal static double VisibleUntil(List<Line> lines, int i, double duration)
     {
-        return to - from >= LongGapSeconds;
+        Line line = lines[i];
+        bool last = i + 1 == lines.Count;
+        double end = last ? duration : lines[i + 1].Seconds;
+        if (last && duration <= 0) return double.PositiveInfinity;
+        double gap = end - line.Seconds;
+        if (gap < 16 || (!last && lines[i + 1].Text.Length == 0)) return end;
+
+        if (line.Words != null)
+        {
+            Word final = line.Words[line.Words.Length - 1];
+            double sung = final.End > final.Start ? final.End : final.Start + 2;
+            return Math.Min(end, Math.Max(line.Seconds + 6, sung + 0.75));
+        }
+        double hold = 6;
+        for (int j = Math.Max(0, i - 2); j <= i + 2 && j + 1 < lines.Count; j++)
+        {
+            if (j == i || lines[j].Text.Length == 0) continue;
+            double span = lines[j + 1].Seconds - lines[j].Seconds;
+            if (span > 0 && span < 16) hold = Math.Max(hold, span);
+        }
+        if (gap < hold * 1.55) return end;
+        return line.Seconds + hold;
     }
 
     internal Bitmap Render(Size size, float textScale)
@@ -723,12 +750,20 @@ internal sealed partial class SyncedLyrics
 
         Line line = Lines[index];
         string[] text = {
-            index > 0 && !IsLongGap(Lines[index - 1].Seconds, line.Seconds) ? Lines[index - 1].Text : "",
+            index > 0 && VisibleUntil(Lines, index - 1, latestTrack.Length) >= line.Seconds ? Lines[index - 1].Text : "",
             line.Text,
-            index + 1 < Lines.Count && !IsLongGap(line.Seconds, Lines[index + 1].Seconds) ? Lines[index + 1].Text : "",
+            index + 1 < Lines.Count && VisibleUntil(Lines, index, latestTrack.Length) >= Lines[index + 1].Seconds ? Lines[index + 1].Text : "",
         };
         if (Single) text[0] = text[2] = "";
-        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, Single);
+        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, Single,
+            Karaoke ? line : null);
+    }
+
+    internal bool AdvanceHighlight(Bitmap frame, DateTimeOffset now)
+    {
+        if (!Karaoke || index < 0 || latestTrack == null || !playing || frame == null) return false;
+        var mask = frame.Tag as KaraokeMask;
+        return mask != null && mask.Line == Lines[index] && mask.Advance(frame, latestTrack.PositionAt(now));
     }
 
     internal Bitmap RenderPreview(Size size, float textScale)
@@ -762,7 +797,7 @@ internal sealed partial class SyncedLyrics
     }
 
     private Bitmap RenderRows(Size size, string[] text, float textScale, bool intro, string family,
-        string translation = null, bool single = false)
+        string translation = null, bool single = false, Line active = null)
     {
         bool bilingual = !string.IsNullOrWhiteSpace(translation);
         if (bilingual && translation.Length > 1024)
@@ -865,6 +900,13 @@ internal sealed partial class SyncedLyrics
                                     new PointF(Centered ? width / 2f : 6, top), format);
                             }
                         }
+                    }
+                    if (active != null && !trim && active.Text.Length <= 1024)
+                    {
+                        int padding = (int)Math.Round((slot - primary.GetHeight(measure)) / 2);
+                        var band = new Rectangle(0, single ? 0 : slot, width, bilingual ? slot - padding : slot);
+                        double end = VisibleUntil(Lines, index, latestTrack.Length);
+                        KaraokeMask.Attach(frame, band, active, end, measure, primary, latestTrack.PositionAt(DateTimeOffset.UtcNow));
                     }
                     return frame;
                 }

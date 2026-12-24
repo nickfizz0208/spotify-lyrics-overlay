@@ -83,6 +83,14 @@ internal static partial class OverlayUpdateTests
 
     private static void CheckPhraseBoundaries()
     {
+        // The recording has a slow, evenly spaced first verse. Text is synthetic.
+        var slow = SyncedLyrics.Parse("[00:13.94]A\n[00:26.87]B\n[00:38.20]C\n[00:50.31]D\n[01:02.43]\n[01:02.51]E");
+        Assert(SyncedLyrics.DisplayIndex(slow, 44.21, 210) == 2 && SyncedLyrics.DisplayIndex(slow, 50.309, 210) == 2 &&
+            SyncedLyrics.DisplayIndex(slow, 50.31, 210) == 3, "keep a 12.11-second vocal through the next cue");
+        Assert(SyncedLyrics.DisplayIndex(slow, 62.45, 210) == SyncedLyrics.Hidden, "keep an explicit break in a slow song");
+        var verySlow = SyncedLyrics.Parse("[00:00]A\n[00:14]B\n[00:32]C\n[00:46]D");
+        Assert(SyncedLyrics.DisplayIndex(verySlow, 31.9, 180) == 1,
+            "a slow surrounding tempo supports longer lines");
         var joined = SyncedLyrics.Parse("[01:26.75]First first second\n[01:55.54]Next");
         var split = SyncedLyrics.Parse("[01:27.08]First first\n[01:34.02]second\n[01:55.73]Next");
         var corrected = SyncedLyrics.Refine(joined, split);
@@ -159,6 +167,14 @@ internal static partial class OverlayUpdateTests
                     menu.ApplyScale(96);
                     menu.Settings.ShowDropDown();
                     var settings = menu.Settings.DropDownItems.OfType<ToolStripMenuItem>().ToArray();
+                    var karaoke = settings.Single(x => x.Text == "KTV 逐字高亮");
+                    Assert(engine.Karaoke && karaoke.Checked, "enable KTV by default");
+                    karaoke.PerformClick();
+                    using (var plain = engine.Render(window.ClientSize, 1))
+                        Assert(!engine.Karaoke && plain.Tag == null && engine.Lines == rows,
+                            "disable the highlight without another network request");
+                    karaoke.PerformClick();
+                    Assert(engine.Karaoke && karaoke.Checked && engine.LineIndex == 1, "turn on KTV without seeking");
                     var count = settings.Single(x => x.Text == "歌詞行數");
                     var align = settings.Single(x => x.Text == "歌詞對齊");
                     Assert(engine.Centered && ((ToolStripMenuItem)align.DropDownItems[1]).Checked,

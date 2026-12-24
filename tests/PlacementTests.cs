@@ -127,7 +127,7 @@ internal static partial class OverlayUpdateTests
         });
     }
 
-    private static List<Rectangle> ReadBands(Bitmap image)
+    private static List<Rectangle> ReadBands(Bitmap image, int minimumAlpha = 60)
     {
         var bands = new List<Rectangle>();
         for (int y = 0; y < image.Height; y++)
@@ -135,7 +135,7 @@ internal static partial class OverlayUpdateTests
             int left = image.Width, right = -1;
             for (int x = 0; x < image.Width; x++)
             {
-                if (image.GetPixel(x, y).A < 60) continue;
+                if (image.GetPixel(x, y).A < minimumAlpha) continue;
                 left = Math.Min(x, left);
                 right = x;
             }

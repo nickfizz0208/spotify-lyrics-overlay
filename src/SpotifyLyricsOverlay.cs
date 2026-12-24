@@ -79,6 +79,7 @@ internal sealed class Overlay : Form
     private int fadeDuration;
     private object shownSyncedTrack;
     private string shownTranslation;
+    private SyncedLyrics.Word[] shownWords;
     internal TrayMenu MenuView { get { return menu; } }
     private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
     private const string SettingsKey = @"Software\SpotifyLyricsOverlay";
@@ -130,6 +131,15 @@ internal sealed class Overlay : Form
             UpdateSyncedFrame();
         });
         menu.Settings.DropDownItems.Add(alignmentMenu);
+        var karaoke = new ToolStripMenuItem("KTV 逐字高亮") { Checked = syncedLyrics.Karaoke, CheckOnClick = true };
+        karaoke.Click += delegate
+        {
+            syncedLyrics.Karaoke = karaoke.Checked;
+            SaveAppearance();
+            ClearFrame();
+            UpdateSyncedFrame();
+        };
+        menu.Settings.DropDownItems.Add(karaoke);
         menu.Settings.DropDownItems.Add(AppearanceMenu("歌詞來源", SyncedLyrics.Providers, syncedLyrics.Provider, value =>
         {
             syncedLyrics.Provider = value;
@@ -214,6 +224,7 @@ internal sealed class Overlay : Form
                 if (size >= 0 && size < TextScales.Length) textSize = size;
                 shadowStyle = object.Equals(key.GetValue("ShadowStyle"), 1) ? 1 : 0;
                 syncedLyrics.Single = object.Equals(key.GetValue("LyricRows"), 1);
+                syncedLyrics.Karaoke = !object.Equals(key.GetValue("Karaoke"), 0);
                 syncedLyrics.Centered = !object.Equals(key.GetValue("LyricAlignment"), 0);
                 int provider = key.GetValue("LyricProvider") as int? ?? 0;
                 int translation = key.GetValue("Translation") as int? ?? 0;
@@ -252,6 +263,7 @@ internal sealed class Overlay : Form
             {
                 if (key == null) return;
                 key.SetValue("LyricRows", syncedLyrics.Single ? 1 : 3);
+                key.SetValue("Karaoke", syncedLyrics.Karaoke ? 1 : 0);
                 key.SetValue("LyricAlignment", syncedLyrics.Centered ? 1 : 0);
                 key.SetValue("LyricProvider", syncedLyrics.Provider);
                 key.SetValue("Translation", syncedLyrics.Translation);
@@ -369,8 +381,17 @@ internal sealed class Overlay : Form
     {
         if (!Visible || IsDisposed || adjusting) return;
         if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
-        timer.Interval = syncedLyrics.Tick(DateTimeOffset.UtcNow);
+        var now = DateTimeOffset.UtcNow;
+        int delay = syncedLyrics.Tick(now);
         UpdateSyncedFrame();
+        if (queuedFrame == null && fadeTarget != 0 && shownFrame != null && shownFrame.Tag is KaraokeMask)
+        {
+            // The media session still has its own 300 ms throttle. Reuse the glyphs
+            // and only present a new surface when the highlight has actually moved.
+            if (syncedLyrics.AdvanceHighlight(shownFrame, now) && !animation.Enabled) DrawFrame();
+            if (!((KaraokeMask)shownFrame.Tag).Complete) delay = Math.Min(delay, 32);
+        }
+        timer.Interval = delay;
     }
 
     private void ImportLyrics()
@@ -418,7 +439,8 @@ internal sealed class Overlay : Form
         if (!Visible || adjusting) return;
         bool changedTrack = shownSyncedTrack != syncedLyrics.Lines;
         int line = syncedLyrics.LineIndex;
-        if (!changedTrack && line == shownSyncedLine && shownTranslation == syncedLyrics.CurrentTranslation)
+        if (!changedTrack && line == shownSyncedLine && shownTranslation == syncedLyrics.CurrentTranslation &&
+            shownWords == syncedLyrics.CurrentWords)
         {
             if (retryFrame) DrawFrame();
             return;
@@ -432,6 +454,7 @@ internal sealed class Overlay : Form
         shownSyncedTrack = syncedLyrics.Lines;
         shownSyncedLine = line;
         shownTranslation = syncedLyrics.CurrentTranslation;
+        shownWords = syncedLyrics.CurrentWords;
         Bitmap frame = syncedLyrics.Render(ClientSize, TextScales[textSize]);
         ShowFrame(frame, adjacent ? Math.Sign(difference) : 0, changedTrack || switchesTitle);
     }
