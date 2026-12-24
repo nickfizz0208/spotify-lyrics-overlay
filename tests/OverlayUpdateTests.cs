@@ -634,6 +634,7 @@ internal static partial class OverlayUpdateTests
         CheckHelp();
         CheckStartupRepair();
         CheckLyricStore();
+        CheckCrossScriptArtist();
         CheckPlayers();
         CheckAlignment();
         CheckPlacement();

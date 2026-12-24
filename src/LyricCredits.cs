@@ -19,7 +19,7 @@ internal sealed partial class SyncedLyrics
 
     // "Keyboards : Steve Mac", "Mixing Assistant：..." and other short role labels.
     // Too broad alone, so it only counts inside a run that is clearly credits.
-    private static readonly Regex RoleLabel = new Regex(@"^\s*\p{L}[\p{L}\p{M}'’&./ -]{0,28}[:：]\s*\S",
+    private static readonly Regex RoleLabel = new Regex(@"^\s*\p{L}[\p{L}\p{M}'’&./ -]{0,48}[:：]\s*\S",
         RegexOptions.CultureInvariant);
 
     // Production notes, copyright and source notices: "Recorded at ...",

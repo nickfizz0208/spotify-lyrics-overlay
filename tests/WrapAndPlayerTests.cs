@@ -367,6 +367,14 @@ internal static partial class OverlayUpdateTests
         SyncedLyrics.TrimAnnotations(timedTag, feat);
         Assert(timedTag.Text == "Hello world" && timedTag.Words.Length == 2 && timedTag.Words[0].Until == 5 &&
             timedTag.Words[1].Until == 11 && timedTag.Words[1].Start == 2, "word timing follows the remaining text");
+        var kazeCredits = SyncedLyrics.Parse("[00:00.2]真っ白 - 藤井风 (ふじい かぜ)\n[00:02.1]词：藤井風\n[00:03]曲：藤井風\n" +
+            "[00:03.8]Synthesizer：藤井風\n[00:04.7]Electric Bass/Synth Bass：KOBY SHY\n[00:05.9]Drums：Shigeru Komatsu\n" +
+            "[00:06.6]Electric Guitar/Acoustic Guitar：TAIKING\n[00:07.6]Recording & Mixing Engineer：Masahito Komori\n" +
+            "[00:08.5]Recorded & Mixed at：ABS RECORDING STUDIO\n[00:10.6]Mastering Engineer：Tsubasa Yamazaki\n" +
+            "[00:11.6]Mastered at：Flugel Mastering\n[00:15.5]真っ白な心に惹かれ\n[00:23]真実をさまよえば");
+        var kazeClean = SyncedLyrics.StripCredits(kazeCredits, new SyncedLyrics.Track { Title = "真っ白", Artist = "Fujii Kaze" });
+        Assert(kazeClean.Count == 2 && kazeClean[0].Text == "真っ白な心に惹かれ",
+            "long role labels such as Electric Guitar/Acoustic Guitar are part of the credits (" + string.Join(" | ", kazeClean.Select(x => x.Text)) + ")");
         var titleSung = SyncedLyrics.Parse("[00:00]Hot mess\n[00:03]A hot mess hot mess");
         Assert(SyncedLyrics.StripCredits(titleSung, hotTrack).Count == 2, "a first line that sings the title is kept");
         var dashLyric = SyncedLyrics.Parse("[00:00]Go - go - go\n[00:05]Second line");
@@ -619,6 +627,26 @@ internal static partial class OverlayUpdateTests
             return Payload(new { content = Encoded(url.Contains("id=2") ? "[00:01]Second result" : "[00:01]First result") });
         }, 1);
         Assert(later != null && later[0].Text == "Second result", "a manual source offers its next search result as the next version");
+    }
+
+    private static void CheckCrossScriptArtist()
+    {
+        // Spotify romanises 藤井風 as "Fujii Kaze"; Kugou lists the Japanese name.
+        var kaze = new SyncedLyrics.Track { Title = "真っ白", Artist = "Fujii Kaze", Duration = 296 };
+        Func<object, string, int, object> song = (artist, title, seconds) => new { songname = title, singername = artist, hash = title + seconds, duration = seconds };
+        Func<object[], List<object>> pick = items =>
+            SyncedLyrics.CrossScriptMatches(SyncedLyrics.Kugou, items.Select(x => Payload(x)).ToList(), kaze, "Fujii Kaze");
+        var found = pick(new object[] { song("藤井風", "真っ白", 294), song("yama", "真っ白", 287), song("藤井風", "真っ白", 297),
+            song("藤井風", "真っ白 (Acapella)", 271), song("SAI", "真っ白", 166) });
+        Assert(found.Count == 2 && Convert.ToInt32(((Dictionary<string, object>)found[0])["duration"]) == 297,
+            "a romanised artist matches the same title, length and a single artist in another script, closest length first");
+        Assert(pick(new object[] { song("藤井風", "真っ白", 297), song("諸星みた", "真っ白", 296) }).Count == 0,
+            "two artists in another script with the same title and length are ambiguous");
+        Assert(pick(new object[] { song("yama", "真っ白", 296) }).Count == 0, "a same-script artist must match by name, not by length");
+        Assert(pick(new object[] { song("藤井風", "真っ白", 290) }).Count == 0, "a different length is a different recording");
+        var unknownLength = new SyncedLyrics.Track { Title = "真っ白", Artist = "Fujii Kaze" };
+        Assert(SyncedLyrics.CrossScriptMatches(SyncedLyrics.Kugou, new List<object> { Payload(song("藤井風", "真っ白", 297)) },
+            unknownLength, "Fujii Kaze").Count == 0, "without a known length the title alone is not enough");
     }
 
     private static void CheckPlayers()

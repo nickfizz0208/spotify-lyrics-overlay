@@ -32,6 +32,8 @@
 
 依據見 [PR #2](https://github.com/nickfizz0208/spotify-lyrics-overlay/pull/2)、[FindLyrics 與 MatchLocalizedArtist](../src/SyncedLyrics.cs)。
 
+2026-12-25 補充：酷狗、網易雲、QQ 的搜尋結果沒有同名歌手時，若歌名相同、曲長相差 2 秒內、歌手名與播放器的文字系統不同（例如「Fujii Kaze」與「藤井風」），且符合的結果只有一位歌手，才採用（`CrossScriptMatches`）。曲長未知或有兩位以上歌手時不採用。
+
 ## D04　本機優先，手選來源限定查詢範圍
 
 **已採用。** [README](../README.md) 及 [PR #3](https://github.com/nickfizz0208/spotify-lyrics-overlay/pull/3) 明定本機匯入優先、手選限制服務，自動模式才跨來源比對。程式註解另外指出，離線或服務冷卻時仍要能讀取本機歌詞。

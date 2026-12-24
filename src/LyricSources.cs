@@ -175,14 +175,40 @@ internal sealed partial class SyncedLyrics
         return source == NetEase ? duration / 1000 : duration;
     }
 
-    private static bool Matches(int source, object song, Track track, string artist)
+    private static IEnumerable<string> CatalogArtists(int source, object song)
+    {
+        return source == Kugou ? Str(song, "singername").Split('、', '&') :
+            Items(song, source == NetEase ? "ar" : "singer").Select(a => Str(a, "name"));
+    }
+
+    private static bool SameTitle(int source, object song, Track track)
     {
         string title = NormalizeMetadata(Str(song, source == Kugou ? "songname" : "name"));
-        if (title.Length == 0 || title != NormalizeMetadata(track.Title)) return false;
-        IEnumerable<string> artists = source == Kugou ? Str(song, "singername").Split('、', '&') :
-            Items(song, source == NetEase ? "ar" : "singer").Select(a => Str(a, "name"));
-        if (!artists.Any(a => ArtistKey(a) == ArtistKey(artist))) return false;
+        return title.Length > 0 && title == NormalizeMetadata(track.Title);
+    }
+
+    private static bool Matches(int source, object song, Track track, string artist)
+    {
+        if (!SameTitle(source, song, track)) return false;
+        if (!CatalogArtists(source, song).Any(a => ArtistKey(a) == ArtistKey(artist))) return false;
         return track.Length <= 0 || Math.Abs(track.Length - Duration(source, song)) <= 3;
+    }
+
+    // Players may romanise a name the catalog writes in its own script, e.g.
+    // "Fujii Kaze" / 藤井風. Accept such a result only with the same title, a length
+    // within two seconds, a name in a different script, and a single such artist
+    // among the results; anything ambiguous is left alone.
+    internal static List<object> CrossScriptMatches(int source, IEnumerable<object> found, Track track, string artist)
+    {
+        var none = new List<object>();
+        string script = NameScript(NormalizeMetadata(artist));
+        if (track.Length <= 0 || script == null) return none;
+        var close = found.Where(song => SameTitle(source, song, track) &&
+            Math.Abs(Duration(source, song) - track.Length) <= 2 &&
+            CatalogArtists(source, song).All(a => NameScript(NormalizeMetadata(a)) != script)).ToList();
+        var names = close.Select(song => string.Join("/", CatalogArtists(source, song).Select(ArtistKey).OrderBy(a => a)))
+            .Distinct().ToList();
+        return names.Count == 1 ? close.OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).ToList() : none;
     }
 
     private static List<Line> ReadSong(int source, object song, string query, CancellationToken token, Request send)
@@ -253,9 +279,11 @@ internal sealed partial class SyncedLyrics
         string query = track.Title + " " + (ArtistKey(artist) == "sakanaction" ? "サカナクション" : artist);
         // Japanese titles keep their kanji; Chinese ones are searched in Simplified.
         if (!ContainsKana(query)) query = Simplified(query);
-        var candidates = SearchCatalog(source, query, token, send)
-            .Where(song => Matches(source, song, track, artist))
-            .OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).Skip(skip).Take(2);
+        var found = SearchCatalog(source, query, token, send).ToList();
+        var matched = found.Where(song => Matches(source, song, track, artist))
+            .OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).ToList();
+        if (matched.Count == 0) matched = CrossScriptMatches(source, found, track, artist);
+        var candidates = matched.Skip(skip).Take(2);
         foreach (var song in candidates)
         {
             token.ThrowIfCancellationRequested();
