@@ -110,6 +110,68 @@ internal static partial class OverlayUpdateTests
             Assert(InkRows(frame).Count == 3 && ((KaraokeMask)frame.Tag).Rows == 1, "short lines stay on one row");
     }
 
+    private static void CheckFiveRows()
+    {
+        var rows = SyncedLyrics.Parse("[00:00]One\n[00:03]Two\n[00:06]Three\n[00:09]Four\n[00:12]Five\n[00:15]Six");
+        rows[2].Chinese = "第三句";
+        var engine = new SyncedLyrics { RowCount = 5 };
+        var now = DateTimeOffset.UtcNow;
+        var sample = Sample("Five", 6.5, now, 60);
+        engine.Remember(sample.Key, rows, now.UtcDateTime);
+        engine.ApplyTrack(sample).GetAwaiter().GetResult();
+        var size = new Size(600, 400);
+        using (var frame = engine.Render(size, 1))
+        {
+            var ink = InkRows(frame);
+            Assert(ink.Count == 5 && Brightest(frame, ink[2]) > 240 && Brightest(frame, ink[1]) < 200 &&
+                Brightest(frame, ink[0]) < Brightest(frame, ink[1]) && Brightest(frame, ink[4]) < Brightest(frame, ink[3]),
+                "five rows centre the current line and fade the outer neighbours (" + ink.Count + ")");
+            Assert(ink[2][1] - ink[2][0] > ink[0][1] - ink[0][0], "the current line stays larger than the outer rows");
+        }
+        engine.Translation = SyncedLyrics.ExistingTranslation;
+        engine.Tick(now);
+        using (var frame = engine.Render(size, 1))
+            Assert(InkRows(frame).Count == 6, "the translation sits under the centre row in five-line mode");
+        engine.Translation = SyncedLyrics.OriginalOnly;
+
+        // At the start only the following lines exist; nothing is drawn above the current line.
+        var start = new SyncedLyrics { RowCount = 5 };
+        var early = Sample("Early", 0.5, now, 60);
+        start.Remember(early.Key, rows, now.UtcDateTime);
+        start.ApplyTrack(early).GetAwaiter().GetResult();
+        using (var frame = start.Render(size, 1))
+        {
+            var ink = InkRows(frame);
+            Assert(ink.Count == 3 && start.LineIndex == 0, "the first line shows only the next two lines (" + ink.Count + ")");
+        }
+
+        // Slide between adjacent five-row frames without dropping the text.
+        using (var before = engine.Render(size, 1))
+        {
+            engine.Tick(now.AddSeconds(3));
+            using (var after = engine.Render(size, 1))
+            using (var surface = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(surface))
+            using (var attributes = new System.Drawing.Imaging.ImageAttributes())
+            {
+                var from = LyricsFrame.Fit(size, before, 1, true, engine.Centered);
+                var to = LyricsFrame.Fit(size, after, 1, true, engine.Centered);
+                // The edge rows take turns fading, as in three-line mode, so mid-way one row is out.
+                var counts = new List<int>();
+                foreach (float progress in new[] { 0f, 0.5f, 1f })
+                {
+                    g.Clear(Color.Transparent);
+                    LyricsFrame.DrawTransition(g, size, before, after, from, to, progress, 1, true, attributes);
+                    counts.Add(InkRows(surface).Count);
+                }
+                Assert(counts[0] == 5 && counts[1] >= 4 && counts[2] == 5,
+                    "a five-row slide starts and ends with five rows (" + string.Join(",", counts) + ")");
+            }
+        }
+        engine.RowCount = 4;
+        Assert(engine.RowCount == 3, "unsupported row counts fall back to three");
+    }
+
     private static void CheckPlayers()
     {
         Assert(SyncedLyrics.PlayerKind("Spotify.exe", false) == SyncedLyrics.SpotifyPlayer &&

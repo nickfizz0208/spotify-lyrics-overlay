@@ -111,14 +111,14 @@ LRCLIB 與更新使用 [WindowsHttp.cs](../src/WindowsHttp.cs)。其餘歌詞來
 1. `Parse` 解析多重時間戳與毫秒偏移，合併相同時間的列並優先保留非空白文字。[WordTiming.cs](../src/WordTiming.cs) 解析增強型 LRC 及 YRC，將有效字詞映射回原文。異常逐字資料可捨棄，原句仍可讀。
 2. `FindLine` 用二分搜尋定位。`DisplayIndex` 和 `VisibleUntil` 處理前奏、明確空白、長句、間奏及尾奏。間隔小於 16 秒或下一列明確留白時沿用下一時間點。較長間隔才依字詞終點或附近的句長判斷。最後一句在曲長未知時沒有固定結束點。
 3. `Render` 排出前奏或歌詞，按設定加入上下句及目前譯文。[KaraokeMask.cs](../src/KaraokeMask.cs) 儲存主句的字形覆蓋資訊，按實際字寬與時間推進。只有逐句時間時才用可用句長估算。倒退時能從原始覆蓋資訊還原已變亮的像素。
-4. `Overlay` 管理目前、前一張及等待中的畫面。三行模式在同曲相鄰句間滑動，晚到的譯文或逐字時間只更新目標畫面。每張圖保留實際行高與字級，[LyricsFrame.cs](../src/LyricsFrame.cs) 以原文中心對齊，將譯文和主句一起移動，並在有譯文時逐步調整共用句子的大小。合成文字、陰影和透明度後呼叫 `UpdateLayeredWindow`。顯示失敗時保留重畫機會。
+4. `Overlay` 管理目前、前一張及等待中的畫面。三行與五行模式在同曲相鄰句間滑動，目前句固定在中間列，晚到的譯文或逐字時間只更新目標畫面。每張圖保留實際行高與字級，[LyricsFrame.cs](../src/LyricsFrame.cs) 以原文中心對齊，將譯文和主句一起移動，並在有譯文時逐步調整共用句子的大小。合成文字、陰影和透明度後呼叫 `UpdateLayeredWindow`。顯示失敗時保留重畫機會。
 5. [PlacementGuide.cs](../src/PlacementGuide.cs) 與 [PlacementArtwork.cs](../src/PlacementArtwork.cs) 管理調整模式的輸入與繪製。預覽時可使用範例文字，套用才儲存，取消時恢復原始範圍和對齊。
 
 ## 設定與更新程序
 
 | 位置 | 內容 |
 |---|---|
-| `HKCU\Software\SpotifyLyricsOverlay` | `Position`、`LyricRows`、`LyricAlignment`、`Karaoke`、`TextSize`、`ShadowStyle`、`LyricProvider`、`Translation` 及更新偏好 |
+| `HKCU\Software\SpotifyLyricsOverlay` | `Position`、`LyricRows`（1、3 或 5；舊版把 1 以外都當三行，降版時五行會變回三行）、`LyricAlignment`、`IncludeBrowsers`、`Karaoke`、`TextSize`、`ShadowStyle`、`LyricProvider`、`Translation` 及更新偏好 |
 | `%LOCALAPPDATA%\SpotifyLyricsOverlay\Lyrics` | 依曲目鍵命名的匯入歌詞 |
 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `SpotifyLyricsOverlay` 值指向加上引號的執行檔路徑與 `--startup` |
 

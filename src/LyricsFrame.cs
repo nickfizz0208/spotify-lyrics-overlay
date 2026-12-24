@@ -12,19 +12,21 @@ internal static class LyricsFrame
     // its bitmap even when highlighting is off or the next cue has no translation.
     private sealed class Rows
     {
-        internal int Slot, Extra;
+        internal int Slot, Extra, Count = 3;
         internal float Primary, Context;
         internal bool Centered;
+        internal int Center { get { return Count / 2; } }
 
-        internal int Top(int index) { return index * Slot + (index >= 2 ? Extra : 0); }
-        internal float FontSize(int index) { return index == 1 ? Primary : Context; }
+        // The wrapped line and its translation sit below the centre row.
+        internal int Top(int index) { return index * Slot + (index > Center ? Extra : 0); }
+        internal float FontSize(int index) { return index == Center ? Primary : Context; }
     }
 
     private static readonly ConditionalWeakTable<Bitmap, Rows> layouts = new ConditionalWeakTable<Bitmap, Rows>();
 
-    internal static void SetRows(Bitmap frame, int slot, float primary, float context, bool centered)
+    internal static void SetRows(Bitmap frame, int slot, float primary, float context, bool centered, int count = 3)
     {
-        layouts.Add(frame, new Rows { Slot = slot, Extra = frame.Height - slot * 3,
+        layouts.Add(frame, new Rows { Slot = slot, Extra = frame.Height - slot * count, Count = count,
             Primary = primary, Context = context, Centered = centered });
     }
 
@@ -195,10 +197,11 @@ internal static class LyricsFrame
         float height = from.Height + (to.Height - from.Height) * p;
         graphics.CompositingMode = CompositingMode.SourceOver;
         graphics.SetClip(new RectangleF(0, top, size.Width, height));
-        // The edge lines take turns fading so only three positions can be visible.
-        int outgoing = direction > 0 ? 0 : 2;
-        int incoming = 2 - outgoing;
-        for (int i = 0; i < 3; i++)
+        // The edge lines take turns fading so only the visible positions are occupied.
+        int count = Math.Min(oldRows.Count, newRows.Count);
+        int outgoing = direction > 0 ? 0 : count - 1;
+        int incoming = count - 1 - outgoing;
+        for (int i = 0; i < count; i++)
         {
             float oldAlpha = i == outgoing ? Math.Max(0, 1 - 2 * p) : 1 - p;
             float newAlpha = i == incoming ? Math.Max(0, 2 * p - 1) : p;
@@ -219,11 +222,11 @@ internal static class LyricsFrame
         // Align the original lyrics, keeping the entire translation attached to
         // the active row. Both copies of a shared line follow the same centre.
         float scale = (float)area.Height / frame.Height;
-        float otherScale = (float)otherArea.Height / other.Top(3);
+        float otherScale = (float)otherArea.Height / other.Top(other.Count);
         float center = area.Top + (start + rows.Slot / 2f) * scale;
         float end = otherArea.Top + (other.Top(target) + other.Slot / 2f) * otherScale;
         float x = area.X;
-        if (nativeText && (rows.Extra > 0 || other.Extra > 0) && target >= 0 && target <= 2)
+        if (nativeText && (rows.Extra > 0 || other.Extra > 0) && target >= 0 && target < other.Count)
         {
             // Match the two font sizes throughout the crossfade to avoid double lettering.
             float ratio = other.FontSize(target) / rows.FontSize(index);

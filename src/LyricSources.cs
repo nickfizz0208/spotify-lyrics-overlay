@@ -16,7 +16,19 @@ internal sealed partial class SyncedLyrics
     internal static readonly string[] Providers = { "自動", "LRCLIB", "網易雲音樂", "QQ 音樂", "酷狗音樂" };
     internal const int OriginalOnly = 0, ExistingTranslation = 1, OnlineTranslation = 2;
     internal int Provider, Translation;
-    internal bool Single;
+    // Visible lyric rows: 1, 3 or 5, always centred on the current line.
+    internal static readonly int[] RowChoices = { 1, 3, 5 };
+    private int rowCount = 3;
+    internal int RowCount
+    {
+        get { return rowCount; }
+        set { rowCount = value == 1 || value == 5 ? value : 3; }
+    }
+    internal bool Single
+    {
+        get { return rowCount == 1; }
+        set { rowCount = value ? 1 : 3; }
+    }
 
     internal void ReloadLyrics()
     {

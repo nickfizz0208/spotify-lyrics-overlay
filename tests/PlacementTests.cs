@@ -54,14 +54,16 @@ internal static partial class OverlayUpdateTests
                 "the editing toolbar has its own space outside the overlay");
             ClickGuide(guide, RegionId.AlignLeft);
             Assert(!engine.Centered && !guide.Centered, "preview alignment immediately without committing");
-            ClickGuide(guide, RegionId.Rows);
-            Assert(engine.Single && guide.Single, "one click previews single-line mode");
+            ClickGuide(guide, RegionId.Rows5);
+            Assert(engine.RowCount == 5 && guide.RowCount == 5, "one click previews five-line mode");
+            ClickGuide(guide, RegionId.Rows1);
+            Assert(engine.Single && guide.RowCount == 1, "one click previews single-line mode");
             ClickGuide(guide, RegionId.Translate);
             Assert(guide.Translated && engine.Translation == SyncedLyrics.ExistingTranslation,
                 "one click previews existing translations without asking for online consent");
-            ClickGuide(guide, RegionId.Rows);
-            ClickGuide(guide, RegionId.Rows);
-            Assert(engine.Single, "the row toggle flips back and forth");
+            ClickGuide(guide, RegionId.Rows3);
+            Assert(engine.RowCount == 3, "one click returns to three lines");
+            ClickGuide(guide, RegionId.Rows1);
             var handle = new Point(guide.Toolbar.Left + 20, Midpoint(guide.Toolbar).Y);
             DragGuide(guide, handle, 12, 9);
             Assert(guide.Target.Left == original.Left + 12 && guide.Target.Top == original.Top + 9,
@@ -94,7 +96,9 @@ internal static partial class OverlayUpdateTests
                 Assert(screen.Contains(bar) && !bar.IntersectsWith(guide.Target) && bar.Top > guide.Target.Bottom,
                     "toolbar moves below the lyrics at the top of the screen at " + dpi + " DPI");
                 Assert(guide.RegionAt(Midpoint(guide.ButtonArea(RegionId.AlignCenter))) == RegionId.AlignCenter &&
-                    guide.RegionAt(Midpoint(guide.ButtonArea(RegionId.Rows))) == RegionId.Rows &&
+                    guide.RegionAt(Midpoint(guide.ButtonArea(RegionId.Rows1))) == RegionId.Rows1 &&
+                    guide.RegionAt(Midpoint(guide.ButtonArea(RegionId.Rows5))) == RegionId.Rows5 &&
+                    !guide.ButtonArea(RegionId.Rows5).IntersectsWith(guide.ButtonArea(RegionId.Translate)) &&
                     guide.RegionAt(Midpoint(guide.ButtonArea(RegionId.Translate))) == RegionId.Translate &&
                     guide.RegionAt(Midpoint(guide.ButtonArea(RegionId.Apply))) == RegionId.Apply &&
                     !guide.ButtonArea(RegionId.Translate).IntersectsWith(guide.ButtonArea(RegionId.Cancel)) &&

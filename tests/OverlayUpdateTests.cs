@@ -627,6 +627,7 @@ internal static partial class OverlayUpdateTests
         CheckRowOptions();
         CheckLineWrap();
         CheckWrappedRender();
+        CheckFiveRows();
         CheckPlayers();
         CheckAlignment();
         CheckPlacement();

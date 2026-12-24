@@ -721,14 +721,25 @@ internal sealed partial class SyncedLyrics
         if (index == Intro) return RenderRows(size, new[] { title, artist }, textScale, true, lyricFont);
 
         Line line = Lines[index];
-        string[] text = {
-            index > 0 && VisibleUntil(Lines, index - 1, latestTrack.Length) >= line.Seconds ? Lines[index - 1].Text : "",
-            line.Text,
-            index + 1 < Lines.Count && VisibleUntil(Lines, index, latestTrack.Length) >= Lines[index + 1].Seconds ? Lines[index + 1].Text : "",
-        };
-        if (Single) text[0] = text[2] = "";
-        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, Single,
-            Karaoke ? line : null);
+        int center = RowCount / 2;
+        var text = new string[RowCount];
+        for (int i = 0; i < text.Length; i++) text[i] = "";
+        text[center] = line.Text;
+        // Neighbours appear only while each one stays on screen until the next starts,
+        // so an instrumental break hides everything beyond it.
+        for (int k = 1; k <= center; k++)
+        {
+            int previous = index - k;
+            if (previous < 0 || VisibleUntil(Lines, previous, latestTrack.Length) < Lines[previous + 1].Seconds) break;
+            text[center - k] = Lines[previous].Text;
+        }
+        for (int k = 1; k <= center; k++)
+        {
+            int next = index + k;
+            if (next >= Lines.Count || VisibleUntil(Lines, next - 1, latestTrack.Length) < Lines[next].Seconds) break;
+            text[center + k] = Lines[next].Text;
+        }
+        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, Karaoke ? line : null);
     }
 
     internal bool AdvanceHighlight(Bitmap frame, DateTimeOffset now)
@@ -740,9 +751,10 @@ internal sealed partial class SyncedLyrics
 
     internal Bitmap RenderPreview(Size size, float textScale)
     {
-        var rows = new[] { Single ? "" : "音樂開始播放", "歌詞會顯示在這裡", Single ? "" : "下一句接著出現" };
+        var sample = new[] { "前兩句歌詞", "音樂開始播放", "歌詞會顯示在這裡", "下一句接著出現", "再下一句歌詞" };
+        var rows = sample.Skip(2 - RowCount / 2).Take(RowCount).ToArray();
         return RenderRows(size, rows, textScale, false, ChineseFont,
-            Translation == OriginalOnly ? null : "繁中譯文會跟著目前這句", Single);
+            Translation == OriginalOnly ? null : "繁中譯文會跟著目前這句");
     }
 
     internal static string ChooseFont(string text)
@@ -769,8 +781,11 @@ internal sealed partial class SyncedLyrics
     }
 
     private Bitmap RenderRows(Size size, string[] text, float textScale, bool intro, string family,
-        string translation = null, bool single = false, Line active = null)
+        string translation = null, Line active = null)
     {
+        // Lyrics use 1, 3 or 5 rows with the current line in the middle.
+        int count = intro ? 2 : text.Length, center = count / 2;
+        bool single = !intro && count == 1;
         bool bilingual = !string.IsNullOrWhiteSpace(translation);
         if (bilingual && translation.Length > 1024)
             translation = translation.Substring(0, char.IsHighSurrogate(translation[1023]) ? 1023 : 1024) + "…";
@@ -823,11 +838,11 @@ internal sealed partial class SyncedLyrics
                     }
                     else
                     {
-                        rows = Wrapped(text[1], primary, measure, format, wrap, room, ref longest);
+                        rows = Wrapped(text[center], primary, measure, format, wrap, room, ref longest);
                         if (bilingual) translated = Wrapped(translation, secondary, measure, format, wrap, room, ref longest);
                         // Neighbours never force the current line smaller. They are elided instead.
-                        if (!single)
-                            for (int i = 0; i < text.Length; i += 2)
+                        for (int i = 0; i < text.Length; i++)
+                            if (i != center)
                                 longest = Math.Max(longest, Math.Min(room,
                                     measure.MeasureString(text[i], context, PointF.Empty, format).Width));
                     }
@@ -839,7 +854,7 @@ internal sealed partial class SyncedLyrics
                     int wrapExtra = rows != null ? step * (rows.Length - 1) : 0;
                     int translationStep = bilingual ? (int)Math.Ceiling(secondary.GetHeight(measure) * 1.12) : 0;
                     int extra = wrapExtra + (bilingual ? translationStep * translated.Length : 0);
-                    int height = slot * (single ? 1 : 3) + extra;
+                    int height = slot * count + extra;
                     if (intro)
                     {
                         width = Math.Min(width, size.Width - 8);
@@ -873,10 +888,11 @@ internal sealed partial class SyncedLyrics
                     }
                     var frame = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
                     if (!intro && !single)
-                        LyricsFrame.SetRows(frame, slot, primary.Size, context.Size, Centered);
+                        LyricsFrame.SetRows(frame, slot, primary.Size, context.Size, Centered, count);
                     var bands = new List<Rectangle>();
                     using (var graphics = Graphics.FromImage(frame))
                     using (var dim = new SolidBrush(Color.FromArgb(intro ? 190 : 158, Color.White)))
+                    using (var far = new SolidBrush(Color.FromArgb(105, Color.White)))
                     using (var soft = new SolidBrush(Color.FromArgb(223, Color.White)))
                     {
                         graphics.TextRenderingHint = TextRenderingHint.AntiAlias;
@@ -891,17 +907,16 @@ internal sealed partial class SyncedLyrics
                         {
                             for (int i = 0; i < text.Length; i++)
                             {
-                                if (single && i != 1) continue;
-                                Font font = i == 1 ? primary : context;
-                                Brush brush = i == 1 ? Brushes.White : dim;
+                                Font font = i == center ? primary : context;
+                                Brush brush = i == center ? Brushes.White : Math.Abs(i - center) == 1 ? dim : far;
                                 int padding = (int)Math.Round((slot - font.GetHeight(graphics)) / 2);
-                                int top = (single ? 0 : i * slot) + padding + (i == 2 ? extra : 0);
-                                if (i != 1)
+                                int top = i * slot + padding + (i > center ? extra : 0);
+                                if (i != center)
                                 {
                                     DrawFitted(graphics, text[i], font, brush, top, slot - padding, width, format, clipped, trim);
                                     continue;
                                 }
-                                int rowTop = single ? 0 : slot;
+                                int rowTop = center * slot;
                                 for (int r = 0; r < rows.Length; r++)
                                 {
                                     DrawFitted(graphics, rows[r], font, brush, top + r * step, slot - padding,

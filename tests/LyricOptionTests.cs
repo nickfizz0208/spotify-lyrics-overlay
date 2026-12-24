@@ -187,7 +187,7 @@ internal static partial class OverlayUpdateTests
                     var provider = settings.Single(x => x.Text == "歌詞來源");
                     var language = settings.Single(x => x.Text == "繁中翻譯");
                     Assert(provider.DropDownItems.Count == 5 && language.DropDownItems.Count == 3 &&
-                        count.DropDownItems.Count == 2, "row count, translation and source have independent controls");
+                        count.DropDownItems.Count == 3, "row count, translation and source have independent controls");
                     count.DropDownItems[0].PerformClick();
                     Assert(engine.Single && engine.CurrentTranslation == null && engine.LineIndex == 1,
                         "single-line mode does not move the playhead");
@@ -195,8 +195,12 @@ internal static partial class OverlayUpdateTests
                     await engine.ApplyTrack(Sample("Preview", 5, DateTimeOffset.UtcNow));
                     Assert(engine.Single && engine.CurrentTranslation == "晚風輕拂臉頰", "show the current translation in single-line mode");
                     count.DropDownItems[1].PerformClick();
-                    Assert(!engine.Single && engine.Translation == SyncedLyrics.ExistingTranslation,
+                    Assert(engine.RowCount == 3 && engine.Translation == SyncedLyrics.ExistingTranslation,
                         "switch to three lines while keeping the translation");
+                    count.DropDownItems[2].PerformClick();
+                    Assert(engine.RowCount == 5 && engine.LineIndex == 1 && engine.Lines == rows,
+                        "switch to five lines without seeking or downloading again");
+                    count.DropDownItems[1].PerformClick();
                     menu.Close();
                     CheckPreview(engine);
                     provider.DropDownItems[SyncedLyrics.NetEase].PerformClick();

@@ -123,9 +123,10 @@ internal sealed class Overlay : Form
             }
         }));
         menu.Settings.DropDownItems.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
-        rowsMenu = AppearanceMenu("歌詞行數", new[] { "單行", "三行" }, syncedLyrics.Single ? 0 : 1, value =>
+        rowsMenu = AppearanceMenu("歌詞行數", new[] { "單行", "三行", "五行" },
+            Array.IndexOf(SyncedLyrics.RowChoices, syncedLyrics.RowCount), value =>
         {
-            syncedLyrics.Single = value == 0;
+            syncedLyrics.RowCount = SyncedLyrics.RowChoices[value];
             ClearFrame();
             UpdateSyncedFrame();
         });
@@ -244,7 +245,8 @@ internal sealed class Overlay : Form
                 int size = storedSize is int ? (int)storedSize : 1;
                 if (size >= 0 && size < TextScales.Length) textSize = size;
                 shadowStyle = object.Equals(key.GetValue("ShadowStyle"), 1) ? 1 : 0;
-                syncedLyrics.Single = object.Equals(key.GetValue("LyricRows"), 1);
+                // 1, 3 or 5. Older versions read anything other than 1 as three rows.
+                syncedLyrics.RowCount = key.GetValue("LyricRows") as int? ?? 3;
                 syncedLyrics.Karaoke = !object.Equals(key.GetValue("Karaoke"), 0);
                 syncedLyrics.Centered = !object.Equals(key.GetValue("LyricAlignment"), 0);
                 syncedLyrics.IncludeBrowsers = object.Equals(key.GetValue("IncludeBrowsers"), 1);
@@ -284,7 +286,7 @@ internal sealed class Overlay : Form
             using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey))
             {
                 if (key == null) return;
-                key.SetValue("LyricRows", syncedLyrics.Single ? 1 : 3);
+                key.SetValue("LyricRows", syncedLyrics.RowCount);
                 key.SetValue("Karaoke", syncedLyrics.Karaoke ? 1 : 0);
                 key.SetValue("LyricAlignment", syncedLyrics.Centered ? 1 : 0);
                 key.SetValue("IncludeBrowsers", syncedLyrics.IncludeBrowsers ? 1 : 0);
@@ -602,7 +604,7 @@ internal sealed class Overlay : Form
         if (adjusting || IsDisposed) return;
         Rectangle original = Bounds;
         bool originalAlignment = syncedLyrics.Centered;
-        bool originalSingle = syncedLyrics.Single;
+        int originalRows = syncedLyrics.RowCount;
         int originalTranslation = syncedLyrics.Translation;
         bool wasVisible = Visible;
         adjusting = true;
@@ -611,7 +613,7 @@ internal sealed class Overlay : Form
         {
             showingPlacementSample = syncedLyrics.LineIndex == SyncedLyrics.Hidden || shownFrame == null || !wasVisible;
             if (!wasVisible) Show();
-            using (var guide = new PlacementGuide(original, MinimumSize, originalAlignment, originalSingle,
+            using (var guide = new PlacementGuide(original, MinimumSize, originalAlignment, originalRows,
                 originalTranslation != SyncedLyrics.OriginalOnly))
             {
                 guide.PreviewChanged += delegate
@@ -620,9 +622,9 @@ internal sealed class Overlay : Form
                     int translation = !guide.Translated ? SyncedLyrics.OriginalOnly :
                         originalTranslation != SyncedLyrics.OriginalOnly ? originalTranslation : lastTranslation;
                     bool render = ClientSize != guide.Target.Size || syncedLyrics.Centered != guide.Centered ||
-                        syncedLyrics.Single != guide.Single || syncedLyrics.Translation != translation;
+                        syncedLyrics.RowCount != guide.RowCount || syncedLyrics.Translation != translation;
                     syncedLyrics.Centered = guide.Centered;
-                    syncedLyrics.Single = guide.Single;
+                    syncedLyrics.RowCount = guide.RowCount;
                     syncedLyrics.Translation = translation;
                     PreviewPlacement(guide.Target, render);
                 };
@@ -634,11 +636,11 @@ internal sealed class Overlay : Form
         finally
         {
             bool reload = applied && originalTranslation != syncedLyrics.Translation;
-            bool restyled = originalSingle != syncedLyrics.Single || reload;
+            bool restyled = originalRows != syncedLyrics.RowCount || reload;
             if (!applied)
             {
                 syncedLyrics.Centered = originalAlignment;
-                syncedLyrics.Single = originalSingle;
+                syncedLyrics.RowCount = originalRows;
                 syncedLyrics.Translation = originalTranslation;
                 Bounds = original;
             }
@@ -648,7 +650,7 @@ internal sealed class Overlay : Form
                 if (originalAlignment != syncedLyrics.Centered || restyled)
                 {
                     CheckChoice(alignmentMenu, syncedLyrics.Centered ? 1 : 0);
-                    CheckChoice(rowsMenu, syncedLyrics.Single ? 0 : 1);
+                    CheckChoice(rowsMenu, Array.IndexOf(SyncedLyrics.RowChoices, syncedLyrics.RowCount));
                     CheckChoice(translationMenu, syncedLyrics.Translation);
                     SaveAppearance();
                 }

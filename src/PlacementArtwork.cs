@@ -5,7 +5,7 @@ using System.Drawing.Text;
 
 internal sealed partial class PlacementGuide
 {
-    private const int BarWidth = 432, BarHeight = 50;
+    private const int BarWidth = 493, BarHeight = 50;
     private static readonly Color Mint = Color.FromArgb(126, 232, 190);
     private static readonly Color Ink = Color.FromArgb(243, 246, 248);
     private static readonly Color Soft = Color.FromArgb(178, 186, 195);
@@ -17,10 +17,12 @@ internal sealed partial class PlacementGuide
         {
             case DragRegion.AlignLeft: return new Rectangle(104, 9, 35, 32);
             case DragRegion.AlignCenter: return new Rectangle(139, 9, 35, 32);
-            case DragRegion.Rows: return new Rectangle(182, 9, 48, 32);
-            case DragRegion.Translate: return new Rectangle(234, 9, 48, 32);
-            case DragRegion.Cancel: return new Rectangle(296, 9, 50, 32);
-            case DragRegion.Apply: return new Rectangle(353, 9, 70, 32);
+            case DragRegion.Rows1: return new Rectangle(182, 9, 35, 32);
+            case DragRegion.Rows3: return new Rectangle(217, 9, 35, 32);
+            case DragRegion.Rows5: return new Rectangle(252, 9, 35, 32);
+            case DragRegion.Translate: return new Rectangle(295, 9, 48, 32);
+            case DragRegion.Cancel: return new Rectangle(357, 9, 50, 32);
+            case DragRegion.Apply: return new Rectangle(414, 9, 70, 32);
             default: return Rectangle.Empty;
         }
     }
@@ -118,7 +120,7 @@ internal sealed partial class PlacementGuide
         {
             g.FillPath(surface, path);
             g.DrawPath(rim, path);
-            g.DrawLine(rim, 288.5f, 15, 288.5f, 35);
+            g.DrawLine(rim, 349.5f, 15, 349.5f, 35);
         }
         using (var dots = new SolidBrush(Soft))
         using (var label = new Font("Microsoft JhengHei UI", 13, FontStyle.Bold, GraphicsUnit.Pixel))
@@ -130,6 +132,7 @@ internal sealed partial class PlacementGuide
                     g.FillEllipse(dots, 15 + column * 5, 18 + row * 6, 2.6f, 2.6f);
             g.DrawString("拖曳移動", label, Brushes.White, new RectangleF(29, 0, 68, BarHeight), align);
             Fill(g, new RectangleF(104, 9, 70, 32), 9, Color.FromArgb(18, 21, 25));
+            Fill(g, new RectangleF(182, 9, 105, 32), 9, Color.FromArgb(18, 21, 25));
             foreach (DragRegion action in Buttons)
             {
                 RectangleF rect = ButtonBox(action);
@@ -154,14 +157,37 @@ internal sealed partial class PlacementGuide
                         }
                     }
                 }
-                else if (action == DragRegion.Rows || action == DragRegion.Translate)
+                else if (RowsOf(action) > 0)
                 {
-                    // One click each. Rows names the current mode; translation is lit while on.
-                    bool on = action == DragRegion.Translate && Translated;
+                    // Draw as many bars as lyric rows; the middle bar is the current line.
+                    int rows = RowsOf(action);
+                    bool selected = rows == RowCount;
+                    if (over || selected)
+                        Fill(g, RectangleF.Inflate(rect, -2, -2), 7,
+                            selected ? Color.FromArgb(50, 78, 71) : Color.FromArgb(49, 54, 62));
+                    Color color = selected ? Mint : over ? Ink : Soft;
+                    using (var pen = new Pen(color, 1.65f))
+                    using (var thin = new Pen(Color.FromArgb(150, color), 1.65f))
+                    {
+                        pen.StartCap = pen.EndCap = thin.StartCap = thin.EndCap = LineCap.Round;
+                        for (int i = 0; i < rows; i++)
+                        {
+                            int distance = Math.Abs(i - rows / 2);
+                            float length = distance == 0 ? 17 : distance == 1 ? 12 : 8;
+                            float left = rect.Left + (rect.Width - length) / 2;
+                            float y = 25 + (i - rows / 2) * 4;
+                            g.DrawLine(distance == 0 ? pen : thin, left, y, left + length, y);
+                        }
+                    }
+                }
+                else if (action == DragRegion.Translate)
+                {
+                    // Lit while the translation is on.
+                    bool on = Translated;
                     Fill(g, RectangleF.Inflate(rect, -2, -2), 7, on ? Color.FromArgb(50, 78, 71) :
                         over ? Color.FromArgb(49, 54, 62) : Color.FromArgb(18, 21, 25));
-                    using (var text = new SolidBrush(on ? Mint : over || action == DragRegion.Rows ? Ink : Soft))
-                        g.DrawString(action == DragRegion.Rows ? (Single ? "單行" : "三行") : "翻譯", label, text, rect, align);
+                    using (var text = new SolidBrush(on ? Mint : over ? Ink : Soft))
+                        g.DrawString("翻譯", label, text, rect, align);
                 }
                 else if (action == DragRegion.Cancel)
                 {
@@ -177,8 +203,8 @@ internal sealed partial class PlacementGuide
                     {
                         pen.StartCap = pen.EndCap = LineCap.Round;
                         pen.LineJoin = LineJoin.Round;
-                        g.DrawLines(pen, new[] { new Point(366, 25), new Point(370, 29), new Point(377, 21) });
-                        g.DrawString("套用", label, dark, new RectangleF(380, 9, 34, 32), align);
+                        g.DrawLines(pen, new[] { new Point(427, 25), new Point(431, 29), new Point(438, 21) });
+                        g.DrawString("套用", label, dark, new RectangleF(441, 9, 34, 32), align);
                     }
                 }
                 if (action == focused)
