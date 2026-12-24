@@ -451,10 +451,10 @@ internal static partial class OverlayUpdateTests
             {
                 var names = overlay.MenuView.Settings.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
                     .Select(i => i is System.Windows.Forms.ToolStripSeparator ? "-" : i.Text).ToArray();
-                Assert(string.Join(",", names) == "外觀,字級,陰影,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,-," +
+                Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,-," +
                     "播放器,讀取瀏覽器播放,影片播放時自動隱藏,-,一般,自動檢查更新,開機自動啟動,-,使用說明,關於",
                     "settings stay one level deep with captions and separators (" + string.Join(",", names) + ")");
-                Assert(overlay.MenuView.Appearance.Items.Count == 5 && overlay.MenuView.Lyrics.Items.Count == 2 &&
+                Assert(overlay.MenuView.Appearance.Items.Count == 7 && overlay.MenuView.Lyrics.Items.Count == 2 &&
                     overlay.MenuView.Players.Items.Count == 2 && overlay.MenuView.General.Items.Count == 2,
                     "every setting sits in its section");
                 Assert(overlay.MenuView.SettingItems.Single(x => x.Text == "歌詞來源").DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
@@ -647,6 +647,61 @@ internal static partial class OverlayUpdateTests
         var unknownLength = new SyncedLyrics.Track { Title = "真っ白", Artist = "Fujii Kaze" };
         Assert(SyncedLyrics.CrossScriptMatches(SyncedLyrics.Kugou, new List<object> { Payload(song("藤井風", "真っ白", 297)) },
             unknownLength, "Fujii Kaze").Count == 0, "without a known length the title alone is not enough");
+    }
+
+    private static void CheckColorsAndSearch()
+    {
+        Assert(LyricsFrame.Tint(0xFFFFFFFF, 0xFFEC96) == 0xFFFFEC96 && LyricsFrame.Tint(0x80808080, 0xFF0000) == 0x80800000 &&
+            LyricsFrame.Tint(0, 0xAAD7FF) == 0, "recolour premultiplied white text and keep its brightness and alpha");
+        RunWindowsForms(async delegate
+        {
+            var source = new SyncedLyrics((track, token) => null, key => null);
+            using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
+            {
+                var color = overlay.MenuView.SettingItems.Single(x => x.Text == "字幕顏色");
+                var opacity = overlay.MenuView.SettingItems.Single(x => x.Text == "透明度");
+                Assert(color.DropDownItems.Count == 6 && opacity.DropDownItems.Count == 4 &&
+                    ((System.Windows.Forms.ToolStripMenuItem)color.DropDownItems[0]).Checked &&
+                    ((System.Windows.Forms.ToolStripMenuItem)opacity.DropDownItems[0]).Checked,
+                    "white text at full opacity by default");
+                color.DropDownItems[2].PerformClick();
+                opacity.DropDownItems[1].PerformClick();
+                Assert(overlay.TextColorIndex == 2 && Overlay.TextColors[2] == 0xFFEC96 && Overlay.TextOpacities[overlay.TextOpacityIndex] == 80,
+                    "choosing a colour and an opacity takes effect");
+                await System.Threading.Tasks.Task.Delay(1);
+                overlay.Close();
+            }
+        });
+
+        var now = DateTimeOffset.UtcNow;
+        var asked = new List<string>();
+        var engine = new SyncedLyrics((track, token) =>
+        {
+            asked.Add(track.Title + "|" + track.Artist + "|" + (track.Identity ?? ""));
+            var rows = SyncedLyrics.Parse("[00:01]Found for " + track.Title);
+            rows[0].Source = SyncedLyrics.Kugou;
+            return rows;
+        }, key => null) { Provider = SyncedLyrics.Kugou };
+        var played = Sample("Mashiro romaji", 1, now, 296);
+        engine.ApplyTrack(played).GetAwaiter().GetResult();
+        Assert(asked.Last() == "Mashiro romaji|Artist|", "the player's title and artist are used by default");
+        Assert(engine.SetSearch("真っ白", "藤井風"), "a manual search can be set while a song plays");
+        engine.ApplyTrack(Sample("Mashiro romaji", 1.2, now.AddMilliseconds(200), 296)).GetAwaiter().GetResult();
+        Assert(asked.Last() == "真っ白|藤井風|" + played.Key && engine.Lines[0].Text == "Found for 真っ白",
+            "the lookup uses the corrected title and artist but keeps the song's identity");
+        var reopened = new SyncedLyrics((track, token) => null, key => null);
+        reopened.Remember(played.Key, SyncedLyrics.Parse("[00:01]x"), now.UtcDateTime);
+        reopened.ApplyTrack(Sample("Mashiro romaji", 1, now, 296)).GetAwaiter().GetResult();
+        Assert(reopened.SearchTerms()[0] == "真っ白" && reopened.SearchTerms()[1] == "藤井風", "the correction is remembered for this song");
+        engine.SetSearch("", "");
+        engine.ApplyTrack(Sample("Mashiro romaji", 1.4, now.AddMilliseconds(400), 296)).GetAwaiter().GetResult();
+        Assert(asked.Last() == "Mashiro romaji|Artist|" && engine.SearchTerms()[0] == "Mashiro romaji",
+            "restoring goes back to the player's title and artist");
+        var other = new SyncedLyrics();
+        var otherSong = Sample("Another song", 1, now, 100);
+        other.Remember(otherSong.Key, SyncedLyrics.Parse("[00:01]y"), now.UtcDateTime);
+        other.ApplyTrack(otherSong).GetAwaiter().GetResult();
+        Assert(other.SearchTerms()[0] == "Another song", "a correction never applies to other songs");
     }
 
     private static void CheckPlayers()

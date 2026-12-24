@@ -130,6 +130,8 @@ internal sealed partial class SyncedLyrics
         internal bool Playing, Estimated;
         internal double Rate, Anchor;
         internal int Player;
+        // Set on a search copy: the key of the song as the player reported it.
+        internal string Identity;
         internal double Length { get { return Estimated ? 0 : Duration; } }
         internal string Song { get { return Title + "\n" + Artist + "\n" + Album; } }
         internal string Key { get { return Song + "\n" + Math.Round(Length); } }
@@ -254,6 +256,8 @@ internal sealed partial class SyncedLyrics
         lookup = request;
         CancellationToken token = request.Token;
         string key = track.Key;
+        // The user may have corrected the title or artist used for this song.
+        Track query = QueryFor(track);
         try
         {
             // Imported LRCs remain available offline and during a server cooldown.
@@ -289,7 +293,7 @@ internal sealed partial class SyncedLyrics
                         retryAfter = serviceRetryAfter;
                         return;
                     }
-                    lyrics = await Task.Run(() => download(track, token), token);
+                    lyrics = await Task.Run(() => download(query, token), token);
                 }
                 finally { networkSlots.Release(); }
             }
@@ -308,8 +312,8 @@ internal sealed partial class SyncedLyrics
                 bool supplement = Karaoke && TimedShare(lyrics) < 0.9;
                 // NetEase comes right after Kugou, so any later choice has already visited it.
                 bool visited = lyrics[0].Source == NetEase || lyrics[0].Source == QQMusic || lyrics[0].Source == Lrclib;
-                var words = supplement ? Task.Run(() => OptionalWords(track, token, visited), token) : null;
-                var refined = await Task.Run(() => ImproveTiming(lyrics, track, token), token);
+                var words = supplement ? Task.Run(() => OptionalWords(query, token, visited), token) : null;
+                var refined = await Task.Run(() => ImproveTiming(lyrics, query, token), token);
                 if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
                 if (refined != lyrics)
                 {
@@ -324,7 +328,7 @@ internal sealed partial class SyncedLyrics
                     MatchTiming(lyrics, timed);
                     // Prefer a fully word-timed version of the same recording over a guess,
                     // unless the user picked this version on purpose.
-                    var better = VariantFor(key) > 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, track));
+                    var better = VariantFor(key) > 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, query));
                     if (better != lyrics)
                     {
                         lyrics = better;

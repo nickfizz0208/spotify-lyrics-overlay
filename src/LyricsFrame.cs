@@ -39,7 +39,7 @@ internal static class LyricsFrame
 
     internal static bool Present(IntPtr window, Size size, Bitmap mask, Bitmap previous = null, float progress = 1,
         int direction = 1, float textScale = 1, bool deeperShadow = false, bool nativeText = false, byte opacity = 255,
-        bool centered = true)
+        bool centered = true, int tint = 0xFFFFFF)
     {
         Rectangle area = mask == null ? Rectangle.Empty : Fit(size, mask, textScale, nativeText, centered);
         Rectangle oldArea = previous == null ? Rectangle.Empty : Fit(size, previous, textScale, nativeText, centered);
@@ -62,7 +62,7 @@ internal static class LyricsFrame
             bool scaledCapture = !nativeText && (area.Size != mask.Size || (previous != null && oldArea.Size != previous.Size));
             Rectangle shadow = previous == null ? area : Rectangle.Union(area, oldArea);
             shadow.Inflate(6, 6);
-            AddShadow(pixels, size, Rectangle.Intersect(shadow, new Rectangle(Point.Empty, size)), deeperShadow, scaledCapture);
+            AddShadow(pixels, size, Rectangle.Intersect(shadow, new Rectangle(Point.Empty, size)), deeperShadow, scaledCapture, tint);
         });
     }
 
@@ -126,8 +126,19 @@ internal static class LyricsFrame
         return new Rectangle(x, (area.Height - height) / 2, width, height);
     }
 
-    private static unsafe void AddShadow(IntPtr pixels, Size surface, Rectangle area, bool deeper, bool sharpen)
+    // Lyrics are drawn as premultiplied white, so every channel holds the same
+    // brightness. Recolour by keeping that brightness and alpha.
+    internal static uint Tint(uint white, int rgb)
     {
+        uint level = white & 0xFF;
+        return (white & 0xFF000000u) | ((level * (uint)((rgb >> 16) & 0xFF) / 255) << 16) |
+            ((level * (uint)((rgb >> 8) & 0xFF) / 255) << 8) | (level * (uint)(rgb & 0xFF) / 255);
+    }
+
+    private static unsafe void AddShadow(IntPtr pixels, Size surface, Rectangle area, bool deeper, bool sharpen,
+        int tint = 0xFFFFFF)
+    {
+        bool colored = (tint & 0xFFFFFF) != 0xFFFFFF;
         int width = area.Width, height = area.Height;
         if (width < 7 || height < 7) return;
         int length = width * height;
@@ -167,7 +178,11 @@ internal static class LyricsFrame
             {
                 uint text = row[x];
                 uint alpha = text >> 24;
-                if (alpha == 255) continue;
+                if (alpha == 255)
+                {
+                    if (colored) row[x] = Tint(text, tint);
+                    continue;
+                }
                 if (sharpen && alpha != 0 && y + 1 < height)
                 {
                     int glyph = y * width + x;
@@ -181,7 +196,7 @@ internal static class LyricsFrame
                     6 * shadowHorizontal[i] + 4 * shadowHorizontal[i + width] + shadowHorizontal[i + 2 * width]) / 16;
                 uint shadow = (uint)Math.Min(maximum, blur * strength / 4);
                 // Composite black underneath the premultiplied white lettering.
-                row[x] = text + ((shadow * (255 - alpha) / 255) << 24);
+                row[x] = (colored ? Tint(text, tint) : text) + ((shadow * (255 - alpha) / 255) << 24);
             }
         }
     }

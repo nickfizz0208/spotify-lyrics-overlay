@@ -90,7 +90,12 @@ internal sealed class Overlay : Form
     private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
     private const string SettingsKey = @"Software\SpotifyLyricsOverlay";
     private static readonly float[] TextScales = { 0.8f, 1f, 1.25f };
-    private int textSize = 1, shadowStyle = 1;
+    private int textSize = 1, shadowStyle = 1, textColor, textOpacity;
+    internal static readonly string[] TextColorNames = { "白色", "暖白", "淡黃", "淡藍", "淡粉", "淡綠" };
+    internal static readonly int[] TextColors = { 0xFFFFFF, 0xFFF1DC, 0xFFEC96, 0xAAD7FF, 0xFFBED7, 0xB4F0BE };
+    internal static readonly int[] TextOpacities = { 100, 80, 60, 40 };
+    internal int TextColorIndex { get { return textColor; } }
+    internal int TextOpacityIndex { get { return textOpacity; } }
 
     internal Overlay(IntPtr testSource, string[] args, SyncedLyrics source = null)
     {
@@ -119,6 +124,7 @@ internal sealed class Overlay : Form
             delegate { ShiftLyrics(-SyncedLyrics.OffsetStep); }) { ToolTipText = "Ctrl + Alt + ]" });
         menu.OverlayControls.DropDownItems.Add("重設歌詞時間", null, delegate { ShiftLyrics(0); });
         menu.OverlayControls.DropDownItems.Add("換一個歌詞版本", null, delegate { NextLyricVersion(); });
+        menu.OverlayControls.DropDownItems.Add("手動搜尋歌詞…", null, delegate { SearchLyrics(); });
         menu.Appearance.Add(AppearanceMenu("字級", new[] { "小", "中", "大" }, textSize, value =>
         {
             if (textSize == value) return;
@@ -130,6 +136,9 @@ internal sealed class Overlay : Form
             }
         }));
         menu.Appearance.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
+        menu.Appearance.Add(AppearanceMenu("字幕顏色", TextColorNames, textColor, value => textColor = value));
+        menu.Appearance.Add(AppearanceMenu("透明度", Array.ConvertAll(TextOpacities, p => p + "%"), textOpacity,
+            value => textOpacity = value));
         rowsMenu = AppearanceMenu("歌詞行數", new[] { "單行", "三行", "五行" },
             Array.IndexOf(SyncedLyrics.RowChoices, syncedLyrics.RowCount), value =>
         {
@@ -285,6 +294,10 @@ internal sealed class Overlay : Form
                 int size = storedSize is int ? (int)storedSize : 1;
                 if (size >= 0 && size < TextScales.Length) textSize = size;
                 shadowStyle = object.Equals(key.GetValue("ShadowStyle"), 0) ? 0 : 1;
+                int color = key.GetValue("TextColor") as int? ?? 0;
+                if (color >= 0 && color < TextColors.Length) textColor = color;
+                int opaque = Array.IndexOf(TextOpacities, key.GetValue("TextOpacity") as int? ?? 100);
+                if (opaque >= 0) textOpacity = opaque;
                 // 1, 3 or 5. Older versions read anything other than 1 as three rows.
                 syncedLyrics.RowCount = key.GetValue("LyricRows") as int? ?? 3;
                 // KaraokeMode: 0 off, 1 timed only, 2 with estimates. Without it, the
@@ -361,6 +374,8 @@ internal sealed class Overlay : Form
                 key.SetValue("Translation", syncedLyrics.Translation);
                 key.SetValue("TextSize", textSize);
                 key.SetValue("ShadowStyle", shadowStyle);
+                key.SetValue("TextColor", textColor);
+                key.SetValue("TextOpacity", TextOpacities[textOpacity]);
             }
         }
         catch (UnauthorizedAccessException) { }
@@ -484,6 +499,26 @@ internal sealed class Overlay : Form
         if (!syncedLyrics.HasTrack) { Hint("換一個歌詞版本", "請先播放歌曲。"); return; }
         if (!syncedLyrics.NextVersion()) { Hint("換一個歌詞版本", "這首歌使用你匯入的 LRC，不會換成線上版本。"); return; }
         Hint("換一個歌詞版本", "正在換成下一個版本，用完會回到第一個。");
+        ClearFrame();
+        UpdateOverlay();
+    }
+
+    private void SearchLyrics()
+    {
+        if (!syncedLyrics.HasTrack) { Hint("手動搜尋歌詞", "請先播放歌曲。"); return; }
+        string[] terms = syncedLyrics.SearchTerms();
+        using (var dialog = new SearchDialog(terms[0], terms[1], syncedLyrics.Title, syncedLyrics.Artist))
+        {
+            if (dialog.ShowDialog() != DialogResult.OK) return;
+            ApplySearch(dialog.Restore ? "" : dialog.SongTitle, dialog.Restore ? "" : dialog.SongArtist);
+        }
+    }
+
+    internal void ApplySearch(string title, string artist)
+    {
+        if (!syncedLyrics.SetSearch(title, artist)) return;
+        Hint("手動搜尋歌詞", title.Length == 0 ? "已恢復用播放器的歌名和歌手搜尋。" :
+            "正在用「" + title + (artist.Length > 0 ? " － " + artist : "") + "」搜尋，這首歌之後都會用這個。");
         ClearFrame();
         UpdateOverlay();
     }
@@ -684,8 +719,10 @@ internal sealed class Overlay : Form
         if (!Visible || (!hasFrame && shownFrame == null)) return;
         float scale = TextScales[textSize];
         Bitmap visibleFrame = opacity == 0 ? null : shownFrame;
+        // The chosen opacity scales the fade, so fading in and out keeps working.
+        var shown = (byte)(opacity * TextOpacities[textOpacity] / 100);
         retryFrame = !LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
-            scale, shadowStyle == 1, true, opacity, syncedLyrics.Centered);
+            scale, shadowStyle == 1, true, shown, syncedLyrics.Centered, TextColors[textColor]);
         if (retryFrame) return;
         hasFrame = visibleFrame != null;
         if (!hasFrame)

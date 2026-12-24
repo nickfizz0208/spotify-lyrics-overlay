@@ -190,7 +190,9 @@ internal sealed partial class SyncedLyrics
     private static bool Matches(int source, object song, Track track, string artist)
     {
         if (!SameTitle(source, song, track)) return false;
-        if (!CatalogArtists(source, song).Any(a => ArtistKey(a) == ArtistKey(artist))) return false;
+        // A manual search may leave the artist empty; then the title and length decide.
+        if (ArtistKey(artist).Length > 0 && !CatalogArtists(source, song).Any(a => ArtistKey(a) == ArtistKey(artist)))
+            return false;
         return track.Length <= 0 || Math.Abs(track.Length - Duration(source, song)) <= 3;
     }
 
@@ -390,12 +392,13 @@ internal sealed partial class SyncedLyrics
 
     private List<Line> Fetch(Track track, CancellationToken token)
     {
-        int variant = VariantFor(track.Key);
+        string key = track.Identity ?? track.Key;
+        int variant = VariantFor(key);
         var rows = FetchVariant(track, token, variant);
         if (rows == null && variant > 0)
         {
             // Past the last version: start again from the first.
-            RememberVariant(track.Key, 0);
+            RememberVariant(key, 0);
             rows = FetchVariant(track, token, 0);
         }
         return StripCredits(rows, track);

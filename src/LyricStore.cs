@@ -110,6 +110,94 @@ internal sealed partial class SyncedLyrics
         return track.PositionAt(now) + offset;
     }
 
+    // ---- Manual search terms, per song ----
+
+    private Dictionary<string, string[]> searches;
+
+    private string SearchFile { get { return Path.Combine(StoreRoot, "Searches.txt"); } }
+
+    private static string CleanTerm(string text)
+    {
+        text = (text ?? "").Replace('\t', ' ').Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return text.Length > 200 ? text.Substring(0, 200) : text;
+    }
+
+    private void LoadSearches()
+    {
+        if (searches != null) return;
+        searches = new Dictionary<string, string[]>();
+        try
+        {
+            if (!File.Exists(SearchFile)) return;
+            foreach (string row in File.ReadAllLines(SearchFile, Encoding.UTF8))
+            {
+                string[] parts = row.Split('\t');
+                if (parts.Length == 3 && parts[0].Length == 64 && parts[1].Length > 0) searches[parts[0]] = new[] { parts[1], parts[2] };
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private void SaveSearches()
+    {
+        try
+        {
+            Directory.CreateDirectory(StoreRoot);
+            string temporary = SearchFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllLines(temporary, searches.Select(pair => pair.Key + "\t" + pair.Value[0] + "\t" + pair.Value[1]), Encoding.UTF8);
+            if (File.Exists(SearchFile)) File.Replace(temporary, SearchFile, null);
+            else File.Move(temporary, SearchFile);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    // The title and artist used to look up the current song.
+    internal string[] SearchTerms()
+    {
+        if (latestTrack == null) return new[] { "", "" };
+        LoadSearches();
+        string[] terms;
+        return searches.TryGetValue(Hash(latestTrack.Song), out terms) ? terms : new[] { latestTrack.Title, latestTrack.Artist };
+    }
+
+    // A copy of the track with the user's search terms; the song's identity is kept.
+    internal Track QueryFor(Track track)
+    {
+        if (track == null) return null;
+        LoadSearches();
+        string[] terms;
+        if (!searches.TryGetValue(Hash(track.Song), out terms)) return track;
+        return new Track
+        {
+            Title = terms[0], Artist = terms[1], Album = "", Duration = track.Duration, Position = track.Position,
+            Updated = track.Updated, PositionTime = track.PositionTime, Playing = track.Playing, Estimated = track.Estimated,
+            Rate = track.Rate, Anchor = track.Anchor, Player = track.Player, Identity = track.Key,
+        };
+    }
+
+    // Empty terms or the player's own spelling remove the correction.
+    internal bool SetSearch(string title, string artist)
+    {
+        if (latestTrack == null) return false;
+        LoadSearches();
+        title = CleanTerm(title);
+        artist = CleanTerm(artist);
+        string song = Hash(latestTrack.Song);
+        if (title.Length == 0 || (title == latestTrack.Title && artist == latestTrack.Artist)) searches.Remove(song);
+        else searches[song] = new[] { title, artist };
+        SaveSearches();
+        string key = latestTrack.Key;
+        RememberVariant(key, 0);
+        lock (skipDisk) skipDisk.Add(key);
+        cache.Remove(key);
+        CancelLookup();
+        retryAfter = DateTime.MinValue;
+        SetTrack(latestTrack, null);
+        return true;
+    }
+
     // ---- Lyric versions ----
 
     internal int VariantFor(string key)
