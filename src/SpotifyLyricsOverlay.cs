@@ -146,7 +146,7 @@ internal sealed class Overlay : Form
             ClearFrame();
             UpdateSyncedFrame();
         });
-        karaoke.ToolTipText = "「只用逐字時間」只在歌詞有每個字的時間時跑高亮，其他歌整句顯示白字。";
+        karaoke.ToolTipText = "「含估算」每行都會動，沒有逐字時間的句子依整句長度估算；「只用逐字時間」只在有每個字的時間時跑高亮。";
         menu.Settings.DropDownItems.Add(karaoke);
         var browsers = new ToolStripMenuItem("讀取瀏覽器播放") { Checked = syncedLyrics.IncludeBrowsers, CheckOnClick = true,
             ToolTipText = "也跟隨瀏覽器分頁中的 YouTube Music 等播放。一般影片也可能被當成歌曲查詢歌詞。" };
@@ -248,7 +248,8 @@ internal sealed class Overlay : Form
     internal static void ApplyDefaults(SyncedLyrics engine)
     {
         engine.Translation = SyncedLyrics.ExistingTranslation;
-        engine.EstimateKaraoke = false;
+        engine.Karaoke = true;
+        engine.EstimateKaraoke = true;
     }
 
     private int KaraokeMode
@@ -272,10 +273,12 @@ internal sealed class Overlay : Form
                 shadowStyle = object.Equals(key.GetValue("ShadowStyle"), 0) ? 0 : 1;
                 // 1, 3 or 5. Older versions read anything other than 1 as three rows.
                 syncedLyrics.RowCount = key.GetValue("LyricRows") as int? ?? 3;
-                // Older versions stored 1 for on; they read 2 as on as well.
-                object karaokeValue = key.GetValue("Karaoke");
-                syncedLyrics.Karaoke = !object.Equals(karaokeValue, 0);
-                syncedLyrics.EstimateKaraoke = object.Equals(karaokeValue, 2);
+                // KaraokeMode: 0 off, 1 timed only, 2 with estimates. Without it, the
+                // older Karaoke value only says on or off, and on means estimates.
+                int mode = key.GetValue("KaraokeMode") as int? ??
+                    (object.Equals(key.GetValue("Karaoke"), 0) ? 0 : 2);
+                syncedLyrics.Karaoke = mode != 0;
+                syncedLyrics.EstimateKaraoke = mode != 1;
                 syncedLyrics.Centered = !object.Equals(key.GetValue("LyricAlignment"), 0);
                 syncedLyrics.IncludeBrowsers = object.Equals(key.GetValue("IncludeBrowsers"), 1);
                 syncedLyrics.HideDuringVideo = object.Equals(key.GetValue("HideDuringVideo"), 1);
@@ -334,7 +337,8 @@ internal sealed class Overlay : Form
             {
                 if (key == null) return;
                 key.SetValue("LyricRows", syncedLyrics.RowCount);
-                key.SetValue("Karaoke", KaraokeMode);
+                key.SetValue("KaraokeMode", KaraokeMode);
+                key.SetValue("Karaoke", KaraokeMode == 0 ? 0 : 1);
                 key.SetValue("LyricAlignment", syncedLyrics.Centered ? 1 : 0);
                 key.SetValue("IncludeBrowsers", syncedLyrics.IncludeBrowsers ? 1 : 0);
                 key.SetValue("HideDuringVideo", syncedLyrics.HideDuringVideo ? 1 : 0);

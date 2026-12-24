@@ -244,6 +244,73 @@ internal static partial class OverlayUpdateTests
         Assert(cleaned[0].Text == "(Hey, hey) here we go" && cleaned.Any(x => x.Text == "作曲 : this is sung") &&
             cleaned[cleaned.Count - 2].Text == "Last line" && cleaned.Last().Text == "",
             "strip credits and the title header from both ends only (" + string.Join(" | ", cleaned.Select(x => x.Text)) + ")");
+        var hotMess = SyncedLyrics.Parse("[00:00]Hot Mess - aespa (에스파)\n[00:02]词：h.toyosaki\n" +
+            "[00:04]曲：KENZIE/Moonshine/Moa \"Cazzi Opeia\" Carlebecker/Ellen Berg\n[00:08]A hot mess hot mess\n[00:10]A hot mess hot mess");
+        var hotTrack = new SyncedLyrics.Track { Title = "Hot Mess", Artist = "aespa" };
+        var hotClean = SyncedLyrics.StripCredits(hotMess, hotTrack);
+        Assert(hotClean.Count == 2 && hotClean[0].Text == "A hot mess hot mess",
+            "a header with an alias stops nothing; credits after it are removed (" + string.Join(" | ", hotClean.Select(x => x.Text)) + ")");
+        var renamed = SyncedLyrics.Parse("[00:00]ホットメス - エスパ\n[00:02]作词 : someone\n[00:08]First sung line");
+        Assert(SyncedLyrics.StripCredits(renamed, hotTrack).Single().Text == "First sung line",
+            "a differently spelled header directly before credits is removed too");
+        var tail = SyncedLyrics.Parse("[03:50]I'm in love with your body\n[03:52.2]Engineering : Dann Pursey / Chris Laws\n" +
+            "[03:52.5]Keyboards : Steve Mac\n[03:52.7]Guitars : Johnny McDaid\n[03:53.3]Mixing Assistant : Geoff Swan");
+        Assert(SyncedLyrics.StripCredits(tail, hotTrack).Single().Text == "I'm in love with your body",
+            "unknown role labels at the end are credits when several appear together");
+        var head = SyncedLyrics.Parse("[00:00]Keyboard：SCORE(13)\n[00:01]Guitar：Megatone(13)\n[00:02]Bass：Megatone(13)\n[00:10]Me and my girlies");
+        Assert(SyncedLyrics.StripCredits(head, hotTrack).Single().Text == "Me and my girlies", "instrument credits at the start are removed");
+        var lone = SyncedLyrics.Parse("[00:00]Baby: come closer\n[00:05]Second line\n[00:09]Last: goodbye");
+        Assert(SyncedLyrics.StripCredits(lone, hotTrack).Count == 3, "a single sung line with a colon at either end is kept");
+        var clock = SyncedLyrics.Parse("[00:00]Start\n[02:26]Don't start blowing up my line, I'd care at 11:59\n[02:30]End");
+        Assert(SyncedLyrics.StripCredits(clock, hotTrack).Count == 3, "times like 11:59 are not role labels");
+        var shape = SyncedLyrics.Parse("[03:40]Every day discovering something brand new\n[03:44]I'm in love with the shape of you\n" +
+            "[03:51.77]\n[03:51.91]Recorded at Rokstone Studios (London), 2016\n[03:52.05]\n[03:52.18]Engineering : Dann Pursey\n" +
+            "[03:52.46]Keyboards : Steve Mac\n[03:53.29]Mixing Assistant : Geoff Swan\n[03:53.43]\n[03:53.56]Mastered at Metropolis Mastering (London)");
+        var shapeClean = SyncedLyrics.StripCredits(shape, hotTrack);
+        Assert(shapeClean.Count(x => x.Text.Length > 0) == 2 && shapeClean.Last(x => x.Text.Length > 0).Text == "I'm in love with the shape of you",
+            "production notes such as Recorded at / Mastered at end the song's credits");
+        var notices = SyncedLyrics.Parse("[00:00]♫\n[00:03]First line\n[00:06]* * *\n[00:09]Second line\n[00:12]QQ音乐享有本翻译作品的著作权");
+        notices[1].Chinese = "第一句";
+        notices[3].Chinese = "QQ音乐享有本翻译作品的著作权";
+        var noticeClean = SyncedLyrics.StripCredits(notices, hotTrack);
+        Assert(noticeClean.Count(x => x.Text.Length > 0) == 2 && noticeClean.Any(x => x.Text.Length == 0 && x.Seconds == 6) &&
+            noticeClean.Single(x => x.Text == "Second line").Chinese == null && noticeClean.Single(x => x.Text == "First line").Chinese == "第一句",
+            "symbol-only rows become gaps and copyright notices never show as lyrics or translations");
+
+        var roman = SyncedLyrics.Parse("[00:10]Ppajyeobeorineun daydream\n[00:14]Nuga naege mweoradeun\n[00:18]Nal mideobwa\n[00:22]Oh baby");
+        roman[1].Chinese = "不管誰對我說什麼";
+        var hangul = SyncedLyrics.Parse("[00:10.2]빠져버리는 daydream\n[00:14.1]누가 내게 뭐라든\n[00:18.0]날 믿어봐\n[00:22.3]Oh baby");
+        foreach (var row in hangul)
+            row.Words = new[] { new SyncedLyrics.Word { Start = row.Seconds, End = row.Seconds + 1, Until = 1 },
+                new SyncedLyrics.Word { Start = row.Seconds + 1, End = row.Seconds + 2, Until = row.Text.Length } };
+        var chosenTimed = SyncedLyrics.PreferTimed(roman, hangul);
+        Assert(chosenTimed == hangul && hangul[1].Chinese == "不管誰對我說什麼",
+            "use the fully word-timed version of the same recording and keep translations by time");
+        var mostlyTimed = SyncedLyrics.Parse("[00:10]Aa\n[00:14]Bb\n[00:18]Cc\n[00:22]Dd");
+        foreach (var row in mostlyTimed)
+            row.Words = new[] { new SyncedLyrics.Word { Start = row.Seconds, End = row.Seconds + 1, Until = 1 },
+                new SyncedLyrics.Word { Start = row.Seconds + 1, End = row.Seconds + 2, Until = 2 } };
+        Assert(SyncedLyrics.PreferTimed(mostlyTimed, hangul) == mostlyTimed, "keep lyrics that are already timed");
+        var shifted = SyncedLyrics.Parse("[01:10]빠져버리는 daydream\n[01:14]누가 내게 뭐라든\n[01:18]날 믿어봐\n[01:22]Oh baby");
+        foreach (var row in shifted)
+            row.Words = new[] { new SyncedLyrics.Word { Start = row.Seconds, End = row.Seconds + 1, Until = 1 },
+                new SyncedLyrics.Word { Start = row.Seconds + 1, End = row.Seconds + 2, Until = row.Text.Length } };
+        Assert(SyncedLyrics.PreferTimed(SyncedLyrics.Parse("[00:10]Aa\n[00:14]Bb\n[00:18]Cc\n[00:22]Dd"), shifted) != shifted,
+            "never switch to a version that covers a different part of the song");
+        Assert(SyncedLyrics.PreferTimed(roman, SyncedLyrics.Parse("[00:10]x")) == roman, "never switch to a partial lyric");
+
+        var typo = SyncedLyrics.Parse("[00:00]LE SSERAFIM -PERFECTNiGNT\n[00:00.5]Lyrics by：SCORE(13)/Megatone(13)\n" +
+            "[00:03.3]Composed by：SCORE(13)\n[00:14.2]Me and my girlies");
+        Assert(SyncedLyrics.StripCredits(typo, hotTrack).Single().Text == "Me and my girlies",
+            "a misspelled first line directly before the credits is a header");
+        var single = SyncedLyrics.Parse("[00:21.7]LEMONADE\n[00:23]Next");
+        SyncedLyrics.AttachKrc(single, "[21700,800]<0,800,0>LEMONADE");
+        Assert(single[0].Words != null && single[0].Words.Length == 1 && single[0].Words[0].Until == 8,
+            "a one-word line keeps its word timing");
+        var titleSung = SyncedLyrics.Parse("[00:00]Hot mess\n[00:03]A hot mess hot mess");
+        Assert(SyncedLyrics.StripCredits(titleSung, hotTrack).Count == 2, "a first line that sings the title is kept");
+        var dashLyric = SyncedLyrics.Parse("[00:00]Go - go - go\n[00:05]Second line");
+        Assert(SyncedLyrics.StripCredits(dashLyric, hotTrack).Count == 2, "a sung line with dashes is kept when no credits follow");
         var korean = SyncedLyrics.Parse("[00:00]작사 : 누군가\n[00:01]작곡：누군가\n[00:05]노래 시작");
         Assert(SyncedLyrics.StripCredits(korean, track).Single().Text == "노래 시작", "strip Korean credit labels");
         var onlyCredits = SyncedLyrics.Parse("[00:00]Lyrics by : A");
@@ -257,8 +324,12 @@ internal static partial class OverlayUpdateTests
         engine.Remember(sample.Key, plain, now.UtcDateTime);
         engine.ApplyTrack(sample).GetAwaiter().GetResult();
         using (var frame = engine.Render(new Size(600, 330), 1))
-            Assert(engine.Karaoke && !engine.EstimateKaraoke && frame.Tag == null,
-                "by default a line without word timing stays white instead of guessing");
+            Assert(engine.Karaoke && engine.EstimateKaraoke && frame.Tag is KaraokeMask,
+                "by default a line without word timing is still swept by estimate");
+        engine.EstimateKaraoke = false;
+        engine.Tick(now);
+        using (var frame = engine.Render(new Size(600, 330), 1))
+            Assert(frame.Tag == null, "timed-only mode leaves a line without word timing white");
         plain[1].Words = new[] { new SyncedLyrics.Word { Start = 4, End = 5, Until = 6 },
             new SyncedLyrics.Word { Start = 6, End = 8, Until = plain[1].Text.Length } };
         engine.Tick(now.AddMilliseconds(1));

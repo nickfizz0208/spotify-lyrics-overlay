@@ -289,7 +289,7 @@ internal sealed partial class SyncedLyrics
                 // Lyrics without word timing borrow it from NetEase (unless the
                 // translation search already visited it) or Kugou's KRC. Keep
                 // displaying the lines while both refinements run.
-                bool supplement = Karaoke && !lyrics.Any(row => row.Words != null);
+                bool supplement = Karaoke && TimedShare(lyrics) < 0.9;
                 bool visited = Translation != OriginalOnly || lyrics[0].Source == NetEase;
                 var words = supplement ? Task.Run(() => OptionalWords(track, token, visited), token) : null;
                 var refined = await Task.Run(() => ImproveTiming(lyrics, track, token), token);
@@ -305,6 +305,14 @@ internal sealed partial class SyncedLyrics
                     var timed = await words;
                     if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
                     MatchTiming(lyrics, timed);
+                    // Prefer a fully word-timed version of the same recording over a guess.
+                    var better = PreferTimed(lyrics, StripCredits(timed, track));
+                    if (better != lyrics)
+                    {
+                        lyrics = better;
+                        Remember(key, lyrics, DateTime.UtcNow);
+                        SetTrack(latestTrack, lyrics);
+                    }
                     Tick(DateTimeOffset.UtcNow);
                     Notify();
                 }

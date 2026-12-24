@@ -74,7 +74,7 @@ internal sealed partial class SyncedLyrics
             Match head = YrcLine.Match(entry);
             if (!head.Success) continue;
             var tags = YrcPart.Matches(entry);
-            if (tags.Count < 2 || tags.Count > 256 || tags[0].Index != head.Length) continue;
+            if (tags.Count < 1 || tags.Count > 256 || tags[0].Index != head.Length) continue;
             double cue = int.Parse(head.Groups[1].Value, CultureInfo.InvariantCulture) / 1000.0;
             var words = new List<Word>();
             var content = new StringBuilder();
@@ -138,7 +138,7 @@ internal sealed partial class SyncedLyrics
             Match head = YrcLine.Match(entry);
             if (!head.Success) continue;
             var tags = KrcPart.Matches(entry);
-            if (tags.Count < 2 || tags.Count > 256 || tags[0].Index != head.Length) continue;
+            if (tags.Count < 1 || tags.Count > 256 || tags[0].Index != head.Length) continue;
             double cue = int.Parse(head.Groups[1].Value, CultureInfo.InvariantCulture) / 1000.0;
             var words = new List<Word>();
             var content = new StringBuilder();
@@ -155,7 +155,7 @@ internal sealed partial class SyncedLyrics
                 content.Append(entry, begin, end - begin);
                 words.Add(new Word { Until = content.Length, Start = start, End = start + Math.Max(length, 0.01) });
             }
-            if (valid && words.Count >= 2) AttachMatchedWords(lines, cue, content.ToString(), words.ToArray());
+            if (valid && words.Count >= 1) AttachMatchedWords(lines, cue, content.ToString(), words.ToArray());
         }
     }
 
@@ -196,7 +196,7 @@ internal sealed partial class SyncedLyrics
             if (seen == before) continue;
             mapped.Add(new Word { Until = to[seen - 1], Start = word.Start, End = word.End });
         }
-        if (seen != to.Length || mapped.Count < 2) return;
+        if (seen != to.Length || mapped.Count < 1) return;
         mapped.Last().Until = row.Text.Length;
         row.Words = mapped.ToArray();
     }
@@ -218,6 +218,37 @@ internal sealed partial class SyncedLyrics
             if (i + 1 < lines.Count) SplitWords(one, lines[i], lines[i + 1]);
             if (t + 1 < timed.Count && timed[t + 1].Words != null) JoinWords(one, timed[t + 1], lines[i]);
         }
+    }
+
+    internal static double TimedShare(List<Line> rows)
+    {
+        if (rows == null) return 0;
+        int sung = rows.Count(r => r.Text.Trim().Length > 0);
+        return sung == 0 ? 0 : (double)rows.Count(r => r.Text.Trim().Length > 0 && r.Words != null) / sung;
+    }
+
+    // Automatic mode only. When the chosen lyrics still lack most word timing but
+    // another provider returned the same recording almost fully timed, show that
+    // version. The provider search already matched title, artist and length, and
+    // the two must also cover the same span. Translations move over by timestamp.
+    internal static List<Line> PreferTimed(List<Line> chosen, List<Line> timed)
+    {
+        if (chosen == null || timed == null || chosen == timed) return chosen;
+        if (TimedShare(chosen) >= 0.8 || TimedShare(timed) < 0.9) return chosen;
+        var a = chosen.Where(r => r.Text.Trim().Length > 0).ToList();
+        var b = timed.Where(r => r.Text.Trim().Length > 0).ToList();
+        if (a.Count == 0 || b.Count < a.Count * 0.6 || b.Count > a.Count * 1.8) return chosen;
+        // Same recording: most chosen lines start within a second of a timed line.
+        int aligned = a.Count(x => b.Any(y => Math.Abs(y.Seconds - x.Seconds) <= 1.0));
+        if (aligned < a.Count * 0.7) return chosen;
+        foreach (var row in timed)
+        {
+            if (row.Chinese != null || row.Text.Trim().Length == 0) continue;
+            Line source = a.Where(x => x.Chinese != null && Math.Abs(x.Seconds - row.Seconds) <= 0.5)
+                .OrderBy(x => Math.Abs(x.Seconds - row.Seconds)).FirstOrDefault();
+            if (source != null) row.Chinese = source.Chinese;
+        }
+        return timed;
     }
 
     // The row whose timestamp is closest to seconds, within the matching tolerance.
@@ -290,17 +321,17 @@ internal sealed partial class SyncedLyrics
     // must match before any word is attached.
     private static List<Line> OptionalWords(Track track, System.Threading.CancellationToken token, bool skipNetEase)
     {
+        List<Line> netease = null, kugou = null;
         if (!skipNetEase)
         {
-            try
-            {
-                var netease = FromSource(NetEase, track, token);
-                if (netease != null && netease.Any(row => row.Words != null)) return netease;
-            }
+            try { netease = FromSource(NetEase, track, token); }
             catch (IOException) { }
+            if (TimedShare(netease) >= 0.9) return netease;
         }
-        try { return FromSource(Kugou, track, token); }
-        catch (IOException) { return null; }
+        try { kugou = FromSource(Kugou, track, token); }
+        catch (IOException) { }
+        // Keep the more completely timed version of the two.
+        return TimedShare(kugou) > TimedShare(netease) ? kugou : netease ?? kugou;
     }
 
     internal Word[] CurrentWords
