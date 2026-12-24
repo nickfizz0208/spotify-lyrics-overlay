@@ -11,11 +11,9 @@ internal sealed class TrayMenu : ContextMenuStrip
     private readonly ToolStripLabel header = new ToolStripLabel { AutoToolTip = false };
     internal readonly ToolStripMenuItem OverlayControls = new ToolStripMenuItem("浮窗控制");
     internal readonly ToolStripMenuItem Settings = new ToolStripMenuItem("設定");
-    // Settings are grouped by purpose so the list stays short.
-    internal readonly ToolStripMenuItem Appearance = new ToolStripMenuItem("外觀");
-    internal readonly ToolStripMenuItem Lyrics = new ToolStripMenuItem("歌詞");
-    internal readonly ToolStripMenuItem Players = new ToolStripMenuItem("播放器");
-    internal readonly ToolStripMenuItem General = new ToolStripMenuItem("一般");
+    // Settings stay one level deep: captions and separators group them, so a
+    // choice list never has to open on top of the menu it came from.
+    internal readonly SettingsSection Appearance, Lyrics, Players, General;
     internal readonly ToolStripMenuItem UpdateAction = new ToolStripMenuItem("檢查更新");
     internal readonly ToolStripMenuItem Resync = new ToolStripMenuItem("重新同步歌詞");
     internal readonly ToolStripMenuItem Quit = new ToolStripMenuItem("結束（v" + OverlayRelease.CurrentVersion + "）");
@@ -25,7 +23,10 @@ internal sealed class TrayMenu : ContextMenuStrip
     {
         ShowItemToolTips = true;
         Items.AddRange(new ToolStripItem[] { header, OverlayControls, Settings, UpdateAction, Resync, Quit });
-        Settings.DropDownItems.AddRange(new ToolStripItem[] { Appearance, Lyrics, Players, General });
+        Appearance = new SettingsSection(Settings, "外觀");
+        Lyrics = new SettingsSection(Settings, "歌詞");
+        Players = new SettingsSection(Settings, "播放器");
+        General = new SettingsSection(Settings, "一般");
         SetStatus(null, null, "等待 Spotify 或 YouTube Music 播放");
     }
 
@@ -35,14 +36,7 @@ internal sealed class TrayMenu : ContextMenuStrip
         get
         {
             foreach (ToolStripItem item in Settings.DropDownItems)
-            {
-                var command = item as ToolStripMenuItem;
-                if (command == null) continue;
-                yield return command;
-                foreach (ToolStripItem child in command.DropDownItems)
-                    if (child is ToolStripMenuItem && (command == Appearance || command == Lyrics || command == Players || command == General))
-                        yield return (ToolStripMenuItem)child;
-            }
+                if (item is ToolStripMenuItem) yield return (ToolStripMenuItem)item;
         }
     }
 
@@ -91,6 +85,35 @@ internal sealed class TrayMenu : ContextMenuStrip
         if (disposing && theme != null) { theme.Dispose(); theme = null; }
     }
 
+    // A caption row followed by its settings and a closing separator.
+    internal sealed class SettingsSection
+    {
+        private readonly ToolStripMenuItem owner;
+        internal readonly ToolStripLabel Caption;
+        internal readonly ToolStripSeparator End = new ToolStripSeparator();
+        internal readonly System.Collections.Generic.List<ToolStripMenuItem> Items =
+            new System.Collections.Generic.List<ToolStripMenuItem>();
+
+        internal SettingsSection(ToolStripMenuItem owner, string title)
+        {
+            this.owner = owner;
+            Caption = new SectionCaption(title);
+            owner.DropDownItems.Add(Caption);
+            owner.DropDownItems.Add(End);
+        }
+
+        internal void Add(ToolStripMenuItem item)
+        {
+            owner.DropDownItems.Insert(owner.DropDownItems.IndexOf(End), item);
+            Items.Add(item);
+        }
+    }
+
+    internal sealed class SectionCaption : ToolStripLabel
+    {
+        internal SectionCaption(string text) : base(text) { AutoToolTip = false; }
+    }
+
     private sealed class MenuRenderer : ToolStripRenderer, IDisposable
     {
         private static readonly Color Surface = Color.FromArgb(34, 34, 34);
@@ -98,6 +121,7 @@ internal sealed class TrayMenu : ContextMenuStrip
         private static readonly Color Ink = Color.FromArgb(244, 244, 244);
         private static readonly Color Muted = Color.FromArgb(190, 190, 190);
         private static readonly Color Rule = Color.FromArgb(72, 72, 72);
+        private static readonly Color Caption = Color.FromArgb(30, 215, 96);
         private const TextFormatFlags Line = TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
         private readonly Font normal, bold, small;
@@ -127,7 +151,7 @@ internal sealed class TrayMenu : ContextMenuStrip
             {
                 item.AutoSize = false;
                 item.Margin = Padding.Empty;
-                int row = Px(item is ToolStripLabel ? 66 : 32);
+                int row = Px(item is SectionCaption ? 24 : item is ToolStripSeparator ? 9 : item is ToolStripLabel ? 66 : 32);
                 item.Size = new Size(Px(width) - menu.Padding.Horizontal, row);
                 height += row;
                 var command = item as ToolStripMenuItem;
@@ -155,6 +179,12 @@ internal sealed class TrayMenu : ContextMenuStrip
             ToolStripItem item = e.Item;
             int inset = Px(12) - item.Bounds.Left;
             int width = e.ToolStrip.Width - Px(24);
+            if (item is SectionCaption)
+            {
+                TextRenderer.DrawText(e.Graphics, item.Text, small, new Rectangle(inset, Px(4), width, item.Height - Px(4)),
+                    Caption, Line);
+                return;
+            }
             if (item is ToolStripLabel)
             {
                 TextRenderer.DrawText(e.Graphics, item.Text, bold, new Rectangle(inset, Px(8), width, Px(22)), Ink, Line);
@@ -190,6 +220,12 @@ internal sealed class TrayMenu : ContextMenuStrip
         }
 
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) { }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            int y = e.Item.Height / 2;
+            using (var pen = new Pen(Rule)) e.Graphics.DrawLine(pen, Px(10), y, e.Item.Width - Px(10), y);
+        }
 
         public void Dispose()
         {

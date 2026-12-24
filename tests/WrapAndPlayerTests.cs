@@ -407,12 +407,16 @@ internal static partial class OverlayUpdateTests
             using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
             using (var help = new HelpDialog())
             {
-                var names = overlay.MenuView.Settings.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>().Select(i => i.Text).ToArray();
-                Assert(names.SequenceEqual(new[] { "外觀", "歌詞", "播放器", "一般", "使用說明", "關於" }),
-                    "the settings menu shows six groups and entries (" + string.Join(",", names) + ")");
-                Assert(overlay.MenuView.Appearance.DropDownItems.Count == 5 && overlay.MenuView.Lyrics.DropDownItems.Count == 2 &&
-                    overlay.MenuView.Players.DropDownItems.Count == 2 && overlay.MenuView.General.DropDownItems.Count == 2,
-                    "every setting sits in its group");
+                var names = overlay.MenuView.Settings.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
+                    .Select(i => i is System.Windows.Forms.ToolStripSeparator ? "-" : i.Text).ToArray();
+                Assert(string.Join(",", names) == "外觀,字級,陰影,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,-," +
+                    "播放器,讀取瀏覽器播放,影片播放時自動隱藏,-,一般,自動檢查更新,開機自動啟動,-,使用說明,關於",
+                    "settings stay one level deep with captions and separators (" + string.Join(",", names) + ")");
+                Assert(overlay.MenuView.Appearance.Items.Count == 5 && overlay.MenuView.Lyrics.Items.Count == 2 &&
+                    overlay.MenuView.Players.Items.Count == 2 && overlay.MenuView.General.Items.Count == 2,
+                    "every setting sits in its section");
+                Assert(overlay.MenuView.SettingItems.Single(x => x.Text == "歌詞來源").DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
+                    .All(x => !((System.Windows.Forms.ToolStripMenuItem)x).HasDropDownItems), "choice lists are the deepest level");
                 help.Show();
                 await System.Threading.Tasks.Task.Delay(50);
                 var texts = new List<string>();

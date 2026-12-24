@@ -28,7 +28,7 @@ internal sealed class HelpDialog : Form
             "Enter／Esc", "套用／全部還原" },
         new[] { "YouTube Music",
             "安裝成 App", "用 Chrome／Edge 開 music.youtube.com，按「安裝」",
-            "讀取瀏覽器播放", "在「設定 → 播放器」打開" },
+            "讀取瀏覽器播放", "在「設定」的「播放器」區打開" },
     };
 
     internal HelpDialog()

@@ -795,10 +795,10 @@ internal static partial class OverlayUpdateTests
                     menu.Items[0].ToolTipText.Contains("魚韻") && menu.Items[0].Text == "忘れられないの",
                     "a compact tray menu opens with a two-line song header and five commands");
                 Assert(menu.Quit.Text.Contains("v" + OverlayRelease.CurrentVersion) &&
-                    menu.General.DropDownItems.Cast<ToolStripItem>().Any(i => i.Text == "開機自動啟動"),
+                    menu.General.Items.Any(i => i.Text == "開機自動啟動"),
                     "the exit row uses the running version and startup is under settings");
-                Assert(string.Join(",", menu.Settings.DropDownItems.Cast<ToolStripItem>().Select(i => i.Text)) == "外觀,歌詞,播放器,一般,關於" &&
-                    menu.General.DropDownItems.Cast<ToolStripItem>().Any(i => i.Text == "自動檢查更新"),
+                Assert(string.Join(",", menu.Settings.DropDownItems.OfType<TrayMenu.SectionCaption>().Select(i => i.Text)) == "外觀,歌詞,播放器,一般" &&
+                    menu.General.Items.Any(i => i.Text == "自動檢查更新"),
                     "settings are grouped by purpose");
                 foreach (int dpi in new[] { 96, 120, 144, 192, 96 })
                 {

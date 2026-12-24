@@ -51,9 +51,8 @@ internal sealed class DesktopUpdates : IDisposable
         startup.Click += delegate { ToggleStartup(); };
         tray.BalloonTipClicked += ShowNotification;
         menu.Settings.DropDownOpening += delegate { RefreshStartup(); };
-        menu.General.DropDownOpening += delegate { RefreshStartup(); };
-        menu.General.DropDownItems.Add(auto);
-        menu.General.DropDownItems.Add(startup);
+        menu.General.Add(auto);
+        menu.General.Add(startup);
         menu.Settings.DropDownItems.Add("關於", null, delegate { ShowAbout(); });
         poll.Tick += async delegate { await Check(false); };
         quiet.Tick += delegate { NotifyWhenQuiet(); };
