@@ -12,7 +12,7 @@ using System.Windows.Forms;
 // A dark settings window built from the same setting items the program already
 // keeps (TrayMenu.SettingsModel), so behaviour such as the online-translation
 // confirmation stays in one place and the window always matches the settings.
-internal sealed class SettingsWindow : Form
+internal sealed class SettingsWindow : Form, IMessageFilter
 {
     internal static readonly Color Surface = Color.FromArgb(24, 24, 26);
     internal static readonly Color Side = Color.FromArgb(30, 30, 33);
@@ -72,14 +72,29 @@ internal sealed class SettingsWindow : Form
         var sidebar = new Panel { Dock = DockStyle.Left, Width = 216, BackColor = Surface };
         var sideCard = new RoundPanel { Fill = Side };
         sidebar.Controls.Add(sideCard);
+        var field = Color.FromArgb(42, 42, 47);
+        var searchBox = new RoundPanel { Fill = field, BackColor = Side, Radius = 9 };
         search = new TextBox
         {
-            BorderStyle = BorderStyle.FixedSingle, BackColor = Color.FromArgb(40, 40, 45),
+            BorderStyle = BorderStyle.None, BackColor = field,
             ForeColor = Ink, Font = new Font(FontName, 10), Text = "",
         };
-        var searchHint = new Label { Text = "搜尋設定", ForeColor = Muted, Font = new Font(FontName, 9), BackColor = Side };
-        sideCard.Controls.Add(searchHint);
-        sideCard.Controls.Add(search);
+        search.HandleCreated += delegate { SendMessage(search.Handle, 0x1501, (IntPtr)1, "搜尋設定"); };
+        var lens = new Label
+        {
+            Text = IconFont != null ? "\uE721" : "", Font = new Font(IconFont ?? FontName, 9.5f), ForeColor = Muted,
+            BackColor = field, TextAlign = ContentAlignment.MiddleCenter,
+        };
+        lens.Click += delegate { search.Focus(); };
+        searchBox.Controls.Add(lens);
+        searchBox.Controls.Add(search);
+        searchBox.Layout += delegate
+        {
+            lens.Bounds = new Rectangle(8, 0, 20, searchBox.Height);
+            search.Bounds = new Rectangle(32, (searchBox.Height - search.PreferredHeight) / 2, searchBox.Width - 42, search.PreferredHeight);
+        };
+        searchBox.Click += delegate { search.Focus(); };
+        sideCard.Controls.Add(searchBox);
         for (int i = 0; i < Categories.Length; i++)
         {
             int index = i;
@@ -95,9 +110,8 @@ internal sealed class SettingsWindow : Form
         sideCard.Layout += delegate
         {
             int w = sideCard.Width - 24;
-            searchHint.Bounds = new Rectangle(12, 12, w, 20);
-            search.Bounds = new Rectangle(12, 34, w, search.PreferredHeight);
-            for (int i = 0; i < nav.Count; i++) nav[i].Bounds = new Rectangle(12, 80 + i * 44, w, 42);
+            searchBox.Bounds = new Rectangle(12, 14, w, 36);
+            for (int i = 0; i < nav.Count; i++) nav[i].Bounds = new Rectangle(12, 64 + i * 44, w, 42);
         };
         search.TextChanged += delegate
         {
@@ -105,7 +119,9 @@ internal sealed class SettingsWindow : Form
             else ShowCategory(CurrentCategory);
         };
 
-        content = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Surface };
+        content = new Panel { Dock = DockStyle.Fill, BackColor = Surface };
+        bar = new ThinScrollBar(this);
+        content.Controls.Add(bar);
         content.Layout += delegate { Stack(); };
         Controls.Add(content);
         Controls.Add(sidebar);
@@ -120,6 +136,44 @@ internal sealed class SettingsWindow : Form
     }
 
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, string lParam);
+
+    private readonly ThinScrollBar bar;
+    private int scroll, extent;
+    internal int ScrollOffset { get { return scroll; } }
+
+    internal void ScrollTo(int value)
+    {
+        int max = Math.Max(0, extent - content.ClientSize.Height);
+        value = Math.Max(0, Math.Min(max, value));
+        if (value == scroll) return;
+        scroll = value;
+        Stack();
+    }
+
+    // The wheel scrolls the page wherever the pointer is over it, even above a child control.
+    public bool PreFilterMessage(ref Message m)
+    {
+        const int wheel = 0x020A;
+        if (m.Msg != wheel || !Visible || IsDisposed) return false;
+        var point = content.PointToClient(Cursor.Position);
+        if (!content.ClientRectangle.Contains(point) || Form.ActiveForm != this) return false;
+        int delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+        ScrollTo(scroll - delta / 120 * 56);
+        return true;
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        Application.AddMessageFilter(this);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        Application.RemoveMessageFilter(this);
+        base.OnFormClosed(e);
+    }
 
     protected override void OnHandleCreated(EventArgs e)
     {
@@ -140,10 +194,10 @@ internal sealed class SettingsWindow : Form
 
     internal void ShowCategory(int index)
     {
+        if (index != CurrentCategory) scroll = 0;
         CurrentCategory = index;
         for (int i = 0; i < nav.Count; i++) nav[i].Selected = i == index;
         menu.RaiseSettingsOpening();
-        int scroll = -content.AutoScrollPosition.Y;
         content.SuspendLayout();
         DisposeContent();
         preview = null;
@@ -153,7 +207,7 @@ internal sealed class SettingsWindow : Form
             case 0:
                 blocks.Add(Heading("外觀", "字幕的大小、顏色與樣式，調整後立刻套用。"));
                 preview = new PreviewBox(overlay) { Height = 176 };
-                blocks.Add(Wrap(preview));
+                blocks.Add(preview);
                 blocks.Add(SettingsCard(menu.Appearance.Items));
                 break;
             case 1:
@@ -212,11 +266,11 @@ internal sealed class SettingsWindow : Form
         }
         Place(blocks);
         content.ResumeLayout(true);
-        if (scroll > 0) content.AutoScrollPosition = new Point(0, scroll);
     }
 
     internal void ShowSearch(string query)
     {
+        scroll = 0;
         for (int i = 0; i < nav.Count; i++) nav[i].Selected = false;
         content.SuspendLayout();
         DisposeContent();
@@ -233,9 +287,8 @@ internal sealed class SettingsWindow : Form
 
     private void DisposeContent()
     {
-        var old = content.Controls.Cast<Control>().ToList();
-        content.Controls.Clear();
-        foreach (var control in old) control.Dispose();
+        var old = content.Controls.Cast<Control>().Where(c => c != bar).ToList();
+        foreach (var control in old) { content.Controls.Remove(control); control.Dispose(); }
     }
 
     private readonly List<Control> stack = new List<Control>();
@@ -251,15 +304,77 @@ internal sealed class SettingsWindow : Form
     // Blocks are laid out top to bottom in the order they were given.
     private void Stack()
     {
-        int width = content.ClientSize.Width - 38;
-        int y = 14 + content.AutoScrollPosition.Y;
+        int width = content.ClientSize.Width - 44;
+        int height = 14;
+        foreach (var block in stack) if (!block.IsDisposed) height += block.Height + 14;
+        extent = height + 8;
+        scroll = Math.Max(0, Math.Min(Math.Max(0, extent - content.ClientSize.Height), scroll));
+        int y = 14 - scroll;
         foreach (var block in stack)
         {
             if (block.IsDisposed) continue;
-            block.Bounds = new Rectangle(18, y, Math.Max(200, width), block.Height);
-            y += block.Height + 12;
+            block.Bounds = new Rectangle(20, y, Math.Max(200, width), block.Height);
+            y += block.Height + 14;
         }
-        content.AutoScrollMinSize = new Size(0, y - content.AutoScrollPosition.Y + 4);
+        bar.Bounds = new Rectangle(content.ClientSize.Width - 12, 6, 8, Math.Max(10, content.ClientSize.Height - 12));
+        bar.Visible = extent > content.ClientSize.Height;
+        bar.BringToFront();
+        bar.Invalidate();
+    }
+
+    // A thin dark scrollbar: a rounded thumb that brightens under the pointer.
+    internal sealed class ThinScrollBar : Control
+    {
+        private readonly SettingsWindow owner;
+        private bool over, dragging;
+        private int grabY, grabScroll;
+        internal ThinScrollBar(SettingsWindow owner)
+        {
+            this.owner = owner;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            BackColor = Surface;
+        }
+        private Rectangle Thumb()
+        {
+            int view = owner.content.ClientSize.Height, total = Math.Max(1, owner.extent);
+            int length = Math.Max(36, Height * view / total);
+            int range = Math.Max(1, total - view);
+            int top = (Height - length) * owner.scroll / range;
+            return new Rectangle(1, top, Width - 2, length);
+        }
+        protected override void OnMouseEnter(EventArgs e) { over = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { over = false; Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            var thumb = Thumb();
+            if (!thumb.Contains(e.Location))
+            {
+                int view = owner.content.ClientSize.Height;
+                owner.ScrollTo(owner.scroll + (e.Y < thumb.Top ? -view : view));
+                return;
+            }
+            dragging = true;
+            grabY = e.Y;
+            grabScroll = owner.scroll;
+            Capture = true;
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (!dragging) return;
+            var thumb = Thumb();
+            int room = Math.Max(1, Height - thumb.Height);
+            int range = Math.Max(0, owner.extent - owner.content.ClientSize.Height);
+            owner.ScrollTo(grabScroll + (e.Y - grabY) * range / room);
+        }
+        protected override void OnMouseUp(MouseEventArgs e) { dragging = false; Capture = false; Invalidate(); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Surface);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            var thumb = Thumb();
+            Rounded(e.Graphics, new RectangleF(thumb.X + (over || dragging ? 0 : 1.5f), thumb.Y, thumb.Width - (over || dragging ? 0 : 3), thumb.Height),
+                3, over || dragging ? Color.FromArgb(130, 130, 140) : Color.FromArgb(88, 88, 96));
+        }
     }
 
     private static bool IsToggle(ToolStripMenuItem item)
@@ -350,18 +465,22 @@ internal sealed class SettingsWindow : Form
         return card;
     }
 
+    internal static GraphicsPath RoundPath(RectangleF r, float radius)
+    {
+        var path = new GraphicsPath();
+        float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+        path.AddArc(r.Left, r.Top, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
     internal static void Rounded(Graphics g, RectangleF r, float radius, Color color)
     {
-        using (var path = new GraphicsPath())
-        {
-            float d = radius * 2;
-            path.AddArc(r.Left, r.Top, d, d, 180, 90);
-            path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            using (var brush = new SolidBrush(color)) g.FillPath(brush, path);
-        }
+        using (var path = RoundPath(r, radius))
+        using (var brush = new SolidBrush(color)) g.FillPath(brush, path);
     }
 
     // ---------------- building blocks ----------------
@@ -369,6 +488,8 @@ internal sealed class SettingsWindow : Form
     internal class RoundPanel : Panel
     {
         internal Color Fill = CardColor;
+        internal Color Border = Color.Empty;
+        internal float Radius = 12;
         internal RoundPanel()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
@@ -376,8 +497,12 @@ internal sealed class SettingsWindow : Form
         }
         protected override void OnPaint(PaintEventArgs e)
         {
+            e.Graphics.Clear(BackColor);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rounded(e.Graphics, new RectangleF(0, 0, Width - 1, Height - 1), 10, Fill);
+            Rounded(e.Graphics, new RectangleF(0, 0, Width - 1, Height - 1), Radius, Fill);
+            if (Border != Color.Empty)
+                using (var path = RoundPath(new RectangleF(0.5f, 0.5f, Width - 2, Height - 2), Radius))
+                using (var pen = new Pen(Border)) e.Graphics.DrawPath(pen, path);
         }
     }
 
@@ -385,7 +510,7 @@ internal sealed class SettingsWindow : Form
     {
         private readonly List<Row> rows = new List<Row>();
         internal IList<Row> Rows { get { return rows; } }
-        internal Card() { Padding = new Padding(4, 2, 4, 2); }
+        internal Card() { Padding = new Padding(4, 3, 4, 3); Border = Color.FromArgb(50, 50, 56); }
         internal void AddRow(Row row)
         {
             rows.Add(row);
@@ -681,11 +806,18 @@ internal sealed class SettingsWindow : Form
         }
         protected override void OnPaint(PaintEventArgs e)
         {
+            var g = e.Graphics;
+            g.Clear(Surface);
             if (Width < 20 || Height < 20) return;
-            using (var image = overlay.PreviewImage(new Size(Width - 8, Height - 8), BackColor))
-                e.Graphics.DrawImageUnscaled(image, 4, 4);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var shape = RoundPath(new RectangleF(0, 0, Width - 1, Height - 1), 12))
+            {
+                using (var image = overlay.PreviewImage(new Size(Width, Height), BackColor))
+                using (var brush = new TextureBrush(image)) g.FillPath(brush, shape);
+                using (var pen = new Pen(Color.FromArgb(52, 74, 98))) g.DrawPath(pen, shape);
+            }
             using (var font = new Font(FontName, 8.5f))
-                TextRenderer.DrawText(e.Graphics, "預覽", font, new Point(10, 6), Muted);
+                TextRenderer.DrawText(g, "預覽", font, new Point(14, 10), Color.FromArgb(150, 170, 190));
         }
     }
 }

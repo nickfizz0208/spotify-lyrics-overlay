@@ -731,6 +731,20 @@ internal static partial class OverlayUpdateTests
                         "the " + SettingsWindow.Categories[i] + " page has rows");
                 }
                 window.ShowCategory(0);
+                var scrollbar = window.Content.Controls.OfType<SettingsWindow.ThinScrollBar>().Single();
+                window.ScrollTo(100000);
+                int bottom = window.ScrollOffset;
+                Assert(scrollbar.Visible && bottom > 0 && window.Content.Controls.OfType<SettingsWindow.Card>().Last().Bottom <= window.Content.ClientSize.Height,
+                    "a long page scrolls with the thin dark scrollbar down to its last card");
+                window.ScrollTo(-5);
+                Assert(window.ScrollOffset == 0, "scrolling stops at the top");
+                window.ScrollTo(200);
+                window.ShowCategory(5);
+                Assert(window.ScrollOffset == 0, "a new page starts at the top");
+                window.ShowCategory(0);
+                Assert(!Descendants(window.Content).OfType<System.Windows.Forms.TextBox>().Any() &&
+                    Descendants(window).OfType<System.Windows.Forms.TextBox>().Single().BorderStyle == System.Windows.Forms.BorderStyle.None,
+                    "the search box has no light border");
                 var swatches = Descendants(window.Content).OfType<SettingsWindow.SwatchPicker>().Single();
                 swatches.Choose(3);
                 var opacity = Descendants(window.Content).OfType<SettingsWindow.Segmented>().Single(s => s.Options.Contains("40%"));
