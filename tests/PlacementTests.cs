@@ -136,10 +136,10 @@ internal static partial class OverlayUpdateTests
                         Assert(source.Single == accept && source.Translation == (accept ? SyncedLyrics.ExistingTranslation : 0),
                             accept ? "apply keeps the row count and translation" : "cancel restores the row count and translation");
                     }
-                    var align = overlay.MenuView.Settings.DropDownItems.OfType<ToolStripMenuItem>().Single(x => x.Text == "歌詞對齊");
+                    var align = overlay.MenuView.SettingItems.Single(x => x.Text == "歌詞對齊");
                     Assert(((ToolStripMenuItem)align.DropDownItems[0]).Checked &&
                         !((ToolStripMenuItem)align.DropDownItems[1]).Checked, "toolbar alignment matches the tray menu");
-                    var settings = overlay.MenuView.Settings.DropDownItems.OfType<ToolStripMenuItem>().ToArray();
+                    var settings = overlay.MenuView.SettingItems.ToArray();
                     var rows = settings.Single(x => x.Text == "歌詞行數");
                     var language = settings.Single(x => x.Text == "繁中翻譯");
                     Assert(((ToolStripMenuItem)rows.DropDownItems[0]).Checked && !((ToolStripMenuItem)rows.DropDownItems[1]).Checked &&

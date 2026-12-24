@@ -60,6 +60,7 @@ using System.Reflection;
         'src\PlacementArtwork.cs'
         'src\UpdateUi.cs'
         'src\TrayMenu.cs'
+        'src\HelpUi.cs'
     )
     $icon = @(
         '/win32icon:src\SpotifyLyricsOverlay.ico'

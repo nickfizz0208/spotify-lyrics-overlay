@@ -73,16 +73,24 @@ internal static partial class OverlayUpdateTests
         var choice = SyncedLyrics.SelectLyrics(0, SyncedLyrics.OriginalOnly, id =>
         {
             log.Add(id);
-            if (id == SyncedLyrics.Lrclib) throw new WebException();
+            if (id == SyncedLyrics.Kugou) throw new WebException();
             return id == SyncedLyrics.NetEase ? null : qq;
         });
-        Assert(choice == qq && log.SequenceEqual(new[] { 1, 2, 3 }), "a miss and an offline service allow the next provider");
+        Assert(choice == qq && log.SequenceEqual(new[] { 4, 2, 3 }),
+            "automatic order is Kugou, NetEase, QQ, LRCLIB, and a miss or an offline service moves on");
         log.Clear();
         Assert(SyncedLyrics.SelectLyrics(SyncedLyrics.Kugou, SyncedLyrics.OnlineTranslation,
             id => { log.Add(id); return null; }) == null && log.SequenceEqual(new[] { 4 }),
             "manual selection confines requests to one catalog");
         Assert(SyncedLyrics.SelectLyrics(0, SyncedLyrics.ExistingTranslation, id =>
-            id == SyncedLyrics.NetEase ? kugou : qq) == qq, "prefer an existing translation in automatic mode");
+            id == SyncedLyrics.Kugou ? kugou : qq) == qq, "prefer an existing translation in automatic mode");
+        var chinese = SyncedLyrics.Parse("[00:01]故事的小黃花\n[00:05]從出生那年就飄著");
+        log.Clear();
+        Assert(SyncedLyrics.SelectLyrics(0, SyncedLyrics.ExistingTranslation, id => { log.Add(id); return id == SyncedLyrics.Kugou ? chinese : qq; }) == chinese &&
+            log.SequenceEqual(new[] { 4 }), "Chinese lyrics need no translation and are used from the first catalog");
+        log.Clear();
+        Assert(SyncedLyrics.SelectLyrics(0, SyncedLyrics.ExistingTranslation, id => { log.Add(id); return id == SyncedLyrics.Lrclib ? qq : id == SyncedLyrics.Kugou ? kugou : null; }) == qq &&
+            log.SequenceEqual(new[] { 4, 2, 3, 1 }), "LRCLIB is the last resort");
     }
 
     private static void CheckPhraseBoundaries()
@@ -170,7 +178,7 @@ internal static partial class OverlayUpdateTests
                     await Task.Delay(30);
                     menu.ApplyScale(96);
                     menu.Settings.ShowDropDown();
-                    var settings = menu.Settings.DropDownItems.OfType<ToolStripMenuItem>().ToArray();
+                    var settings = menu.SettingItems.ToArray();
                     var karaoke = settings.Single(x => x.Text == "KTV 逐字高亮");
                     Assert(engine.Karaoke && karaoke.DropDownItems.Count == 3 &&
                         ((ToolStripMenuItem)karaoke.DropDownItems[2]).Checked, "the test engine sweeps with estimates");

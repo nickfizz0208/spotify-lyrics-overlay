@@ -78,7 +78,7 @@ internal static class PublishedUpdateSmoke
                 {
                     try
                     {
-                        menu.Settings.DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == "開機自動啟動").PerformClick();
+                        menu.General.DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == "開機自動啟動").PerformClick();
                         if (!UpdateWorker.StartupEnabled()) throw new InvalidOperationException("Could not enable startup");
                         main.Activate();
                         updates.Start(false);

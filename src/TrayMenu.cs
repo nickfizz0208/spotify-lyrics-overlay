@@ -11,6 +11,11 @@ internal sealed class TrayMenu : ContextMenuStrip
     private readonly ToolStripLabel header = new ToolStripLabel { AutoToolTip = false };
     internal readonly ToolStripMenuItem OverlayControls = new ToolStripMenuItem("浮窗控制");
     internal readonly ToolStripMenuItem Settings = new ToolStripMenuItem("設定");
+    // Settings are grouped by purpose so the list stays short.
+    internal readonly ToolStripMenuItem Appearance = new ToolStripMenuItem("外觀");
+    internal readonly ToolStripMenuItem Lyrics = new ToolStripMenuItem("歌詞");
+    internal readonly ToolStripMenuItem Players = new ToolStripMenuItem("播放器");
+    internal readonly ToolStripMenuItem General = new ToolStripMenuItem("一般");
     internal readonly ToolStripMenuItem UpdateAction = new ToolStripMenuItem("檢查更新");
     internal readonly ToolStripMenuItem Resync = new ToolStripMenuItem("重新同步歌詞");
     internal readonly ToolStripMenuItem Quit = new ToolStripMenuItem("結束（v" + OverlayRelease.CurrentVersion + "）");
@@ -20,7 +25,25 @@ internal sealed class TrayMenu : ContextMenuStrip
     {
         ShowItemToolTips = true;
         Items.AddRange(new ToolStripItem[] { header, OverlayControls, Settings, UpdateAction, Resync, Quit });
+        Settings.DropDownItems.AddRange(new ToolStripItem[] { Appearance, Lyrics, Players, General });
         SetStatus(null, null, "等待 Spotify 或 YouTube Music 播放");
+    }
+
+    // Every setting, whatever group it sits in.
+    internal System.Collections.Generic.IEnumerable<ToolStripMenuItem> SettingItems
+    {
+        get
+        {
+            foreach (ToolStripItem item in Settings.DropDownItems)
+            {
+                var command = item as ToolStripMenuItem;
+                if (command == null) continue;
+                yield return command;
+                foreach (ToolStripItem child in command.DropDownItems)
+                    if (child is ToolStripMenuItem && (command == Appearance || command == Lyrics || command == Players || command == General))
+                        yield return (ToolStripMenuItem)child;
+            }
+        }
     }
 
     internal void SetStatus(string song, string artist, string status)

@@ -207,6 +207,32 @@ internal static partial class OverlayUpdateTests
         Assert(rows[0].Words != null && rows[0].Words.Length == 3 && Math.Abs(rows[0].Words[1].Start - 1.5) < 0.001 &&
             Math.Abs(rows[0].Words[2].End - 3.4) < 0.001 && rows[1].Words != null,
             "KRC offsets are relative to each line");
+        string language = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+            "{\"content\":[{\"lyricContent\":[[\"你好世界\"],[\"下一句\"]],\"type\":1,\"language\":0}],\"version\":1}"));
+        string withLanguage = "[language:" + language + "]\n" + krc;
+        var translatedRows = SyncedLyrics.KrcTranslation(withLanguage);
+        Assert(translatedRows != null && translatedRows.Count == 2 && translatedRows[0].Seconds == 1 && translatedRows[1].Text == "下一句",
+            "read the translation stored inside a KRC file");
+        string extra = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+            "{\"content\":[{\"lyricContent\":[[\"只有一句\"]],\"type\":1}]}"));
+        Assert(SyncedLyrics.KrcTranslation("[language:" + extra + "]\n" + krc) == null,
+            "drop a KRC translation whose line count differs instead of shifting it");
+        // Players in Taiwan show Traditional names; mainland catalogs list Simplified ones.
+        var balloon = new SyncedLyrics.Track { Title = "告白氣球", Artist = "周杰倫" };
+        string searched = null;
+        int step = 0;
+        var found = SyncedLyrics.ProviderLyrics(SyncedLyrics.Kugou, balloon, System.Threading.CancellationToken.None, (url, ct, referer, body) =>
+        {
+            if (++step == 1)
+            {
+                searched = Uri.UnescapeDataString(url);
+                return Payload(new { data = new { info = new[] { new { songname = "告白气球", singername = "周杰伦", hash = "h", duration = 215 } } } });
+            }
+            if (step == 2) return Payload(new { candidates = new[] { new { id = "1", accesskey = "k" } } });
+            return Payload(new { content = Encoded("[00:01]塞纳河畔 左岸的咖啡\n[00:05]我手一杯 品尝你的美") });
+        });
+        Assert(searched != null && searched.Contains("告白气球 周杰伦") && found != null && found.Count == 2,
+            "find Chinese songs whose catalog names are Simplified while the player shows Traditional");
         var other = SyncedLyrics.Parse("[00:01.00]Something else\n[00:04.00]Next one");
         SyncedLyrics.AttachKrc(other, krc);
         Assert(other[0].Words == null && other[1].Words != null, "KRC words attach only where the text matches");
@@ -369,6 +395,41 @@ internal static partial class OverlayUpdateTests
                     await WaitForFrame(overlay, true, "bring the lyrics back when the video stops");
                 }
                 finally { overlay.Close(); }
+            }
+        });
+    }
+
+    private static void CheckHelp()
+    {
+        RunWindowsForms(async delegate
+        {
+            var source = new SyncedLyrics((track, token) => null, key => null);
+            using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
+            using (var help = new HelpDialog())
+            {
+                var names = overlay.MenuView.Settings.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>().Select(i => i.Text).ToArray();
+                Assert(names.SequenceEqual(new[] { "外觀", "歌詞", "播放器", "一般", "使用說明", "關於" }),
+                    "the settings menu shows six groups and entries (" + string.Join(",", names) + ")");
+                Assert(overlay.MenuView.Appearance.DropDownItems.Count == 5 && overlay.MenuView.Lyrics.DropDownItems.Count == 2 &&
+                    overlay.MenuView.Players.DropDownItems.Count == 2 && overlay.MenuView.General.DropDownItems.Count == 2,
+                    "every setting sits in its group");
+                help.Show();
+                await System.Threading.Tasks.Task.Delay(50);
+                var texts = new List<string>();
+                var pending = new Stack<System.Windows.Forms.Control>(new[] { (System.Windows.Forms.Control)help });
+                while (pending.Count > 0)
+                {
+                    var control = pending.Pop();
+                    texts.Add(control.Text);
+                    foreach (System.Windows.Forms.Control child in control.Controls) pending.Push(child);
+                }
+                Assert(texts.Contains("Ctrl + Alt + L") && texts.Contains("在歌詞上按中鍵") && texts.Contains("線上完整說明") &&
+                    HelpDialog.GuidePage.StartsWith("https://github.com/" + OverlayRelease.Repository),
+                    "the help window lists the shortcuts and links to the full guide");
+                foreach (System.Windows.Forms.Control control in help.Controls[0].Controls)
+                    Assert(control.Bottom <= help.ClientSize.Height, "help content fits inside the window");
+                help.Close();
+                overlay.Close();
             }
         });
     }

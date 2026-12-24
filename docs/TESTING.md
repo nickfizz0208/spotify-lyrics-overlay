@@ -42,6 +42,7 @@
 - 檢查本次 `dist\update-tests.log` 和 `dist\update-errors.log`。測試程序需在 150 秒內完成、傳回 0，且有正整數的 `Assertions: N` 摘要。只生成 EXE 或只看到幾行 PASS 都不足以判定成功。
 - 斷言數會隨測試增減。檢查關鍵案例有執行，避免把歷史總數寫成固定門檻。使用獨立建置目錄或核對本次產物時間，避免誤讀舊檔。
 - 一般測試以固定回應及模擬播放進度為主，無須依賴即時曲庫。Windows 測試會使用真實視窗、子程序及暫存檔，並暫時變動目前使用者的登入啟動值後還原。若程序遭強制中斷，檢查是否留下測試程序或異動。
+- 本機剛連續編譯、啟動大量新 EXE 後，防毒掃描可能拖慢子程序啟動，`old process restarts after unhealthy candidate` 偶爾會在 45 秒等待內逾時（2026-12-25 觀察到數次，重跑通過，同提交的 CI 通過）。重跑前確認沒有殘留的測試程序。
 - `dist/` 內的 `tray-menu.png`、`lyrics-preview.png`、`placement-preview.png`、`karaoke-frames.png` 可用來檢查版面。預覽圖無法證明音畫同步或動畫流暢度。
 
 ### 新增來源檔時

@@ -112,7 +112,7 @@ internal sealed class Overlay : Form
         menu.OverlayControls.DropDownItems.Add(toggle);
         menu.OverlayControls.DropDownItems.Add("移動／調整大小", null, delegate { PlaceOverlay(); });
         menu.OverlayControls.DropDownItems.Add("為目前歌曲匯入 LRC", null, delegate { ImportLyrics(); });
-        menu.Settings.DropDownItems.Add(AppearanceMenu("字級", new[] { "小", "中", "大" }, textSize, value =>
+        menu.Appearance.DropDownItems.Add(AppearanceMenu("字級", new[] { "小", "中", "大" }, textSize, value =>
         {
             if (textSize == value) return;
             textSize = value;
@@ -122,7 +122,7 @@ internal sealed class Overlay : Form
                 UpdateSyncedFrame();
             }
         }));
-        menu.Settings.DropDownItems.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
+        menu.Appearance.DropDownItems.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
         rowsMenu = AppearanceMenu("歌詞行數", new[] { "單行", "三行", "五行" },
             Array.IndexOf(SyncedLyrics.RowChoices, syncedLyrics.RowCount), value =>
         {
@@ -130,14 +130,14 @@ internal sealed class Overlay : Form
             ClearFrame();
             UpdateSyncedFrame();
         });
-        menu.Settings.DropDownItems.Add(rowsMenu);
+        menu.Appearance.DropDownItems.Add(rowsMenu);
         alignmentMenu = AppearanceMenu("歌詞對齊", new[] { "靠左", "置中" }, syncedLyrics.Centered ? 1 : 0, value =>
         {
             syncedLyrics.Centered = value == 1;
             ClearFrame();
             UpdateSyncedFrame();
         });
-        menu.Settings.DropDownItems.Add(alignmentMenu);
+        menu.Appearance.DropDownItems.Add(alignmentMenu);
         // 0 off, 1 only with real word timing, 2 also estimate from line length.
         var karaoke = AppearanceMenu("KTV 逐字高亮", new[] { "關閉", "只用逐字時間", "含估算" }, KaraokeMode, value =>
         {
@@ -147,7 +147,7 @@ internal sealed class Overlay : Form
             UpdateSyncedFrame();
         });
         karaoke.ToolTipText = "「含估算」每行都會動，沒有逐字時間的句子依整句長度估算；「只用逐字時間」只在有每個字的時間時跑高亮。";
-        menu.Settings.DropDownItems.Add(karaoke);
+        menu.Appearance.DropDownItems.Add(karaoke);
         var browsers = new ToolStripMenuItem("讀取瀏覽器播放") { Checked = syncedLyrics.IncludeBrowsers, CheckOnClick = true,
             ToolTipText = "也跟隨瀏覽器分頁中的 YouTube Music 等播放。一般影片也可能被當成歌曲查詢歌詞。" };
         browsers.Click += delegate
@@ -157,7 +157,7 @@ internal sealed class Overlay : Form
             syncedLyrics.Resync();
             UpdateOverlay();
         };
-        menu.Settings.DropDownItems.Add(browsers);
+        menu.Players.DropDownItems.Add(browsers);
         var videos = new ToolStripMenuItem("影片播放時自動隱藏") { Checked = syncedLyrics.HideDuringVideo, CheckOnClick = true,
             ToolTipText = "瀏覽器正在播放影片（例如 YouTube）時暫時隱藏歌詞，影片暫停後自動恢復。" };
         videos.Click += delegate
@@ -166,8 +166,8 @@ internal sealed class Overlay : Form
             SaveAppearance();
             UpdateSyncedFrame();
         };
-        menu.Settings.DropDownItems.Add(videos);
-        menu.Settings.DropDownItems.Add(AppearanceMenu("歌詞來源", SyncedLyrics.Providers, syncedLyrics.Provider, value =>
+        menu.Players.DropDownItems.Add(videos);
+        menu.Lyrics.DropDownItems.Add(AppearanceMenu("歌詞來源", SyncedLyrics.Providers, syncedLyrics.Provider, value =>
         {
             syncedLyrics.Provider = value;
             syncedLyrics.ReloadLyrics();
@@ -184,7 +184,8 @@ internal sealed class Overlay : Form
             }, value => value != SyncedLyrics.OnlineTranslation ||
                 MessageBox.Show("缺少譯文時，會把線上歌詞送到 Google 翻譯。匯入的 LRC 不會送出。要開啟嗎？",
                     "線上翻譯", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
-        menu.Settings.DropDownItems.Add(translationMenu);
+        menu.Lyrics.DropDownItems.Add(translationMenu);
+        menu.Settings.DropDownItems.Add("使用說明", null, delegate { ShowHelp(); });
         menu.Resync.Click += delegate { ResyncLyrics(); };
         menu.Quit.Click += delegate { Close(); };
         menu.Opening += delegate
@@ -440,6 +441,11 @@ internal sealed class Overlay : Form
         int command = id == 2 ? SyncedLyrics.PreviousTrack : id == 3 ? SyncedLyrics.TogglePlayback : SyncedLyrics.NextTrack;
         await syncedLyrics.SendCommand(command);
         if (!IsDisposed) UpdateOverlay();
+    }
+
+    private void ShowHelp()
+    {
+        using (var help = new HelpDialog()) help.ShowDialog();
     }
 
     private void ToggleVisibility()

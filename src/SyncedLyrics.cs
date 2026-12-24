@@ -290,7 +290,8 @@ internal sealed partial class SyncedLyrics
                 // translation search already visited it) or Kugou's KRC. Keep
                 // displaying the lines while both refinements run.
                 bool supplement = Karaoke && TimedShare(lyrics) < 0.9;
-                bool visited = Translation != OriginalOnly || lyrics[0].Source == NetEase;
+                // NetEase comes right after Kugou, so any later choice has already visited it.
+                bool visited = lyrics[0].Source == NetEase || lyrics[0].Source == QQMusic || lyrics[0].Source == Lrclib;
                 var words = supplement ? Task.Run(() => OptionalWords(track, token, visited), token) : null;
                 var refined = await Task.Run(() => ImproveTiming(lyrics, track, token), token);
                 if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
@@ -579,7 +580,7 @@ internal sealed partial class SyncedLyrics
 
     private static string NormalizeMetadata(string value)
     {
-        return MetadataPunctuation.Replace((value ?? "").Normalize(NormalizationForm.FormKC).ToLowerInvariant(), " ").Trim();
+        return MetadataPunctuation.Replace(Simplified((value ?? "").Normalize(NormalizationForm.FormKC)).ToLowerInvariant(), " ").Trim();
     }
 
     private static string ArtistKey(string value)

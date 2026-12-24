@@ -108,6 +108,46 @@ internal sealed partial class SyncedLyrics
         return Field(data, "req", "data");
     }
 
+    // "[language:BASE64]" holds JSON: content[] with type 1 = translation, whose
+    // lyricContent has one entry per timed "[start,length]" line, in order. If the
+    // counts differ the translation is dropped instead of being shifted.
+    internal static List<Line> KrcTranslation(string krc)
+    {
+        if (string.IsNullOrEmpty(krc)) return null;
+        var starts = new List<double>();
+        string language = null;
+        foreach (string raw in krc.Split('\n'))
+        {
+            string entry = raw.Trim();
+            if (entry.StartsWith("[language:", StringComparison.OrdinalIgnoreCase) && entry.EndsWith("]"))
+                language = entry.Substring(10, entry.Length - 11);
+            Match head = YrcLine.Match(entry);
+            if (head.Success && head.Length < entry.Length)
+                starts.Add(int.Parse(head.Groups[1].Value, CultureInfo.InvariantCulture) / 1000.0);
+        }
+        if (language == null || language.Length > 1024 * 1024) return null;
+        object data;
+        try { data = new JavaScriptSerializer { MaxJsonLength = 2097152 }.DeserializeObject(Decode64(language)); }
+        catch (ArgumentException) { return null; }
+        catch (InvalidOperationException) { return null; }
+        catch (FormatException) { return null; }
+        foreach (object part in Items(data, "content"))
+        {
+            if (Str(part, "type") != "1") continue;
+            object[] rows = Items(part, "lyricContent");
+            if (rows.Length != starts.Count) return null;
+            var result = new List<Line>();
+            for (int i = 0; i < rows.Length; i++)
+            {
+                var words = rows[i] as object[];
+                string text = words == null ? "" : string.Concat(words.Select(w => Convert.ToString(w, CultureInfo.InvariantCulture))).Trim();
+                if (text.Length > 0 && text != "//") result.Add(new Line { Seconds = starts[i], Text = text });
+            }
+            return result;
+        }
+        return null;
+    }
+
     private static string Decode64(string value)
     {
         return value.StartsWith("[", StringComparison.Ordinal) ? value :
@@ -193,7 +233,12 @@ internal sealed partial class SyncedLyrics
         if (!lines.Any(x => x.Text.Length > 0)) return null;
         AttachTranslations(lines, Parse(translation));
         if (timed.Length > 0) AttachYrc(lines, timed);
-        if (krc != null) AttachKrc(lines, krc);
+        if (krc != null)
+        {
+            AttachKrc(lines, krc);
+            // Kugou ships its translation inside the KRC file, one entry per timed line.
+            if (!lines.Any(x => x.Chinese != null)) AttachTranslations(lines, KrcTranslation(krc));
+        }
         return lines;
     }
 
@@ -204,6 +249,8 @@ internal sealed partial class SyncedLyrics
         if (send == null) send = Json;
         string artist = ArtistSeparator.Split(track.Artist)[0].Trim();
         string query = track.Title + " " + (ArtistKey(artist) == "sakanaction" ? "サカナクション" : artist);
+        // Japanese titles keep their kanji; Chinese ones are searched in Simplified.
+        if (!ContainsKana(query)) query = Simplified(query);
         var candidates = SearchCatalog(source, query, token, send)
             .Where(song => Matches(source, song, track, artist))
             .OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).Take(2);
@@ -261,8 +308,9 @@ internal sealed partial class SyncedLyrics
     internal static List<Line> SelectLyrics(int provider, int translation, Func<int, List<Line>> fetch)
     {
         if (provider != Automatic) return fetch(provider);
-        var order = translation == OriginalOnly ? new[] { Lrclib, NetEase, QQMusic, Kugou } :
-            new[] { NetEase, QQMusic, Lrclib, Kugou };
+        // Measured on 2026-12-25: Kugou had word timing for every sampled song and the
+        // most translations, NetEase the next most translations, LRCLIB the least.
+        var order = new[] { Kugou, NetEase, QQMusic, Lrclib };
         List<Line> original = null;
         Exception failure = null;
         foreach (int source in order)
@@ -271,7 +319,8 @@ internal sealed partial class SyncedLyrics
             {
                 var rows = fetch(source);
                 if (rows == null) continue;
-                if (translation == OriginalOnly || rows.Any(x => x.Chinese != null) || source == Lrclib) return rows;
+                // Chinese lyrics need no translation, so they never wait for another catalog.
+                if (translation == OriginalOnly || rows.Any(x => x.Chinese != null) || ChineseLyrics(rows)) return rows;
                 if (original == null) original = rows;
             }
             catch (WebException ex) { failure = ex; }

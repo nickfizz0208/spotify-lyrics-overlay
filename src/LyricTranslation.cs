@@ -31,8 +31,27 @@ internal sealed partial class SyncedLyrics
         }
     }
 
+    internal static bool ChineseLyrics(List<Line> rows)
+    {
+        var sung = rows.Where(r => r.Text.Trim().Length > 0).ToList();
+        if (sung.Count == 0) return false;
+        int chinese = sung.Count(r => ContainsHan(r.Text) && !ContainsKana(r.Text) && !Regex.IsMatch(r.Text, @"[\uac00-\ud7af]"));
+        return chinese * 2 > sung.Count;
+    }
+
     private static bool ContainsHan(string s) { return Regex.IsMatch(s, @"[\u3400-\u9fff]"); }
     private static bool ContainsKana(string s) { return Regex.IsMatch(s, @"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9d]"); }
+
+    // Mainland catalogs list Simplified names while players in Taiwan show
+    // Traditional ones, e.g. 周杰倫 / 周杰伦. Compare and search in Simplified.
+    internal static string Simplified(string text)
+    {
+        if (string.IsNullOrEmpty(text) || !ContainsHan(text)) return text;
+        const int ChinesePrc = 0x0804, ToSimplified = 0x02000000;
+        var result = new StringBuilder(text.Length * 2 + 1);
+        return LCMapString(ChinesePrc, ToSimplified, text, -1, result, result.Capacity) > 0 ?
+            result.ToString() : text;
+    }
 
     private static string Traditional(string text)
     {
