@@ -1,0 +1,125 @@
+# Spotify 歌詞浮窗系統架構
+
+本文依 [v1.3.0 的原始碼](https://github.com/nickfizz0208/spotify-lyrics-overlay/tree/18935680b55aab4b3a4cb0a20ba62750f7fe3bd6) 整理。數值描述此版本的實作。變更時對照 [開發規範](../AGENTS.md)、[決策紀錄](DECISIONS.md) 與 [測試指南](TESTING.md)。
+
+## 從畫面追到資料來源
+
+| 現象 | 從哪裡開始 | 下一步 |
+|---|---|---|
+| 通知區沒有曲目 | `SyncedLyrics.ReadSpotify` | 檢查工作階段選擇、必要欄位及 `Refresh` 重試 |
+| 換歌後還在等待 | `SpotifyTimeline.Accept` | 比較原始位置、更新時間、曲長及新曲等待起點 |
+| 曲目正確但歌詞錯誤 | `ApplyTrack`、`Lookup` | 核對曲目鍵、本機命中、來源設定與錄音比對 |
+| 譯文錯位或缺行 | `AttachTranslations`、`TranslateMissing` | 檢查時間差、語言分批、回應筆數及取消狀態 |
+| 長句消失或高亮跑偏 | `DisplayIndex`、`VisibleUntil` | 檢查空白列、逐字資料、句尾及 `KaraokeMask` |
+| 有歌詞但畫面空白 | `Overlay.UpdateSyncedFrame` | 看 `Hidden`、`retryFrame`、顯示狀態及分層視窗繪製結果 |
+| 更新失敗 | `DesktopUpdates`、`OverlayRelease`、`UpdateWorker` | 分開檢查版本查詢、下載驗證、檔案替換與啟動確認 |
+
+## 啟動與執行個體
+
+[SpotifyLyricsOverlay.cs](../src/SpotifyLyricsOverlay.cs) 的 `Program.Main` 是程式入口。一般啟動先取得目前登入工作階段的互斥鎖，處理更新協調與 DPI 設定，再以 STA 執行緒啟動 Windows Forms 訊息迴圈。`--update-worker` 走獨立的更新程序。更新後啟動與回復啟動另有參數及身分檢查。
+
+`Overlay` 擁有通知區圖示、[TrayMenu](../src/TrayMenu.cs)、更新控制器、計時器及 `SyncedLyrics`。正常顯示時註冊快捷鍵和滑鼠 Hook。測試可傳入非零 `testSource` 及替代歌詞引擎，使用真實視窗與模擬資料，略過一般設定讀寫、即時 Spotify 輪詢和部分啟動動作。
+
+## 播放資訊與字幕時鐘
+
+```mermaid
+flowchart TD
+    A["浮窗計時器"] --> B["UpdateOverlay"]
+    B --> C["Refresh 背景讀取 Spotify"]
+    B --> D["Tick 推算目前位置"]
+    C --> E{"接受這次時間資料？"}
+    E -->|是| F["ApplyTrack 查快取或啟動查詢"]
+    E -->|否| G["暫時收起舊字幕"]
+    F --> H["SetTrack 更新曲目與歌詞"]
+    H --> I["Changed 通知浮窗"]
+    D -->|換句或進入間奏| I
+    D -->|同一句| J["更新高亮位置"]
+    I --> K["繪製與轉場"]
+    J -->|像素改變| K
+```
+
+### 讀取與校正
+
+[SyncedLyrics.cs](../src/SyncedLyrics.cs) 的 `Refresh` 以 `pending` 避免重疊讀取，正常讀取起點至少相隔約 300 毫秒。`ReadSpotify` 透過 `GlobalSystemMediaTransportControlsSessionManager` 列舉來源識別含 Spotify 的工作階段，略過已關閉及已停止的項目，優先使用播放中的工作階段。歌名或歌手缺失時無法建立有效曲目。
+
+[SpotifyTimeline.cs](../src/SpotifyTimeline.cs) 將原始樣本和字幕使用的時間基準分開。
+
+| 欄位 | 用途 |
+|---|---|
+| `Position`、`Duration`、`Updated` | Windows 回報的相對位置、曲長與更新時間，用於比對相鄰樣本 |
+| `Anchor`、`PositionTime`、`Rate` | 用於 `Track.PositionAt(now)`。播放時為基準秒數加上非負經過時間乘以速率，暫停時只取基準秒數 |
+| `Waiting` | 已偵測切歌，收到的進度仍疑似屬於上一首，暫不接受樣本 |
+| `Estimated`、`Length` | 暫估期間 `Length` 回傳 0，避免將舊曲長用於新歌查詢 |
+
+切歌時，若歌名、歌手或有效專輯改變，但位置與時間戳仍像舊曲，先等待。兩秒內收到可用位置就立即採用。等待逾時才以新曲被偵測的時間為基準暫估。快速切歌時每首分別計時。時間先歸零、曲目稍後更新的情形也有獨立判斷。
+
+在同曲、同位置的樣本中，持續播放可沿用基準。暫停、恢復或速率變更時會重新定位基準。遇到位置改變而時間戳停滯、過舊或異常時，需避免將經過時間重複加到新位置。
+
+### 查詢與顯示各自推進
+
+`Refresh` 讀取媒體狀態，`Tick` 可在讀取尚未完成時繼續推進已有字幕。播放中依下一個時間邊界調整更新間隔，通常為 16～150 毫秒。未播放時可拉長至 750 毫秒。高亮尚未完成時，`Overlay.UpdateOverlay` 可將下一次更新間隔縮至 32 毫秒以內。轉場另有動畫計時器。這些是排程設定，實際延遲受 UI 訊息迴圈影響。
+
+## 曲目、快取與本機匯入
+
+`SyncedLyrics` 是跨檔案的 `partial class`。`latestTrack` 保留最新可用樣本，`activeTrack` 表示目前曲目鍵，`Lines` 和 `LineIndex` 表示字幕內容與目前位置。`Intro` 和 `Hidden` 分別表示前奏與無需顯示字幕。
+
+1. `Track.Song` 由 Spotify 的歌名、歌手、專輯以換行分隔。`Track.Key` 再附上換行與四捨五入後的 `Length`。曲長未知時使用 0。外部查詢的別名不改寫這組值。
+2. `ApplyTrack` 先讀記憶體快取，將資料交給 `SetTrack`。沒有快取命中、進行中的請求或一般重試限制時才進入 `Lookup`。快取最多 64 筆，未命中保留一分鐘。成功項目可重用到遭淘汰或失效。
+3. `Lookup` 先讀本機。檔名為曲目鍵 UTF-8 位元組的 SHA-256 十六進位值加上 `.lrc`。若已知曲長且未命中，再查同曲曲長為 0 的鍵。這一步在服務冷卻檢查之前。
+4. 未命中本機才查線上服務。主要下載區段以兩個名額限制併發，進入前後都檢查服務冷卻。這個限制只涵蓋該區段，補查與翻譯另有執行流程。
+5. 回應到達時核對請求物件及最新曲目鍵。使用最新樣本決定顯示位置，避免搜尋耗時造成落後。先呈現選定原文，再處理可選補查及線上翻譯。本機列在補查前就返回。
+
+`Import` 驗證曲目未變、檔案可讀且含有效時間戳歌詞。檔案上限為 512 KiB。先寫入同目錄暫存檔，再替換或移入目標位置。成功後取消舊查詢、更新快取並顯示，不需重新啟動。
+
+| 操作 | 對資料的影響 |
+|---|---|
+| 換曲或匯入 | 取消舊請求，避免未完成的線上結果長期留在快取 |
+| `Resync` | 標記重連、更新時間基準、清除一般重試等待，無歌詞時可移除該曲未命中項目。保留服務限流與已載入的有效歌詞 |
+| `ReloadLyrics` | 清空歌詞快取、重新同步、清掉目前歌詞。用於變更來源或翻譯模式 |
+| 外觀及高亮切換 | 重畫或重新排版。保留目前的歌詞資料與播放位置 |
+
+## 來源選擇與補查
+
+[LyricSources.cs](../src/LyricSources.cs) 的 `SelectLyrics` 決定採用哪份原文。`FromSource` 負責標記來源並整理可預期的錯誤。來源設定的數值為自動 0、LRCLIB 1、網易雲 2、QQ 3、酷狗 4。已解析資料列的 `Source == 0` 專指本機。
+
+- **手選**直接查一次指定來源。該服務仍可能需要搜尋、下載或同站補查，不能據此推論只會有一個 HTTP 請求。
+- **自動、原文**依序查 LRCLIB、網易雲、QQ、酷狗，取得有效結果即返回。
+- **自動、含翻譯需求**依序查網易雲、QQ、LRCLIB、酷狗。任一列附有譯文即可選用該份結果。LRCLIB 有有效原文也直接返回。否則保留第一份有效原文。若完全沒有資料且曾出現可處理的服務錯誤，回報最後一次該類錯誤。
+
+LRCLIB 的 `FindLyrics` 在資料適用時嘗試精確查詢，再以歌名和歌手搜尋，必要時改查已知別名或用專輯補查。`BestLyrics` 排除純音樂、無同步歌詞及錄音條件不合的候選。一般已知曲長的容許差為 3 秒。跨文字系統推測歌手還需相符歌名、特定專輯、曲長差不超過 1 秒且只對應到一組歌手。
+
+網易雲、QQ 和酷狗由 `ProviderLyrics` 查曲庫，核對歌名、歌手和可用曲長，依時間差挑選至多兩個候選下載。網易雲還能提供 YRC，QQ 可回傳編碼後的原文與譯文，酷狗透過候選識別資料取得 LRC。
+
+| 補充資料 | 適用條件與處理 |
+|---|---|
+| 酷狗分句 | 自動模式偵測可能合併的長句。`Refine` 比對相鄰兩句，合併文字須吻合、首句時間差不超過 0.65 秒，並符合句序及間距。失配保留原句 |
+| 網易雲逐字時間 | 可重用來源選擇期間取得的資料。自動原文模式下，KTV 開啟且 LRCLIB 結果完全沒有逐字時間時，可另行補查。時間差不超過 0.75 秒，還需文字與字詞邊界相容 |
+| 現成譯文 | `AttachTranslations` 依最接近的時間戳配對，容許差 0.35 秒。檢查中文內容後透過 Windows 繁體轉換，缺行不移動後續對應關係 |
+
+### 資料出境與失敗處理
+
+[LyricTranslation.cs](../src/LyricTranslation.cs) 只在已啟用線上翻譯時處理缺譯的線上原文。`TranslateMissing` 從目前句起巡覽、排除本機列與既有譯文、去除重複文字、按語言分批。取消時停止回寫，回應行數不符則捨棄該批。結果更新既有歌詞列，保留原時間與歌詞行身分。
+
+LRCLIB 與更新使用 [WindowsHttp.cs](../src/WindowsHttp.cs)。其餘歌詞來源與翻譯主要走 `LyricSources.cs` 的 `Json`。排查時先分辨網路路徑。`Lookup` 捕捉到可辨識的 HTTP 429 或 `Retry-After` 時設定服務冷卻。一般可復原查詢錯誤目前延後約 30 秒，與查無結果的快取分開處理。避免記錄完整翻譯網址、請求本文或本機 LRC。
+
+## 從 LRC 到螢幕
+
+1. `Parse` 解析多重時間戳與毫秒偏移，合併相同時間的列並優先保留非空白文字。[WordTiming.cs](../src/WordTiming.cs) 解析增強型 LRC 及 YRC，將有效字詞映射回原文。異常逐字資料可捨棄，原句仍可讀。
+2. `FindLine` 用二分搜尋定位。`DisplayIndex` 和 `VisibleUntil` 處理前奏、明確空白、長句、間奏及尾奏。間隔小於 16 秒或下一列明確留白時沿用下一時間點。較長間隔才依字詞終點或附近的句長判斷。最後一句在曲長未知時沒有固定結束點。
+3. `Render` 排出前奏或歌詞，按設定加入上下句及目前譯文。[KaraokeMask.cs](../src/KaraokeMask.cs) 儲存主句的字形覆蓋資訊，按實際字寬與時間推進。只有逐句時間時才用可用句長估算。倒退時能從原始覆蓋資訊還原已變亮的像素。
+4. `Overlay` 管理目前、前一張及等待中的畫面，決定換句滑動或淡入淡出。[LyricsFrame.cs](../src/LyricsFrame.cs) 合成文字、陰影和透明度，再呼叫 `UpdateLayeredWindow`。顯示失敗時保留重畫機會。
+5. [PlacementGuide.cs](../src/PlacementGuide.cs) 與 [PlacementArtwork.cs](../src/PlacementArtwork.cs) 管理調整模式的輸入與繪製。預覽時可使用範例文字，套用才儲存，取消時恢復原始範圍和對齊。
+
+## 設定與更新程序
+
+| 位置 | 內容 |
+|---|---|
+| `HKCU\Software\SpotifyLyricsOverlay` | `Position`、`LyricRows`、`LyricAlignment`、`Karaoke`、`TextSize`、`ShadowStyle`、`LyricProvider`、`Translation` 及更新偏好 |
+| `%LOCALAPPDATA%\SpotifyLyricsOverlay\Lyrics` | 依曲目鍵命名的匯入歌詞 |
+| `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `SpotifyLyricsOverlay` 值指向加上引號的執行檔路徑與 `--startup` |
+
+[UpdateUi.cs](../src/UpdateUi.cs) 的 `DesktopUpdates` 管理手動與自動檢查。自動檢查預設開啟，正常啟動時及每六小時查詢。全螢幕時延後通知，稍後提醒與略過版本依標籤記錄。手動檢查可查看被延後的版本。登入啟動預設關閉。
+
+[ReleaseUpdates.cs](../src/ReleaseUpdates.cs) 的 `OverlayRelease` 先查 GitHub 正式版 API。特定 HTTP 或連線錯誤可改查官方發布頁轉址。使用者確認後，下載並檢查來源、檔案大小、SHA-256、ZIP 內容及 EXE 版本。關閉進度視窗不會終止下載。
+
+[UpdateWorker.cs](../src/UpdateWorker.cs) 在原程式旁準備候選檔與更新程序，驗證適用簽章、寫入 Windows 下載安全標記，再由更新程序重新核對檔案。等待原程序結束後替換 EXE，啟動新版並等待確認。失敗時嘗試回復舊檔及重啟。檔案遭鎖定或中斷時的處理見 [已知限制](KNOWN_ISSUES.md)。
