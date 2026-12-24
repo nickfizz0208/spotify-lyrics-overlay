@@ -636,6 +636,7 @@ internal static partial class OverlayUpdateTests
         CheckLyricStore();
         CheckCrossScriptArtist();
         CheckColorsAndSearch();
+        CheckSettingsWindow();
         CheckPlayers();
         CheckAlignment();
         CheckPlacement();
@@ -796,9 +797,9 @@ internal static partial class OverlayUpdateTests
                 menu.SetStatus("忘れられないの", "魚韻", "背景歌詞同步中");
                 menu.Show(new System.Drawing.Point(30, 30));
                 await Task.Delay(50);
-                Assert(menu.Visible && !menu.ShowImageMargin && menu.Items.Count == 6 &&
+                Assert(menu.Visible && !menu.ShowImageMargin && menu.Items.Count == 11 &&
                     menu.Items[0].ToolTipText.Contains("魚韻") && menu.Items[0].Text == "忘れられないの",
-                    "a compact tray menu opens with a two-line song header and five commands");
+                    "a compact tray menu opens with a two-line song header and the frequent actions");
                 Assert(menu.Quit.Text.Contains("v" + OverlayRelease.CurrentVersion) &&
                     menu.General.Items.Any(i => i.Text == "開機自動啟動"),
                     "the exit row uses the running version and startup is under settings");
@@ -809,14 +810,14 @@ internal static partial class OverlayUpdateTests
                     announcing.AnnounceUpdate();
                 Assert(notices.Count == 1 && notices[0].StartsWith("更新完成|已更新到 v" + OverlayRelease.CurrentVersion),
                     "a successful one-click update announces the new version");
-                Assert(string.Join(",", menu.Settings.DropDownItems.OfType<TrayMenu.SectionCaption>().Select(i => i.Text)) == "外觀,歌詞,播放器,一般" &&
+                Assert(string.Join(",", menu.SettingsModel.DropDownItems.OfType<TrayMenu.SectionCaption>().Select(i => i.Text)) == "外觀,歌詞,播放器,一般" &&
                     menu.General.Items.Any(i => i.Text == "自動檢查更新"),
                     "settings are grouped by purpose");
                 foreach (int dpi in new[] { 96, 120, 144, 192, 96 })
                 {
                     menu.ApplyScale(dpi);
                     menu.PerformLayout();
-                    Assert(menu.Width == 168 * dpi / 96 && menu.Quit.Height == 32 * dpi / 96 &&
+                    Assert(menu.Width == 204 * dpi / 96 && menu.Quit.Height == 32 * dpi / 96 &&
                         menu.Quit.Bounds.Bottom <= menu.Height && menu.Quit.Bounds.Top >= menu.Resync.Bounds.Bottom,
                         "tray rows stay inside the menu at " + dpi + " DPI");
                 }
@@ -833,9 +834,8 @@ internal static partial class OverlayUpdateTests
                 menu.SetStatus(longTitle, "Artist", "播放已暫停");
                 Assert(menu.Width == width && menu.Items[0].ToolTipText.Contains(longTitle),
                     "long titles keep their full tooltip without widening the menu");
-                menu.Settings.ShowDropDown();
-                Assert(menu.Settings.DropDown.Visible && menu.Settings.DropDown.BackColor == menu.BackColor,
-                    "nested settings use the same dark menu");
+                Assert(!menu.Settings.HasDropDownItems && menu.Items.OfType<ToolStripMenuItem>().All(i => i.Tag is string),
+                    "settings open a window instead of a nested menu, and every action has an icon");
                 menu.Close();
             }
         });

@@ -66,6 +66,35 @@ internal static class LyricsFrame
         });
     }
 
+    // A still image of the overlay for previews: same fit, shadow, colour and opacity.
+    internal static Bitmap Compose(Bitmap frame, Size size, float textScale, bool deeper, int tint, int opacity,
+        Color background, bool centered)
+    {
+        var result = new Bitmap(size.Width, size.Height);
+        using (var g = Graphics.FromImage(result)) g.Clear(background);
+        if (frame == null || size.Width < 8 || size.Height < 8) return result;
+        using (var surface = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb))
+        {
+            Rectangle area = Fit(size, frame, textScale, true, centered);
+            using (var g = Graphics.FromImage(surface))
+            {
+                g.Clear(Color.Transparent);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(frame, area);
+            }
+            var bits = surface.LockBits(new Rectangle(Point.Empty, size), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+            try { AddShadow(bits.Scan0, size, new Rectangle(Point.Empty, size), deeper, false, tint); }
+            finally { surface.UnlockBits(bits); }
+            using (var g = Graphics.FromImage(result))
+            using (var attributes = new ImageAttributes())
+            {
+                attributes.SetColorMatrix(new ColorMatrix { Matrix33 = opacity / 100f });
+                g.DrawImage(surface, new Rectangle(Point.Empty, size), 0, 0, size.Width, size.Height, GraphicsUnit.Pixel, attributes);
+            }
+        }
+        return result;
+    }
+
     // The overlay and the placement guide both use per-pixel alpha. Only text needs a shadow pass.
     internal static bool PresentLayer(IntPtr window, Size size, byte opacity, Action<Graphics> paint,
         Action<IntPtr> finish = null)

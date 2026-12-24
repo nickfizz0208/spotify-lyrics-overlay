@@ -449,7 +449,7 @@ internal static partial class OverlayUpdateTests
             using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
             using (var help = new HelpDialog())
             {
-                var names = overlay.MenuView.Settings.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
+                var names = overlay.MenuView.SettingsModel.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
                     .Select(i => i is System.Windows.Forms.ToolStripSeparator ? "-" : i.Text).ToArray();
                 Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,-," +
                     "播放器,讀取瀏覽器播放,影片播放時自動隱藏,-,一般,自動檢查更新,開機自動啟動,-,使用說明,關於",
@@ -702,6 +702,62 @@ internal static partial class OverlayUpdateTests
         other.Remember(otherSong.Key, SyncedLyrics.Parse("[00:01]y"), now.UtcDateTime);
         other.ApplyTrack(otherSong).GetAwaiter().GetResult();
         Assert(other.SearchTerms()[0] == "Another song", "a correction never applies to other songs");
+    }
+
+    private static IEnumerable<System.Windows.Forms.Control> Descendants(System.Windows.Forms.Control root)
+    {
+        foreach (System.Windows.Forms.Control child in root.Controls)
+        {
+            yield return child;
+            foreach (var inner in Descendants(child)) yield return inner;
+        }
+    }
+
+    private static void CheckSettingsWindow()
+    {
+        RunWindowsForms(async delegate
+        {
+            var source = new SyncedLyrics((track, token) => null, key => null);
+            using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
+            {
+                var window = overlay.OpenSettings();
+                await System.Threading.Tasks.Task.Delay(30);
+                Assert(window.Visible && window.BackColor == SettingsWindow.Surface && overlay.OpenSettings() == window,
+                    "one dark settings window, brought back instead of opened twice");
+                for (int i = 0; i < SettingsWindow.Categories.Length; i++)
+                {
+                    window.ShowCategory(i);
+                    Assert(window.CurrentCategory == i && Descendants(window.Content).OfType<SettingsWindow.Row>().Any(),
+                        "the " + SettingsWindow.Categories[i] + " page has rows");
+                }
+                window.ShowCategory(0);
+                var swatches = Descendants(window.Content).OfType<SettingsWindow.SwatchPicker>().Single();
+                swatches.Choose(3);
+                var opacity = Descendants(window.Content).OfType<SettingsWindow.Segmented>().Single(s => s.Options.Contains("40%"));
+                opacity.Choose(3);
+                Assert(overlay.TextColorIndex == 3 && Overlay.TextOpacities[overlay.TextOpacityIndex] == 40 &&
+                    swatches.Selected == 3 && opacity.Selected == 3, "choices in the window change the overlay at once");
+                Assert(Descendants(window.Content).OfType<SettingsWindow.PreviewBox>().Count() == 1, "the appearance page shows a preview");
+                window.ShowCategory(2);
+                var browsers = Descendants(window.Content).OfType<SettingsWindow.Row>().Single(r => r.Title == "讀取瀏覽器播放");
+                ((SettingsWindow.ToggleSwitch)browsers.Control).Flip();
+                Assert(source.IncludeBrowsers && ((SettingsWindow.ToggleSwitch)browsers.Control).On, "switches change the setting");
+                window.ShowCategory(1);
+                var catalogs = Descendants(window.Content).OfType<SettingsWindow.Segmented>().First();
+                Assert(catalogs.Options.SequenceEqual(new[] { "自動", "LRCLIB", "網易雲", "QQ", "酷狗" }), "catalog names stay short in the window");
+                window.ShowSearch("顏色");
+                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title).SequenceEqual(new[] { "字幕顏色" }),
+                    "searching finds settings by name");
+                window.ShowSearch("翻譯");
+                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Any(r => r.Title == "繁中翻譯"), "searching also matches choices and hints");
+                window.Close();
+                await System.Threading.Tasks.Task.Delay(10);
+                overlay.MenuView.Settings.PerformClick();
+                Assert(overlay.OpenSettings() != window, "the tray opens a fresh window after the old one closed");
+                overlay.OpenSettings().Close();
+                overlay.Close();
+            }
+        });
     }
 
     private static void CheckPlayers()

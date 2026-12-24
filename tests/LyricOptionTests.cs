@@ -177,7 +177,6 @@ internal static partial class OverlayUpdateTests
                     menu.Show(new Point(30, 30));
                     await Task.Delay(30);
                     menu.ApplyScale(96);
-                    menu.Settings.ShowDropDown();
                     var settings = menu.SettingItems.ToArray();
                     var karaoke = settings.Single(x => x.Text == "KTV 逐字高亮");
                     Assert(engine.Karaoke && karaoke.DropDownItems.Count == 3 &&

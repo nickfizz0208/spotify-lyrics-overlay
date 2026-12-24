@@ -9,24 +9,32 @@ using System.Windows.Forms;
 internal sealed class TrayMenu : ContextMenuStrip
 {
     private readonly ToolStripLabel header = new ToolStripLabel { AutoToolTip = false };
+    // The tray shows only frequent actions. Every setting lives in SettingsModel,
+    // which is never shown as a menu: the settings window renders it.
+    internal readonly ToolStripMenuItem Resync = new ToolStripMenuItem("重新同步歌詞") { Tag = "\uE895" };
+    internal readonly ToolStripMenuItem NextVersion = new ToolStripMenuItem("換一個歌詞版本") { Tag = "\uE8AB" };
+    internal readonly ToolStripMenuItem SearchLyrics = new ToolStripMenuItem("手動搜尋歌詞") { Tag = "\uE721" };
+    internal readonly ToolStripMenuItem Settings = new ToolStripMenuItem("設定") { Tag = "\uE713" };
+    internal readonly ToolStripMenuItem UpdateAction = new ToolStripMenuItem("檢查更新") { Tag = "\uE896" };
+    internal readonly ToolStripMenuItem ToggleOverlay = new ToolStripMenuItem("隱藏浮窗") { Tag = "\uE7B3" };
+    internal readonly ToolStripMenuItem Quit = new ToolStripMenuItem("結束（v" + OverlayRelease.CurrentVersion + "）") { Tag = "\uE7E8" };
+    internal readonly ToolStripMenuItem SettingsModel = new ToolStripMenuItem("設定");
     internal readonly ToolStripMenuItem OverlayControls = new ToolStripMenuItem("浮窗控制");
-    internal readonly ToolStripMenuItem Settings = new ToolStripMenuItem("設定");
-    // Settings stay one level deep: captions and separators group them, so a
-    // choice list never has to open on top of the menu it came from.
     internal readonly SettingsSection Appearance, Lyrics, Players, General;
-    internal readonly ToolStripMenuItem UpdateAction = new ToolStripMenuItem("檢查更新");
-    internal readonly ToolStripMenuItem Resync = new ToolStripMenuItem("重新同步歌詞");
-    internal readonly ToolStripMenuItem Quit = new ToolStripMenuItem("結束（v" + OverlayRelease.CurrentVersion + "）");
+    // Raised when settings are about to be shown, so values read from Windows can refresh.
+    internal event Action SettingsOpening;
+    internal void RaiseSettingsOpening() { if (SettingsOpening != null) SettingsOpening(); }
     private MenuRenderer theme;
 
     internal TrayMenu()
     {
         ShowItemToolTips = true;
-        Items.AddRange(new ToolStripItem[] { header, OverlayControls, Settings, UpdateAction, Resync, Quit });
-        Appearance = new SettingsSection(Settings, "外觀");
-        Lyrics = new SettingsSection(Settings, "歌詞");
-        Players = new SettingsSection(Settings, "播放器");
-        General = new SettingsSection(Settings, "一般");
+        Items.AddRange(new ToolStripItem[] { header, Resync, NextVersion, SearchLyrics, new ToolStripSeparator(), Settings,
+            UpdateAction, new ToolStripSeparator(), ToggleOverlay, new ToolStripSeparator(), Quit });
+        Appearance = new SettingsSection(SettingsModel, "外觀");
+        Lyrics = new SettingsSection(SettingsModel, "歌詞");
+        Players = new SettingsSection(SettingsModel, "播放器");
+        General = new SettingsSection(SettingsModel, "一般");
         SetStatus(null, null, "等待 Spotify 或 YouTube Music 播放");
     }
 
@@ -35,7 +43,7 @@ internal sealed class TrayMenu : ContextMenuStrip
     {
         get
         {
-            foreach (ToolStripItem item in Settings.DropDownItems)
+            foreach (ToolStripItem item in SettingsModel.DropDownItems)
                 if (item is ToolStripMenuItem) yield return (ToolStripMenuItem)item;
         }
     }
@@ -63,7 +71,7 @@ internal sealed class TrayMenu : ContextMenuStrip
         if (theme != null && theme.Dpi == dpi) return;
         MenuRenderer previous = theme;
         theme = new MenuRenderer(dpi);
-        theme.Style(this, 168);
+        theme.Style(this, 204);
         if (previous != null) previous.Dispose();
     }
 
@@ -124,7 +132,7 @@ internal sealed class TrayMenu : ContextMenuStrip
         private static readonly Color Caption = Color.FromArgb(30, 215, 96);
         private const TextFormatFlags Line = TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-        private readonly Font normal, bold, small;
+        private readonly Font normal, bold, small, icons;
         internal readonly int Dpi;
 
         internal MenuRenderer(int dpi)
@@ -133,6 +141,7 @@ internal sealed class TrayMenu : ContextMenuStrip
             normal = new Font("Microsoft JhengHei UI", Px(12), FontStyle.Regular, GraphicsUnit.Pixel);
             bold = new Font(normal, FontStyle.Bold);
             small = new Font(normal.FontFamily, Px(11), FontStyle.Regular, GraphicsUnit.Pixel);
+            if (SettingsWindow.IconFont != null) icons = new Font(SettingsWindow.IconFont, Px(12), FontStyle.Regular, GraphicsUnit.Pixel);
         }
 
         private int Px(int value) { return (value * Dpi + 48) / 96; }
@@ -196,8 +205,16 @@ internal sealed class TrayMenu : ContextMenuStrip
             }
             var command = (ToolStripMenuItem)item;
             if (command.Checked || command.HasDropDownItems) width -= Px(16);
-            TextRenderer.DrawText(e.Graphics, command.Text, normal, new Rectangle(inset, 0, width, item.Height),
-                item.Enabled ? Ink : Muted, Line);
+            string glyph = command.Tag as string;
+            if (glyph != null && icons != null)
+            {
+                TextRenderer.DrawText(e.Graphics, glyph, icons, new Rectangle(inset, 0, Px(20), item.Height), Muted, Line);
+                inset += Px(28);
+                width -= Px(28);
+            }
+            // A pending update is highlighted.
+            Color ink = !item.Enabled ? Muted : command.Name == "Highlight" ? Color.FromArgb(30, 215, 96) : Ink;
+            TextRenderer.DrawText(e.Graphics, command.Text, normal, new Rectangle(inset, 0, width, item.Height), ink, Line);
             if (!command.Checked) return;
             int x = e.ToolStrip.Width - Px(19), y = item.Height / 2;
             using (var pen = new Pen(Ink, 1.4f * Dpi / 96))
@@ -232,6 +249,7 @@ internal sealed class TrayMenu : ContextMenuStrip
             normal.Dispose();
             bold.Dispose();
             small.Dispose();
+            if (icons != null) icons.Dispose();
         }
     }
 }

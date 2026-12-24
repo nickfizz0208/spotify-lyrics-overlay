@@ -50,10 +50,10 @@ internal sealed class DesktopUpdates : IDisposable
         };
         startup.Click += delegate { ToggleStartup(); };
         tray.BalloonTipClicked += ShowNotification;
-        menu.Settings.DropDownOpening += delegate { RefreshStartup(); };
+        menu.SettingsOpening += RefreshStartup;
         menu.General.Add(auto);
         menu.General.Add(startup);
-        menu.Settings.DropDownItems.Add("關於", null, delegate { ShowAbout(); });
+        menu.SettingsModel.DropDownItems.Add("關於", null, delegate { ShowAbout(); });
         poll.Tick += async delegate { await Check(false); };
         quiet.Tick += delegate { NotifyWhenQuiet(); };
     }
@@ -167,6 +167,7 @@ internal sealed class DesktopUpdates : IDisposable
     {
         pending = release;
         menu.UpdateAction.Text = release == null ? "檢查更新" : "立即更新  " + release.Tag;
+        menu.UpdateAction.Name = release == null ? "" : "Highlight";
         menu.UpdateAction.ToolTipText = release == null ? "" : "查看 " + release.Tag + " 的更新內容";
         tray.Text = release == null ? trayText : trayText + " · 有新版本 " + release.Tag;
         if (release == null) quiet.Stop();

@@ -114,8 +114,11 @@ internal sealed class Overlay : Form
         Location = new Point(work.Right - Width - 22, work.Bottom - Height - 26);
         LoadSettings();
 
-        var toggle = new ToolStripMenuItem("隱藏浮窗", null, delegate { ToggleVisibility(); });
-        menu.OverlayControls.DropDownItems.Add(toggle);
+        var toggle = menu.ToggleOverlay;
+        toggle.Click += delegate { ToggleVisibility(); };
+        menu.NextVersion.Click += delegate { NextLyricVersion(); };
+        menu.SearchLyrics.Click += delegate { SearchLyrics(); };
+        menu.Settings.Click += delegate { OpenSettings(); };
         menu.OverlayControls.DropDownItems.Add("移動／調整大小", null, delegate { PlaceOverlay(); });
         menu.OverlayControls.DropDownItems.Add("為目前歌曲匯入 LRC", null, delegate { ImportLyrics(); });
         menu.OverlayControls.DropDownItems.Add(new ToolStripMenuItem("歌詞提早 0.5 秒", null,
@@ -201,7 +204,7 @@ internal sealed class Overlay : Form
                 MessageBox.Show("缺少譯文時，會把線上歌詞送到 Google 翻譯。匯入的 LRC 不會送出。要開啟嗎？",
                     "線上翻譯", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
         menu.Lyrics.Add(translationMenu);
-        menu.Settings.DropDownItems.Add("使用說明", null, delegate { ShowHelp(); });
+        menu.SettingsModel.DropDownItems.Add("使用說明", null, delegate { ShowHelp(); });
         menu.Resync.Click += delegate { ResyncLyrics(); };
         menu.Quit.Click += delegate { Close(); };
         menu.Opening += delegate
@@ -494,7 +497,36 @@ internal sealed class Overlay : Form
             Math.Abs(value).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " 秒";
     }
 
-    private void NextLyricVersion()
+    private SettingsWindow settingsWindow;
+
+    // One settings window at a time; a second request brings it to the front.
+    internal SettingsWindow OpenSettings()
+    {
+        if (settingsWindow == null || settingsWindow.IsDisposed)
+        {
+            settingsWindow = new SettingsWindow(menu, this, syncedLyrics);
+            settingsWindow.FormClosed += delegate { settingsWindow = null; };
+        }
+        if (testSource == IntPtr.Zero || !settingsWindow.Visible) settingsWindow.Show();
+        if (settingsWindow.WindowState == FormWindowState.Minimized) settingsWindow.WindowState = FormWindowState.Normal;
+        settingsWindow.Activate();
+        return settingsWindow;
+    }
+
+    internal void ToggleOverlay() { ToggleVisibility(); }
+
+    // A still preview with the current size, shadow, colour and opacity.
+    internal Bitmap PreviewImage(Size size, Color background)
+    {
+        float scale = TextScales[textSize];
+        Bitmap frame = syncedLyrics.HasLyrics && syncedLyrics.LineIndex != SyncedLyrics.Hidden ? syncedLyrics.Render(size, scale) : null;
+        if (frame == null) frame = syncedLyrics.RenderPreview(size, scale);
+        using (frame)
+            return LyricsFrame.Compose(frame, size, scale, shadowStyle == 1, TextColors[textColor], TextOpacities[textOpacity],
+                background, syncedLyrics.Centered);
+    }
+
+    internal void NextLyricVersion()
     {
         if (!syncedLyrics.HasTrack) { Hint("換一個歌詞版本", "請先播放歌曲。"); return; }
         if (!syncedLyrics.NextVersion()) { Hint("換一個歌詞版本", "這首歌使用你匯入的 LRC，不會換成線上版本。"); return; }
@@ -503,7 +535,7 @@ internal sealed class Overlay : Form
         UpdateOverlay();
     }
 
-    private void SearchLyrics()
+    internal void SearchLyrics()
     {
         if (!syncedLyrics.HasTrack) { Hint("手動搜尋歌詞", "請先播放歌曲。"); return; }
         string[] terms = syncedLyrics.SearchTerms();
@@ -570,7 +602,7 @@ internal sealed class Overlay : Form
         timer.Interval = delay;
     }
 
-    private void ImportLyrics()
+    internal void ImportLyrics()
     {
         if (!syncedLyrics.HasTrack)
         {
