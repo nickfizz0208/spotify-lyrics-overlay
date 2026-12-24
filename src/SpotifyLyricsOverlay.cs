@@ -157,6 +157,15 @@ internal sealed class Overlay : Form
             UpdateOverlay();
         };
         menu.Settings.DropDownItems.Add(browsers);
+        var videos = new ToolStripMenuItem("影片播放時自動隱藏") { Checked = syncedLyrics.HideDuringVideo, CheckOnClick = true,
+            ToolTipText = "瀏覽器正在播放影片（例如 YouTube）時暫時隱藏歌詞，影片暫停後自動恢復。" };
+        videos.Click += delegate
+        {
+            syncedLyrics.HideDuringVideo = videos.Checked;
+            SaveAppearance();
+            UpdateSyncedFrame();
+        };
+        menu.Settings.DropDownItems.Add(videos);
         menu.Settings.DropDownItems.Add(AppearanceMenu("歌詞來源", SyncedLyrics.Providers, syncedLyrics.Provider, value =>
         {
             syncedLyrics.Provider = value;
@@ -259,6 +268,7 @@ internal sealed class Overlay : Form
                 syncedLyrics.Karaoke = !object.Equals(key.GetValue("Karaoke"), 0);
                 syncedLyrics.Centered = !object.Equals(key.GetValue("LyricAlignment"), 0);
                 syncedLyrics.IncludeBrowsers = object.Equals(key.GetValue("IncludeBrowsers"), 1);
+                syncedLyrics.HideDuringVideo = object.Equals(key.GetValue("HideDuringVideo"), 1);
                 int provider = key.GetValue("LyricProvider") as int? ?? 0;
                 int translation = key.GetValue("Translation") as int? ?? SyncedLyrics.ExistingTranslation;
                 if (provider >= 0 && provider < SyncedLyrics.Providers.Length) syncedLyrics.Provider = provider;
@@ -317,6 +327,7 @@ internal sealed class Overlay : Form
                 key.SetValue("Karaoke", syncedLyrics.Karaoke ? 1 : 0);
                 key.SetValue("LyricAlignment", syncedLyrics.Centered ? 1 : 0);
                 key.SetValue("IncludeBrowsers", syncedLyrics.IncludeBrowsers ? 1 : 0);
+                key.SetValue("HideDuringVideo", syncedLyrics.HideDuringVideo ? 1 : 0);
                 key.SetValue("LyricProvider", syncedLyrics.Provider);
                 key.SetValue("Translation", syncedLyrics.Translation);
                 key.SetValue("TextSize", textSize);
@@ -500,7 +511,8 @@ internal sealed class Overlay : Form
         if (menu.Visible) UpdateTrayStatus();
         if (!Visible || adjusting) return;
         bool changedTrack = shownSyncedTrack != syncedLyrics.Lines;
-        int line = syncedLyrics.LineIndex;
+        // While a video plays, present the lyrics as hidden so they fade out and back in.
+        int line = syncedLyrics.Suppressed ? SyncedLyrics.Hidden : syncedLyrics.LineIndex;
         if (!changedTrack && line == shownSyncedLine && shownTranslation == syncedLyrics.CurrentTranslation &&
             shownWords == syncedLyrics.CurrentWords)
         {
@@ -518,7 +530,7 @@ internal sealed class Overlay : Form
         shownSyncedLine = line;
         shownTranslation = syncedLyrics.CurrentTranslation;
         shownWords = syncedLyrics.CurrentWords;
-        Bitmap frame = syncedLyrics.Render(ClientSize, TextScales[textSize]);
+        Bitmap frame = line == SyncedLyrics.Hidden ? null : syncedLyrics.Render(ClientSize, TextScales[textSize]);
         if (refreshDuringSlide && frame != null)
         {
             // A late translation or word timing update only changes the destination.

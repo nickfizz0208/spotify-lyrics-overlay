@@ -628,6 +628,7 @@ internal static partial class OverlayUpdateTests
         CheckLineWrap();
         CheckWrappedRender();
         CheckFiveRows();
+        CheckVideoHiding();
         CheckPlayers();
         CheckAlignment();
         CheckPlacement();

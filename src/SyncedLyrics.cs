@@ -73,6 +73,7 @@ internal sealed partial class SyncedLyrics
             if (timeline.Waiting) return "已偵測到換歌，等待新曲的播放進度…";
             if (!HasTrack) return IdleStatus;
             if (!playing) return "播放已暫停";
+            if (Suppressed) return "影片播放中，歌詞暫時隱藏";
             if (HasLyrics)
             {
                 if (latestTrack.Estimated) return "暫用估計進度，等待 Spotify 校正";
@@ -202,6 +203,7 @@ internal sealed partial class SyncedLyrics
             return;
         }
         finally { pending = false; }
+        SetVideoPlaying(videoSeen);
         if (!reconnect) await ApplyTrack(track);
     }
 

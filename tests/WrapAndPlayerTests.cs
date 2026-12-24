@@ -172,6 +172,42 @@ internal static partial class OverlayUpdateTests
         Assert(engine.RowCount == 3, "unsupported row counts fall back to three");
     }
 
+    private static void CheckVideoHiding()
+    {
+        const string app = "Chrome._crx_cinhimbnkkghhklpknlkffjgod";
+        Assert(SyncedLyrics.IsCompetingVideo("Chrome", true, app) && SyncedLyrics.IsCompetingVideo("MSEdge", true, "Spotify.exe"),
+            "a playing browser tab next to the music counts as a video");
+        Assert(!SyncedLyrics.IsCompetingVideo("Chrome", false, app) && !SyncedLyrics.IsCompetingVideo("Chrome", true, "Chrome") &&
+            !SyncedLyrics.IsCompetingVideo(app, true, "Spotify.exe") && !SyncedLyrics.IsCompetingVideo("Spotify.exe", true, app) &&
+            !SyncedLyrics.IsCompetingVideo("com.riotgames.RiotGames.RiotClient", true, app),
+            "paused tabs, the followed tab itself, music apps and other programs never hide the lyrics");
+        RunWindowsForms(async delegate
+        {
+            var source = new SyncedLyrics((track, token) => SyncedLyrics.Parse("[00:00]Lyrics\n[00:30]Next"), key => null);
+            using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
+            {
+                overlay.Bounds = new Rectangle(60, 120, 480, 220);
+                overlay.Show();
+                try
+                {
+                    await source.ApplyTrack(Sample("Video", 1, DateTimeOffset.UtcNow, 60));
+                    await WaitForFrame(overlay, true, "show lyrics before a video starts");
+                    source.SetVideoPlaying(true);
+                    await WaitForFrame(overlay, true, "keep the lyrics while the setting is off");
+                    source.HideDuringVideo = true;
+                    source.SetVideoPlaying(false);
+                    source.SetVideoPlaying(true);
+                    await WaitForFrame(overlay, false, "fade the lyrics out while a video plays");
+                    Assert(source.Suppressed && source.Status.Contains("影片") && source.Lines != null && source.LineIndex == 0,
+                        "explain the hidden lyrics and keep them loaded at the same line");
+                    source.SetVideoPlaying(false);
+                    await WaitForFrame(overlay, true, "bring the lyrics back when the video stops");
+                }
+                finally { overlay.Close(); }
+            }
+        });
+    }
+
     private static void CheckPlayers()
     {
         Assert(SyncedLyrics.PlayerKind("Spotify.exe", false) == SyncedLyrics.SpotifyPlayer &&

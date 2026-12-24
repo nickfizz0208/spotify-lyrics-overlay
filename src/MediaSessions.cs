@@ -27,6 +27,26 @@ internal sealed partial class SyncedLyrics
 
     // Off by default: an ordinary browser tab may be any video, not a song.
     internal bool IncludeBrowsers;
+    // Optional: fade the lyrics out while a browser tab plays a video next to the music.
+    internal bool HideDuringVideo;
+    private volatile bool videoSeen;
+    private bool videoPlaying;
+    internal bool Suppressed { get { return HideDuringVideo && videoPlaying; } }
+
+    // A playing browser session that is not the one whose lyrics are shown.
+    // Installed music apps such as the YouTube Music PWA never count as video.
+    internal static bool IsCompetingVideo(string app, bool playing, string followed)
+    {
+        return playing && !string.Equals(app, followed, StringComparison.Ordinal) &&
+            PlayerKind(app, true) == BrowserPlayer;
+    }
+
+    internal void SetVideoPlaying(bool value)
+    {
+        if (videoPlaying == value) return;
+        videoPlaying = value;
+        Notify();
+    }
     private volatile string followedApp;
     internal int Player { get { return latestTrack == null ? NoPlayer : latestTrack.Player; } }
     internal static readonly string[] PlayerNames = { "Spotify", "YouTube Music", "瀏覽器" };
@@ -109,6 +129,19 @@ internal sealed partial class SyncedLyrics
         GlobalSystemMediaTransportControlsSessionPlaybackInfo playback;
         int player;
         var session = SelectSession(manager, IncludeBrowsers, null, out playback, out player);
+        string followed = session == null ? null : session.SourceAppUserModelId;
+        bool video = false;
+        foreach (var other in manager.GetSessions())
+        {
+            var info = other.GetPlaybackInfo();
+            if (info != null && IsCompetingVideo(other.SourceAppUserModelId,
+                info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing, followed))
+            {
+                video = true;
+                break;
+            }
+        }
+        videoSeen = video;
         if (session == null) { followedApp = null; return null; }
         var properties = Await(session.TryGetMediaPropertiesAsync());
         var timeline = session.GetTimelineProperties();
