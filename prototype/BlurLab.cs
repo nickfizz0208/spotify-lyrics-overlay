@@ -74,11 +74,11 @@ internal sealed class BlurLab : Form
     [DllImport("user32.dll")] private static extern bool SetWindowCompositionAttribute(IntPtr window, ref AccentData data);
 
     // Experimental Win32 host backdrop opt-in. A successful call alone is insufficient.
-    private unsafe bool EnableHost()
+    private static unsafe bool EnableHost(IntPtr window)
     {
         var policy = new Policy { State = 5 };
         var data = new AccentData { Attribute = 19, Data = (IntPtr)(&policy), Length = (UIntPtr)sizeof(Policy) };
-        try { return SetWindowCompositionAttribute(Handle, ref data); }
+        try { return SetWindowCompositionAttribute(window, ref data); }
         catch (EntryPointNotFoundException) { return false; }
     }
 
@@ -161,6 +161,8 @@ internal sealed class BlurLab : Form
         base.OnShown(e);
         try
         {
+            try { Console.WriteLine("PROBE advanced effects " + new Windows.UI.ViewManagement.UISettings().AdvancedEffectsEnabled); }
+            catch (Exception ex) { Console.WriteLine("PROBE advanced effects unavailable " + ex.GetType().Name); }
             bool available = SettingsGlass.Available();
             Console.WriteLine("PROBE acrylic eligible {0}", available);
             if (available)
@@ -178,6 +180,8 @@ internal sealed class BlurLab : Form
             {
                 labels.Hide();
                 Hide();
+                if (target != null && backdrop != null && brushes.All(b => b != null))
+                    await DirectTest(Owner);
                 await CaptionTest(Owner);
                 Close();
             }
@@ -307,14 +311,15 @@ internal sealed class BlurLab : Form
         }
     }
 
-    private async Task<bool> Sweep(string route, CompositionBrush source)
+    private async Task<bool> Sweep(string route, CompositionBrush source, bool withLabels = true)
     {
         foreach (var brush in brushes) brush.SetSourceParameter("Backdrop", source);
         double previous = double.MaxValue;
         bool distinct = true;
         for (int i = 0; i < brushes.Length; i++)
         {
-            SelectLevel(i);
+            if (withLabels) SelectLevel(i);
+            else sprite.Brush = brushes[i];
             double sd = await Pattern(route + " level " + (i + 1));
             distinct &= previous - sd > 1 && (i != 0 || sd > 3);
             previous = sd;
@@ -368,6 +373,65 @@ internal sealed class BlurLab : Form
         }
     }
 
+    // Test the same host input with no WinForms backing surface, no extended
+    // frame and no tint. Keep the probe behind the original client coordinates.
+    private sealed class DirectWindow : Form
+    {
+        protected override CreateParams CreateParams
+        {
+            get { var p = base.CreateParams; p.ExStyle |= 0x00200000; return p; } // WS_EX_NOREDIRECTIONBITMAP
+        }
+        protected override void OnPaintBackground(PaintEventArgs e) { }
+        protected override void OnPaint(PaintEventArgs e) { }
+    }
+
+    private async Task DirectTest(Form pattern)
+    {
+        double baseline = await Pattern("exposed stripes");
+        using (var window = new DirectWindow { FormBorderStyle = FormBorderStyle.None,
+            StartPosition = FormStartPosition.Manual, Bounds = RectangleToScreen(ClientRectangle) })
+        {
+            int on = 1;
+            int hr = DwmSetWindowAttribute(window.Handle, 17, ref on, 4);
+            Console.WriteLine("PROBE direct host flag 0x{0:X8}", hr);
+            using (var direct = ((IDesktop)(object)compositor).CreateDesktopWindowTarget(window.Handle, false))
+            using (var input = compositor.CreateHostBackdropBrush())
+            using (var marker = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(255, 0, 173, 0)))
+            {
+                window.Show(pattern);
+                sprite.Brush = marker;
+                direct.Root = sprite;
+                try
+                {
+                    await Pattern("direct marker G=173");
+                    sprite.Brush = input;
+                    double raw = await Pattern("direct unfiltered");
+                    if (raw < 1)
+                    {
+                        Console.WriteLine("PROBE direct host policy " + EnableHost(window.Handle));
+                        raw = await Pattern("direct policy");
+                    }
+                    foreach (var color in new[] { Color.Black, Color.White, Color.Black })
+                    {
+                        pattern.Tag = color;
+                        pattern.Refresh();
+                        await Pattern("direct behind " + color.Name);
+                    }
+                    pattern.Tag = null;
+                    pattern.Refresh();
+                    bool ok = await Sweep("direct", input, false) && baseline > 40 && raw > 3;
+                    Console.WriteLine("PROBE direct result " + (ok ? "distinct" : "NOT verified"));
+                }
+                finally
+                {
+                    direct.Root = null;
+                    sprite.Brush = null;
+                    foreach (var brush in brushes) brush.SetSourceParameter("Backdrop", backdrop);
+                }
+            }
+        }
+    }
+
     private async Task Measure()
     {
         bool separated = false;
@@ -378,7 +442,7 @@ internal sealed class BlurLab : Form
             double raw = await Pattern("desktop unfiltered");
             if (raw < 1)
             {
-                Console.WriteLine("PROBE host policy " + EnableHost());
+                Console.WriteLine("PROBE host policy " + EnableHost(Handle));
                 raw = await Pattern("desktop host policy");
             }
             separated = await Sweep("desktop", backdrop) && raw > 3;
