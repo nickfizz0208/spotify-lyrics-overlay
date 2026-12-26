@@ -797,7 +797,7 @@ internal static partial class OverlayUpdateTests
                 menu.SetStatus("忘れられないの", "魚韻", "背景歌詞同步中");
                 menu.Show(new System.Drawing.Point(30, 30));
                 await Task.Delay(50);
-                Assert(menu.Visible && !menu.ShowImageMargin && menu.Items.Count == 11 &&
+                Assert(menu.Visible && !menu.ShowImageMargin && menu.Items.Count == 13 && menu.Items.Contains(menu.MoveLyrics) && menu.Items.Contains(menu.LockEdit) &&
                     menu.Items[0].ToolTipText.Contains("魚韻") && menu.Items[0].Text == "忘れられないの",
                     "a compact tray menu opens with a two-line song header and the frequent actions");
                 Assert(menu.Quit.Text.Contains("v" + OverlayRelease.CurrentVersion) &&

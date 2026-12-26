@@ -64,6 +64,7 @@ using System.Reflection;
         'src\UpdateUi.cs'
         'src\TrayMenu.cs'
         'src\HelpUi.cs'
+        'src\Shortcuts.cs'
         'src\SearchUi.cs'
         'src\SettingsUi.cs'
         'src\SettingsGlass.cs'

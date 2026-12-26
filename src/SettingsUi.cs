@@ -248,6 +248,43 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         else ShowCategory(CurrentCategory);
     }
 
+    internal void RefreshLock()
+    {
+        if (search.Text.Trim().Length > 0) ShowSearch(search.Text.Trim());
+        else if (CurrentCategory == 3 || CurrentCategory == 5) ShowCategory(CurrentCategory);
+    }
+
+    private void ConfigureShortcut(int action)
+    {
+        using (var editor = new ShortcutDialog(overlay, action))
+            if (editor.ShowDialog(this) == DialogResult.OK) RefreshLock();
+    }
+
+    private Card ShortcutCard()
+    {
+        var card = new Card();
+        for (int i = 1; i <= ShortcutMap.Lock; i++)
+        {
+            int action = i;
+            var button = new FlatButton(overlay.Shortcuts.Describe(action), false, delegate { ConfigureShortcut(action); });
+            button.AccessibleName = "修改" + ShortcutMap.Titles[action];
+            card.AddRow(new Row(ShortcutMap.Titles[action], action == ShortcutMap.Edit ? "全螢幕時放行滑鼠按鍵" : null, button));
+        }
+        return card;
+    }
+
+    private Card LockCard()
+    {
+        var card = new Card();
+        card.AddRow(new Row("鎖定字幕編輯", "只鎖定調整工具列，歌詞和播放控制照常",
+            new ToggleSwitch(overlay.Shortcuts.Locked, on =>
+            {
+                if (on != overlay.Shortcuts.Locked) overlay.ToggleEditLock();
+                return overlay.Shortcuts.Locked;
+            })));
+        return card;
+    }
+
     internal void ShowCategory(int index)
     {
         if (index != CurrentCategory) scroll = 0;
@@ -277,15 +314,17 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 blocks.Add(SettingsCard(menu.Players.Items));
                 break;
             case 3:
-                blocks.Add(Heading("浮窗", "浮窗的位置、大小與顯示。也可以在歌詞上按滑鼠中鍵調整。"));
+                blocks.Add(Heading("浮窗", "調整快捷鍵　" + overlay.Shortcuts.Describe(ShortcutMap.Edit)));
+                blocks.Add(LockCard());
                 var window = new Card();
-                window.AddRow(new Row("顯示浮窗", "也可以按 Ctrl + Alt + L", new ToggleSwitch(overlay.Visible, on =>
+                window.AddRow(new Row("顯示浮窗", overlay.Shortcuts.Describe(1), new ToggleSwitch(overlay.Visible, on =>
                 {
                     if (on != overlay.Visible) overlay.ToggleOverlay();
                     return overlay.Visible;
                 })));
                 window.AddRow(new Row("移動／調整大小", "拖曳移動、拉邊框縮放，也能切換對齊、行數和翻譯",
-                    new FlatButton("開啟調整", false, delegate { overlay.PlaceOverlay(); })));
+                    new FlatButton(overlay.Shortcuts.Locked ? "已鎖定" : "開啟調整", false,
+                        delegate { overlay.PlaceOverlay(); }) { Enabled = !overlay.Shortcuts.Locked }));
                 blocks.Add(window);
                 break;
             case 4:
@@ -293,8 +332,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 blocks.Add(SettingsCard(menu.General.Items));
                 break;
             case 5:
-                blocks.Add(Heading("快捷鍵", "在任何程式裡都能用的按鍵和滑鼠操作。"));
-                foreach (string[] section in HelpDialog.Sections)
+                blocks.Add(Heading("快捷鍵", "點選右側按鍵即可更改或停用。鎖定只限制字幕編輯。"));
+                blocks.Add(ShortcutCard());
+                foreach (string[] section in HelpDialog.FixedSections)
                 {
                     blocks.Add(SectionTitle(section[0]));
                     var keys = new Card();
@@ -315,7 +355,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 })));
                 about.AddRow(new Row("使用說明", "快捷鍵表與完整說明", new FlatButton("打開", false, delegate
                 {
-                    using (var help = new HelpDialog()) help.ShowDialog(this);
+                    using (var help = new HelpDialog(overlay.Shortcuts)) help.ShowDialog(this);
                 })));
                 blocks.Add(about);
                 break;
@@ -335,8 +375,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             (Hints.ContainsKey(item.Text) && Hints[item.Text].IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
-        var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
+        bool lockResult = "鎖定字幕編輯".Contains(query);
+        bool shortcutResult = "快捷鍵".Contains(query);
+        var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
         if (found.Count > 0) blocks.Add(SettingsCard(found));
+        if (lockResult) blocks.Add(LockCard());
+        if (shortcutResult) blocks.Add(ShortcutCard());
         Place(blocks);
         content.ResumeLayout(true);
     }
@@ -510,7 +554,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string detail = lyrics.HasTrack ? lyrics.Status + (lyrics.HasLyrics ? " · " + lyrics.Lines.Count(l => l.Text.Length > 0) +
             " 句，" + lyrics.Lines.Count(l => l.Words != null) + " 句逐字，" + lyrics.Lines.Count(l => l.Chinese != null) + " 句譯文" : "") : "播放歌曲後可以調整這首歌";
         card.AddRow(new Row(title, detail, new FlatButton("換一個歌詞版本", false, delegate { overlay.NextLyricVersion(); ShowCategory(1); })));
-        card.AddRow(new Row("歌詞時間", "Ctrl + Alt + [ ／ ] 也可以調整", new OffsetControl(lyrics, overlay)));
+        card.AddRow(new Row("歌詞時間", overlay.Shortcuts.Describe(5) + " ／ " + overlay.Shortcuts.Describe(6), new OffsetControl(lyrics, overlay)));
         card.AddRow(new Row("找不到或抓錯歌詞", "用曲庫的寫法重新搜尋，或匯入自己的 LRC", new ButtonPair(
             new FlatButton("手動搜尋", false, delegate { overlay.SearchLyrics(); ShowCategory(1); }),
             new FlatButton("匯入 LRC", false, delegate { overlay.ImportLyrics(); ShowCategory(1); }))));
@@ -857,7 +901,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rounded(g, new RectangleF(0, 0, Width - 1, Height - 1), InnerRadius,
                 primary ? (over ? Color.FromArgb(70, 230, 130) : Green) : (over ? Color.FromArgb(66, 66, 74) : Raised));
-            SettingsGlass.DrawText(g, Text, Font, ClientRectangle, primary ? Color.Black : Ink,
+            SettingsGlass.DrawText(g, Text, Font, ClientRectangle, !Enabled ? Muted : primary ? Color.Black : Ink,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
     }
