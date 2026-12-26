@@ -64,7 +64,7 @@ internal sealed partial class SyncedLyrics
     internal SyncedLyrics(Func<Track, CancellationToken, List<Line>> download = null,
         Func<string, List<Line>> readLocal = null)
     {
-        this.download = download ?? (Func<Track, CancellationToken, List<Line>>)Fetch;
+        this.download = download;
         // Engines with injected sources (tests) keep the disk out of the picture.
         UseDisk = download == null;
         this.readLocal = readLocal ?? (Func<string, List<Line>>)ReadLocal;
@@ -293,7 +293,21 @@ internal sealed partial class SyncedLyrics
                         retryAfter = serviceRetryAfter;
                         return;
                     }
-                    lyrics = await Task.Run(() => download(query, token), token);
+                    // Post only snapshots to the UI. Remember keeps the next player poll
+                    // from clearing them. CancelLookup evicts unfinished entries.
+                    bool accepting = true;
+                    IProgress<List<Line>> preview = new Progress<List<Line>>(rows =>
+                    {
+                        if (!accepting || lookup != request || latestTrack == null || latestTrack.Key != key) return;
+                        Remember(key, rows, DateTime.UtcNow);
+                        SetTrack(latestTrack, rows);
+                    });
+                    try
+                    {
+                        lyrics = await Task.Run(() => download != null ? download(query, token) :
+                            Fetch(query, token, preview.Report), token);
+                    }
+                    finally { accepting = false; }
                 }
                 finally { networkSlots.Release(); }
             }

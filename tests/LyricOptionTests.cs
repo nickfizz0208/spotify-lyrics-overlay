@@ -56,6 +56,7 @@ internal static partial class OverlayUpdateTests
         Assert(qq[0].Chinese == null && qq[1].Chinese == "音樂",
             "QQ lyrics decode and convert unambiguous characters to Traditional Chinese (" + qq[1].Chinese + ")");
         calls = 0;
+        bool early = false;
         var kugou = SyncedLyrics.ProviderLyrics(SyncedLyrics.Kugou, track, token, (url, ct, referer, body) =>
         {
             if (++calls == 1) return Payload(new { data = new { info = new[] {
@@ -63,12 +64,41 @@ internal static partial class OverlayUpdateTests
             } } });
             if (calls == 2) return Payload(new { candidates = new[] { new { id = "2", accesskey = "fixture" } } });
             if (url.Contains("fmt=krc"))
+            {
+                Assert(early, "validated Kugou originals appear before the KRC request");
                 return Payload(new { content = Convert.ToBase64String(EncodeKrc("[5000,1000]<0,400,0>Wor<400,600,0>ld")) });
+            }
             return Payload(new { content = Encoded(original) });
-        });
+        }, 0, lines => early = lines.Count == 2 && lines[1].Text == "World" && lines[1].Words == null);
         Assert(kugou.Count == 2 && kugou[1].Text == "World" && kugou[1].Chinese == null, "Kugou returns timed originals");
         Assert(kugou[1].Words != null && kugou[1].Words.Length == 2 && Math.Abs(kugou[1].Words[1].Start - 5.4) < 0.001 &&
             kugou[0].Words == null, "Kugou KRC adds word timing from the same recording");
+        using (var ready = new ManualResetEventSlim())
+        {
+            int requests = 0;
+            bool sawBackup = false;
+            var result = SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, token, (id, ct) =>
+            {
+                Interlocked.Increment(ref requests);
+                if (id == SyncedLyrics.Kugou)
+                {
+                    sawBackup = ready.Wait(5000);
+                    return kugou;
+                }
+                return netease;
+            }, (id, rows) => { if (id == SyncedLyrics.NetEase && rows == netease) ready.Set(); }, 10);
+            Assert(sawBackup && requests == 2 && result == kugou,
+                "slow Kugou allows an early NetEase frame without changing final priority");
+        }
+        int hits = 0;
+        bool originalShown = false;
+        var translatedChoice = SyncedLyrics.FastSelection(SyncedLyrics.ExistingTranslation, token, (id, ct) =>
+        {
+            Interlocked.Increment(ref hits);
+            if (id == SyncedLyrics.Kugou) return kugou;
+            return originalShown ? qq : null;
+        }, (id, rows) => { if (rows == kugou) originalShown = true; }, 5000);
+        Assert(translatedChoice == qq && hits == 2, "original appears before translation search and fast matches stop lookahead");
         var log = new List<int>();
         var choice = SyncedLyrics.SelectLyrics(0, SyncedLyrics.OriginalOnly, id =>
         {
