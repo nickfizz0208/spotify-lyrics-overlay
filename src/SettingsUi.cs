@@ -101,17 +101,16 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         var sidebar = new GlassPanel { Dock = DockStyle.Left, Width = 216, BackColor = Surface };
         var sideCard = new RoundPanel { Fill = Side };
         sidebar.Controls.Add(sideCard);
-        var field = Color.FromArgb(42, 42, 47);
-        var searchBox = new RoundPanel { Fill = field, BackColor = Side, Radius = InnerRadius };
+        var searchBox = new RoundPanel { Fill = Side, BackColor = Side, Radius = InnerRadius };
         search = new SearchField
         {
-            BorderStyle = BorderStyle.None, BackColor = field,
+            BorderStyle = BorderStyle.None, BackColor = Side,
             ForeColor = Ink, Font = new Font(FontName, 10), Text = "",
         };
         var lens = new GlassLabel
         {
             Text = IconFont != null ? "\uE721" : "", Font = new Font(IconFont ?? FontName, 9.5f), ForeColor = Muted,
-            BackColor = field, TextAlign = ContentAlignment.MiddleCenter,
+            BackColor = Side, TextAlign = ContentAlignment.MiddleCenter,
         };
         lens.Click += delegate { search.Focus(); };
         searchBox.Controls.Add(lens);
@@ -172,7 +171,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             base.WndProc(ref m);
             if (m.Msg != 0x000F || TextLength != 0 || !IsHandleCreated || IsDisposed) return;
             using (var g = Graphics.FromHwnd(Handle))
-                SettingsGlass.DrawInk(g, "搜尋設定", Font, ClientRectangle, Cue, TextFormatFlags.VerticalCenter);
+            using (var args = new PaintEventArgs(g, ClientRectangle))
+                SettingsGlass.Paint(this, args, delegate(PaintEventArgs paint)
+                {
+                    paint.Graphics.Clear(SettingsGlass.Fill(paint.Graphics, BackColor));
+                    SettingsGlass.DrawInk(paint.Graphics, "搜尋設定", Font, ClientRectangle, Cue, TextFormatFlags.VerticalCenter);
+                });
         }
         protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
     }
@@ -605,7 +609,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             e.Graphics.Clear(SettingsGlass.Fill(e.Graphics, BackColor));
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rounded(e.Graphics, new RectangleF(0, 0, Width - 1, Height - 1), Radius, Fill);
+            // Painting the same translucent colour twice would darken the search strip.
+            if (Fill != BackColor)
+                Rounded(e.Graphics, new RectangleF(0, 0, Width - 1, Height - 1), Radius, Fill);
             if (Border != Color.Empty)
                 CardEdge(e.Graphics, new RectangleF(0.5f, 0.5f, Width - 2, Height - 2), Radius, Border);
         }

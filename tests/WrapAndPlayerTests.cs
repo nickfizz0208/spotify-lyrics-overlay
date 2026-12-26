@@ -894,7 +894,12 @@ internal static partial class OverlayUpdateTests
                 window.ShowSearch("毛玻璃");
                 Assert(!Descendants(window.Content).OfType<SettingsWindow.Row>().Any(), "no manual glass setting");
                 var field = Descendants(window).OfType<SettingsWindow.SearchField>().Single();
-                Assert(SettingsWindow.SearchField.Cue.GetBrightness() > SettingsWindow.Muted.GetBrightness() &&
+                var strip = (SettingsWindow.RoundPanel)field.Parent;
+                Assert(strip.Fill == SettingsWindow.Side && strip.BackColor == SettingsWindow.Side &&
+                    strip.Border.IsEmpty && strip.Controls.Cast<System.Windows.Forms.Control>().All(c => c.BackColor == SettingsWindow.Side) &&
+                    field.BorderStyle == System.Windows.Forms.BorderStyle.None, "search field and lens share the borderless sidebar background");
+                Assert(SettingsWindow.SearchField.Cue == Color.FromArgb(207, 210, 218) &&
+                    SettingsWindow.SearchField.Cue.GetBrightness() > SettingsWindow.Muted.GetBrightness() &&
                     field.TextLength == 0, "brighter hint is separate from search input");
                 field.Text = "透明度";
                 Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Count() == 2, "both opacity controls searchable");
