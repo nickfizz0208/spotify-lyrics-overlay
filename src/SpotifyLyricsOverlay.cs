@@ -117,6 +117,7 @@ internal sealed class Overlay : Form
     internal Overlay(IntPtr testSource, string[] args, SyncedLyrics source = null)
     {
         this.testSource = testSource;
+        UseSettingsGlass = true;
         syncedLyrics = source ?? new SyncedLyrics();
         mouseCallback = HandleMouseHook;
         Text = "Spotify 歌詞浮窗";
@@ -319,6 +320,7 @@ internal sealed class Overlay : Form
                 object storedSize = key.GetValue("TextSize", 1);
                 int size = storedSize is int ? (int)storedSize : 1;
                 if (size >= 0 && size < TextScales.Length) textSize = size;
+                UseSettingsGlass = !object.Equals(key.GetValue("SettingsGlass"), 0);
                 int shadow = key.GetValue("ShadowStyle") as int? ?? 1;
                 if (shadow >= 0 && shadow <= 2) shadowStyle = shadow;
                 Caption.Stroke = object.Equals(key.GetValue("CaptionStroke"), 1);
@@ -406,6 +408,7 @@ internal sealed class Overlay : Form
                 key.SetValue("LyricProvider", syncedLyrics.Provider);
                 key.SetValue("Translation", syncedLyrics.Translation);
                 key.SetValue("TextSize", textSize);
+                key.SetValue("SettingsGlass", UseSettingsGlass ? 1 : 0);
                 key.SetValue("ShadowStyle", shadowStyle);
                 key.SetValue("TextColor", textColor);
                 key.SetValue("CaptionStroke", Caption.Stroke ? 1 : 0);
@@ -533,6 +536,13 @@ internal sealed class Overlay : Form
             Math.Abs(value).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " 秒";
     }
 
+    internal bool UseSettingsGlass { get; private set; }
+    internal void SetSettingsGlass(bool enabled)
+    {
+        UseSettingsGlass = enabled;
+        SaveAppearance();
+    }
+
     private SettingsWindow settingsWindow;
 
     // One settings window at a time; a second request brings it to the front.
@@ -552,13 +562,24 @@ internal sealed class Overlay : Form
     internal void ToggleOverlay() { ToggleVisibility(); }
 
     // A still preview with the current size, shadow, colour and opacity.
-    internal Bitmap PreviewImage(Size size, Color background)
+    internal bool LightPreview
+    {
+        get
+        {
+            var ink = CurrentStyle().Text;
+            return !Caption.Background && CaptionInk.ColorOf(ink.Left).GetBrightness() +
+                CaptionInk.ColorOf(ink.Right).GetBrightness() < 0.85f;
+        }
+    }
+
+    internal Bitmap PreviewImage(Size size, Color background, bool compact = false)
     {
         float scale = TextScales[textSize];
         // Fit once at the largest size, then shrink the entire measured layout.
         // Otherwise three or five rows can hit the same height cap at all sizes.
         float largest = TextScales[TextScales.Length - 1];
-        Bitmap frame = syncedLyrics.HasLyrics && syncedLyrics.LineIndex != SyncedLyrics.Hidden ? syncedLyrics.Render(size, largest) : null;
+        Bitmap frame = compact ? syncedLyrics.RenderMiniature(size, largest) :
+            syncedLyrics.HasLyrics && syncedLyrics.LineIndex != SyncedLyrics.Hidden ? syncedLyrics.Render(size, largest) : null;
         if (frame == null) frame = syncedLyrics.RenderPreview(size, largest);
         using (frame)
             return LyricsFrame.Compose(frame, size, scale, shadowStyle == 1, 0xffffff, TextOpacities[textOpacity],

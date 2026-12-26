@@ -15,8 +15,8 @@ using System.Windows.Forms;
 internal sealed class SettingsWindow : Form, IMessageFilter
 {
     internal static readonly Color Surface = Color.FromArgb(24, 24, 26);
-    internal static readonly Color Side = Color.FromArgb(30, 30, 33);
-    internal static readonly Color CardColor = Color.FromArgb(38, 38, 42);
+    internal static readonly Color Side = Color.FromArgb(16, 16, 18);
+    internal static readonly Color CardColor = Color.FromArgb(42, 42, 46);
     internal static readonly Color Rule = Color.FromArgb(58, 58, 64);
     internal static readonly Color Ink = Color.FromArgb(240, 240, 242);
     internal static readonly Color Muted = Color.FromArgb(160, 160, 168);
@@ -53,7 +53,44 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private readonly TextBox search;
     private readonly List<NavItem> nav = new List<NavItem>();
     private PreviewBox preview;
+    private const int OuterRadius = 12, Inset = 16, Gap = 12;
+    private static readonly int InnerRadius = Math.Max(0, OuterRadius - Inset);
     private bool editingInk;
+    internal bool GlassActive { get; private set; }
+    private bool applyingGlass;
+
+    private void UpdateGlass()
+    {
+        if (applyingGlass || !IsHandleCreated || IsDisposed || Disposing) return;
+        applyingGlass = true;
+        try
+        {
+            bool enable = overlay.UseSettingsGlass && SettingsGlass.Available();
+            if (enable == GlassActive) return;
+            bool ok = SettingsGlass.Apply(Handle, enable);
+            GlassActive = enable && ok;
+            Invalidate(true);
+        }
+        finally { applyingGlass = false; }
+    }
+
+    private Card GlassCard()
+    {
+        var card = new Card();
+        card.AddRow(new Row("毛玻璃效果", "只套用於設定視窗，遠端桌面或不支援時使用純色",
+            new ToggleSwitch(overlay.UseSettingsGlass, on =>
+            {
+                overlay.SetSettingsGlass(on);
+                UpdateGlass();
+                return overlay.UseSettingsGlass;
+            })));
+        return card;
+    }
+
+    private void RefreshPreview()
+    {
+        if (preview != null && !preview.IsDisposed) preview.Invalidate();
+    }
     internal int CurrentCategory { get; private set; }
     internal Panel Content { get { return content; } }
 
@@ -74,11 +111,11 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         using (var stream = typeof(SettingsWindow).Assembly.GetManifestResourceStream("SpotifyLyricsOverlay.ico"))
             if (stream != null) Icon = new Icon(stream);
 
-        var sidebar = new Panel { Dock = DockStyle.Left, Width = 216, BackColor = Surface };
+        var sidebar = new GlassPanel { Dock = DockStyle.Left, Width = 216, BackColor = Surface };
         var sideCard = new RoundPanel { Fill = Side };
         sidebar.Controls.Add(sideCard);
         var field = Color.FromArgb(42, 42, 47);
-        var searchBox = new RoundPanel { Fill = field, BackColor = Side, Radius = 9 };
+        var searchBox = new RoundPanel { Fill = field, BackColor = Side, Radius = InnerRadius };
         search = new TextBox
         {
             BorderStyle = BorderStyle.None, BackColor = field,
@@ -124,7 +161,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             else ShowCategory(CurrentCategory);
         };
 
-        content = new Panel { Dock = DockStyle.Fill, BackColor = Surface };
+        content = new GlassPanel { Dock = DockStyle.Fill, BackColor = Surface };
         bar = new ThinScrollBar(this);
         content.Controls.Add(bar);
         content.Layout += delegate { Stack(); };
@@ -171,28 +208,40 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        UpdateGlass();
         Application.AddMessageFilter(this);
+        lyrics.Changed += RefreshPreview;
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         Application.RemoveMessageFilter(this);
+        lyrics.Changed -= RefreshPreview;
         base.OnFormClosed(e);
     }
 
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        GlassActive = false;
         int dark = 1;
         try { DwmSetWindowAttribute(Handle, 20, ref dark, 4); }
         catch (DllNotFoundException) { }
         catch (EntryPointNotFoundException) { }
     }
 
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        // Composition, system preferences or terminal session changed.
+        if (overlay != null && (m.Msg == 0x031E || m.Msg == 0x001A || m.Msg == 0x02B1)) UpdateGlass();
+    }
+
     // Changes made from hotkeys or the tray while the window is open show up here.
     protected override void OnActivated(EventArgs e)
     {
         base.OnActivated(e);
+        UpdateGlass();
         if (editingInk) return;
         if (search.Text.Trim().Length > 0) ShowSearch(search.Text.Trim());
         else ShowCategory(CurrentCategory);
@@ -212,9 +261,10 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             case 0:
                 blocks.Add(Heading("外觀", "字幕的大小、顏色與樣式，調整後立刻套用。"));
-                preview = new PreviewBox(overlay) { Height = 176 };
+                preview = new PreviewBox(overlay, lyrics) { Height = 184 };
                 blocks.Add(preview);
                 blocks.Add(SettingsCard(menu.Appearance.Items));
+                blocks.Add(GlassCard());
                 break;
             case 1:
                 blocks.Add(Heading("歌詞", "歌詞從哪裡來、要不要翻譯，以及目前這首歌的調整。"));
@@ -285,8 +335,10 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             (Hints.ContainsKey(item.Text) && Hints[item.Text].IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
-        var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
+        bool glass = "毛玻璃效果 壓克力 模糊 acrylic".IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+        var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !glass ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
         if (found.Count > 0) blocks.Add(SettingsCard(found));
+        if (glass) blocks.Add(GlassCard());
         Place(blocks);
         content.ResumeLayout(true);
     }
@@ -312,7 +364,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         int width = content.ClientSize.Width - 44;
         int height = 14;
-        foreach (var block in stack) if (!block.IsDisposed) height += block.Height + 14;
+        foreach (var block in stack) if (!block.IsDisposed) height += block.Height + Gap;
         extent = height + 8;
         scroll = Math.Max(0, Math.Min(Math.Max(0, extent - content.ClientSize.Height), scroll));
         int y = 14 - scroll;
@@ -320,7 +372,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             if (block.IsDisposed) continue;
             block.Bounds = new Rectangle(20, y, Math.Max(200, width), block.Height);
-            y += block.Height + 14;
+            y += block.Height + Gap;
         }
         bar.Bounds = new Rectangle(content.ClientSize.Width - 12, 6, 8, Math.Max(10, content.ClientSize.Height - 12));
         bar.Visible = extent > content.ClientSize.Height;
@@ -329,7 +381,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     }
 
     // A thin dark scrollbar: a rounded thumb that brightens under the pointer.
-    internal sealed class ThinScrollBar : Control
+    internal sealed class ThinScrollBar : GlassControl
     {
         private readonly SettingsWindow owner;
         private bool over, dragging;
@@ -373,7 +425,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             owner.ScrollTo(grabScroll + (e.Y - grabY) * range / room);
         }
         protected override void OnMouseUp(MouseEventArgs e) { dragging = false; Capture = false; Invalidate(); }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void DrawContent(PaintEventArgs e)
         {
             e.Graphics.Clear(Surface);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -469,35 +521,28 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 
     private static Control Heading(string title, string subtitle)
     {
-        var panel = new Panel { Height = 64, BackColor = Surface };
-        var head = new Label { Text = title, ForeColor = Ink, Font = new Font(FontName, 15, FontStyle.Bold), AutoSize = false };
-        var sub = new Label { Text = subtitle, ForeColor = Muted, Font = new Font(FontName, 9.5f), AutoSize = false };
+        var panel = new GlassPanel { Height = 64, BackColor = Surface };
+        var head = new GlassLabel { Text = title, ForeColor = Ink, Font = new Font(FontName, 15, FontStyle.Bold), AutoSize = false };
+        var sub = new GlassLabel { Text = subtitle, ForeColor = Muted, Font = new Font(FontName, 9.5f), AutoSize = false };
         panel.Controls.Add(head);
         panel.Controls.Add(sub);
         panel.Layout += delegate
         {
             head.Bounds = new Rectangle(2, 0, panel.Width, 36);
-            sub.Bounds = new Rectangle(2, 38, panel.Width, 24);
+            sub.Bounds = new Rectangle(2, head.Bottom + 4, panel.Width - 4, 24);
         };
         return panel;
     }
 
     private static Control SectionTitle(string title)
     {
-        return new Label { Text = title, Height = 26, ForeColor = Muted, Font = new Font(FontName, 10, FontStyle.Bold), TextAlign = ContentAlignment.BottomLeft };
-    }
-
-    private static Control Wrap(Control inner)
-    {
-        var card = new RoundPanel { Fill = Color.FromArgb(32, 52, 74), Height = inner.Height, Padding = new Padding(1) };
-        inner.Dock = DockStyle.Fill;
-        card.Controls.Add(inner);
-        return card;
+        return new GlassLabel { Text = title, Height = 26, ForeColor = Muted, Font = new Font(FontName, 10, FontStyle.Bold), TextAlign = ContentAlignment.BottomLeft };
     }
 
     internal static GraphicsPath RoundPath(RectangleF r, float radius)
     {
         var path = new GraphicsPath();
+        if (radius <= 0) { path.AddRectangle(r); return path; }
         float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
         path.AddArc(r.Left, r.Top, d, d, 180, 90);
         path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
@@ -515,24 +560,48 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 
     // ---------------- building blocks ----------------
 
-    internal class RoundPanel : Panel
+    internal class GlassPanel : Panel
+    {
+        protected override void OnPaint(PaintEventArgs e) { SettingsGlass.Paint(this, e, DrawContent); }
+        protected virtual void DrawContent(PaintEventArgs e) { base.OnPaint(e); }
+    }
+
+    internal abstract class GlassControl : Control
+    {
+        protected override void OnPaint(PaintEventArgs e) { SettingsGlass.Paint(this, e, DrawContent); }
+        protected abstract void DrawContent(PaintEventArgs e);
+    }
+
+    private sealed class GlassLabel : Label
+    {
+        protected override void OnPaint(PaintEventArgs e) { SettingsGlass.Paint(this, e, base.OnPaint); }
+    }
+
+    private static void CardEdge(Graphics g, RectangleF bounds, float radius, Color border)
+    {
+        using (var path = RoundPath(bounds, radius))
+        using (var pen = new Pen(border, 1)) g.DrawPath(pen, path);
+        using (var light = new Pen(Color.FromArgb(44, Color.White), 1))
+            g.DrawLine(light, bounds.Left + radius, bounds.Top + 1, bounds.Right - radius, bounds.Top + 1);
+    }
+
+    internal class RoundPanel : GlassPanel
     {
         internal Color Fill = CardColor;
         internal Color Border = Color.Empty;
-        internal float Radius = 12;
+        internal float Radius = OuterRadius;
         internal RoundPanel()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
             BackColor = Surface;
         }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void DrawContent(PaintEventArgs e)
         {
             e.Graphics.Clear(BackColor);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Rounded(e.Graphics, new RectangleF(0, 0, Width - 1, Height - 1), Radius, Fill);
             if (Border != Color.Empty)
-                using (var path = RoundPath(new RectangleF(0.5f, 0.5f, Width - 2, Height - 2), Radius))
-                using (var pen = new Pen(Border)) e.Graphics.DrawPath(pen, path);
+                CardEdge(e.Graphics, new RectangleF(0.5f, 0.5f, Width - 2, Height - 2), Radius, Border);
         }
     }
 
@@ -540,7 +609,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         private readonly List<Row> rows = new List<Row>();
         internal IList<Row> Rows { get { return rows; } }
-        internal Card() { Padding = new Padding(4, 3, 4, 3); Border = Color.FromArgb(50, 50, 56); }
+        internal Card() { Padding = new Padding(Inset); Border = Color.FromArgb(30, Color.White); }
         internal void AddRow(Row row)
         {
             rows.Add(row);
@@ -561,7 +630,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         }
     }
 
-    internal sealed class Row : Panel
+    internal sealed class Row : GlassPanel
     {
         internal readonly string Title;
         internal readonly Control Control;
@@ -581,26 +650,26 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             base.OnLayout(e);
             var size = Control.PreferredSize;
-            Control.Size = new Size(Math.Min(size.Width, Math.Max(80, Width - (Control is SwatchPicker ? 155 : 220))), size.Height);
-            Control.Location = new Point(Width - Control.Width - 16, (Height - Control.Height) / 2);
+            Control.Size = new Size(Math.Min(size.Width, Math.Max(80, Width - 142)), size.Height);
+            Control.Location = new Point(Width - Control.Width, (Height - Control.Height) / 2);
         }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void DrawContent(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            int room = Math.Max(60, Control.Left - 32);
+            int room = Math.Max(60, Control.Left - 12);
             using (var title = new Font(FontName, 10.5f, FontStyle.Bold))
-                TextRenderer.DrawText(g, Title, title, new Rectangle(16, hint == null ? 0 : 10, room, hint == null ? Height : 24), Ink,
+                TextRenderer.DrawText(g, Title, title, new Rectangle(0, hint == null ? 0 : 10, room, hint == null ? Height : 24), Ink,
                     TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | (hint == null ? TextFormatFlags.VerticalCenter : 0) | TextFormatFlags.NoPrefix);
             if (hint != null)
                 using (var small = new Font(FontName, 9))
-                    TextRenderer.DrawText(g, hint, small, new Rectangle(16, 34, room, 20), Muted,
+                    TextRenderer.DrawText(g, hint, small, new Rectangle(0, 34, room, 20), Muted,
                         TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-            if (!Last) using (var pen = new Pen(Rule)) g.DrawLine(pen, 16, Height - 1, Width - 16, Height - 1);
+            if (!Last) using (var pen = new Pen(Rule)) g.DrawLine(pen, 0, Height - 1, Width, Height - 1);
         }
     }
 
-    internal abstract class Painted : Control
+    internal abstract class Painted : GlassControl
     {
         protected Painted()
         {
@@ -643,19 +712,18 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         protected override void OnMouseMove(MouseEventArgs e) { int h = At(e.Location); if (h != hover) { hover = h; Invalidate(); } }
         protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); }
         protected override void OnMouseClick(MouseEventArgs e) { Choose(At(e.Location)); }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void DrawContent(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rounded(g, new RectangleF(0, 0, Width - 1, Height - 1), 8, Color.FromArgb(26, 26, 29));
             var widths = Widths();
             int x = 3;
             for (int i = 0; i < Options.Length; i++)
             {
                 var box = new Rectangle(x, 3, widths[i], Height - 6);
-                if (i == Selected) Rounded(g, box, 6, Chosen);
-                else if (i == hover) Rounded(g, box, 6, Raised);
-                TextRenderer.DrawText(g, Options[i], Font, box, i == Selected ? Green : Ink,
+                if (i == Selected) Rounded(g, box, box.Height / 2f, Green);
+                else if (i == hover) Rounded(g, box, box.Height / 2f, Raised);
+                TextRenderer.DrawText(g, Options[i], Font, box, i == Selected ? Color.Black : Ink,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 x += widths[i];
             }
@@ -674,11 +742,11 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         }
         public override Size GetPreferredSize(Size proposed) { return new Size(88, 32); }
         protected override void OnMouseClick(MouseEventArgs e) { edit(); Invalidate(); }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void DrawContent(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rounded(g, new RectangleF(0, 0, Width - 1, Height - 1), 7, Raised);
+            Rounded(g, new RectangleF(0, 0, Width - 1, Height - 1), InnerRadius, Raised);
             PaintInk(g, new Rectangle(8, 7, 18, 18), ink());
             TextRenderer.DrawText(g, "自訂", Font, new Point(32, 6), Ink);
         }
@@ -726,7 +794,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             tip.SetToolTip(this, Overlay.TextColorNames[i] + (i < colors.Length ? " " + CaptionInk.Hex(colors[i]) : ""));
         }
         protected override void OnMouseClick(MouseEventArgs e) { Choose(At(e.Location)); }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void DrawContent(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -737,7 +805,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 PaintInk(g, new Rectangle(x + 6, y + 5, 19, 19), new CaptionInk(colors[i]));
             }
             bool active = Selected == colors.Length;
-            Rounded(g, new RectangleF(164, 14, 90, 32), 7, active ? Chosen : Raised);
+            Rounded(g, new RectangleF(164, 14, 90, 32), InnerRadius, active ? Chosen : Raised);
             PaintInk(g, new Rectangle(172, 21, 18, 18), custom());
             TextRenderer.DrawText(g, "自訂", Font, new Point(196, 20), active ? Green : Ink);
         }
@@ -751,7 +819,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         public override Size GetPreferredSize(Size proposed) { return new Size(46, 26); }
         internal void Flip() { On = change(!On); Invalidate(); }
         protected override void OnMouseClick(MouseEventArgs e) { Flip(); }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void DrawContent(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -773,18 +841,18 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         protected override void OnMouseEnter(EventArgs e) { over = true; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { over = false; Invalidate(); }
         protected override void OnMouseClick(MouseEventArgs e) { Press(); }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void DrawContent(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rounded(g, new RectangleF(0, 0, Width - 1, Height - 1), 8,
+            Rounded(g, new RectangleF(0, 0, Width - 1, Height - 1), InnerRadius,
                 primary ? (over ? Color.FromArgb(70, 230, 130) : Green) : (over ? Color.FromArgb(66, 66, 74) : Raised));
             TextRenderer.DrawText(g, Text, Font, ClientRectangle, primary ? Color.Black : Ink,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
     }
 
-    internal sealed class ButtonPair : Panel
+    internal sealed class ButtonPair : GlassPanel
     {
         internal readonly Control First, Second;
         internal ButtonPair(Control first, Control second)
@@ -809,7 +877,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         internal InfoText(string text) { Text = text; Cursor = Cursors.Default; }
         public override Size GetPreferredSize(Size proposed) { return new Size(TextWidth(Text, Font) + 4, 24); }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void DrawContent(PaintEventArgs e)
         {
             TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, Muted,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
@@ -817,7 +885,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     }
 
     // −  提早 0.5 秒  +  重設
-    internal sealed class OffsetControl : Panel
+    internal sealed class OffsetControl : GlassPanel
     {
         private readonly SyncedLyrics lyrics;
         private readonly Label value;
@@ -828,7 +896,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             var minus = new FlatButton("−", false, delegate { overlay.ShiftLyrics(-SyncedLyrics.OffsetStep); Refresh(); });
             var plus = new FlatButton("+", false, delegate { overlay.ShiftLyrics(SyncedLyrics.OffsetStep); Refresh(); });
             var reset = new FlatButton("重設", false, delegate { overlay.ShiftLyrics(0); Refresh(); });
-            value = new Label { ForeColor = Green, Font = new Font(FontName, 10, FontStyle.Bold), TextAlign = ContentAlignment.MiddleCenter };
+            value = new GlassLabel { ForeColor = Green, Font = new Font(FontName, 10, FontStyle.Bold), TextAlign = ContentAlignment.MiddleCenter };
             Controls.AddRange(new Control[] { minus, value, plus, reset });
             minus.Bounds = new Rectangle(0, 0, 34, 32);
             value.Bounds = new Rectangle(38, 0, 120, 32);
@@ -855,14 +923,18 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         internal NavItem(string glyph, string text) { this.glyph = glyph; Text = text; BackColor = Side; Font = new Font(FontName, 10.5f); }
         protected override void OnMouseEnter(EventArgs e) { over = true; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { over = false; Invalidate(); }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void DrawContent(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.Clear(Side);
             var box = new RectangleF(0, 3, Width - 1, Height - 6);
-            if (selected) { Rounded(g, box, 8, Raised); Rounded(g, new RectangleF(0, Height / 2f - 9, 3, 18), 1.5f, Green); }
-            else if (over) Rounded(g, box, 8, Color.FromArgb(40, 40, 45));
+            if (selected)
+            {
+                Rounded(g, box, InnerRadius, Color.FromArgb(31, 42, 36));
+                using (var accent = new SolidBrush(Green)) g.FillRectangle(accent, 0, 3, 3, Height - 6);
+            }
+            else if (over) Rounded(g, box, InnerRadius, Color.FromArgb(40, 40, 45));
             if (IconFont != null)
                 using (var icon = new Font(IconFont, 11))
                     TextRenderer.DrawText(g, glyph, icon, new Rectangle(12, 0, 24, Height), selected ? Green : Muted,
@@ -874,29 +946,39 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     }
 
     // Live preview of the lyrics with the current size, colour, shadow and opacity.
-    internal sealed class PreviewBox : Control
+    internal sealed class PreviewBox : GlassControl
     {
         private readonly Overlay overlay;
-        internal PreviewBox(Overlay overlay)
+        private readonly SyncedLyrics lyrics;
+        internal PreviewBox(Overlay overlay, SyncedLyrics lyrics)
         {
             this.overlay = overlay;
+            this.lyrics = lyrics;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
-            BackColor = Color.FromArgb(32, 52, 74);
+            BackColor = Surface;
         }
-        protected override void OnPaint(PaintEventArgs e)
+        protected override void DrawContent(PaintEventArgs e)
         {
+            if (Width < 100 || Height < 110) return;
             var g = e.Graphics;
             g.Clear(Surface);
-            if (Width < 20 || Height < 20) return;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var shape = RoundPath(new RectangleF(0, 0, Width - 1, Height - 1), 12))
-            {
-                using (var image = overlay.PreviewImage(new Size(Width, Height), BackColor))
-                using (var brush = new TextureBrush(image)) g.FillPath(brush, shape);
-                using (var pen = new Pen(Color.FromArgb(52, 74, 98))) g.DrawPath(pen, shape);
-            }
-            using (var font = new Font(FontName, 8.5f))
-                TextRenderer.DrawText(g, "預覽", font, new Point(14, 10), Color.FromArgb(150, 170, 190));
+            bool light = overlay.LightPreview;
+            Color fill = light ? Color.FromArgb(235, 236, 238) : CardColor;
+            Color secondary = light ? Color.FromArgb(85, 88, 92) : Muted;
+            var bounds = new RectangleF(0.5f, 0.5f, Width - 2, Height - 2);
+            Rounded(g, bounds, OuterRadius, fill);
+            CardEdge(g, bounds, OuterRadius, Color.FromArgb(30, Color.White));
+            var flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
+            string title = lyrics.HasPreviewLine ? lyrics.Title + "  ·  " + lyrics.Artist : "海邊的清晨  ·  預覽";
+            using (var dot = new SolidBrush(light ? Color.SeaGreen : Green)) g.FillEllipse(dot, Inset, 20, 7, 7);
+            using (var label = new Font(FontName, 9, FontStyle.Bold))
+                TextRenderer.DrawText(g, title, label, new Rectangle(30, 10, Width - 46, 26), secondary, flags);
+            using (var image = overlay.PreviewImage(new Size(Width - 2 * Inset, Height - 82), fill, true))
+                g.DrawImageUnscaled(image, Inset, 38);
+            using (var font = new Font(FontName, 11))
+                TextRenderer.DrawText(g, lyrics.PreviewNext, font, new Rectangle(Inset, Height - 41, Width - 2 * Inset, 26),
+                    secondary, flags | (lyrics.Centered ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
         }
     }
 }

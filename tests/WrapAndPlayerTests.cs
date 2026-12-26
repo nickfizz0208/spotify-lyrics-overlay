@@ -713,9 +713,9 @@ internal static partial class OverlayUpdateTests
         }
     }
 
-    private static int PreviewExtent(Overlay overlay)
+    private static int PreviewExtent(Overlay overlay, bool mini = false)
     {
-        using (var image = overlay.PreviewImage(new Size(600, 176), Color.Black))
+        using (var image = overlay.PreviewImage(new Size(600, mini ? 102 : 176), Color.Black, mini))
         {
             int top = image.Height, bottom = 0;
             for (int y = 0; y < image.Height; y++)
@@ -763,6 +763,14 @@ internal static partial class OverlayUpdateTests
     private static void CheckSettingsWindow()
     {
         CheckCaptionStyle();
+        Assert(SettingsGlass.Supported(17134, false, false, true) && SettingsGlass.Supported(22621, false, false, true) &&
+            !SettingsGlass.Supported(17133, false, false, true) && !SettingsGlass.Supported(22621, true, false, true) &&
+            !SettingsGlass.Supported(22621, false, true, true) && !SettingsGlass.Supported(22621, false, false, false),
+            "acrylic eligibility excludes older Windows, remote sessions, high contrast and disabled composition");
+        Assert(SettingsGlass.Material(0x18181a) == 0 && SettingsGlass.Material(0xf0f0f2) == 0xfff0f0f2 &&
+            SettingsGlass.Material(0x1ed760) == 0xff1ed760 &&
+            (SettingsGlass.Material(0x101012) >> 24) > (SettingsGlass.Material(0x2a2a2e) >> 24),
+            "glass separates the sidebar and cards while leaving text and accents opaque");
         RunWindowsForms(async delegate
         {
             var source = new SyncedLyrics((track, token) => null, key => null);
@@ -805,6 +813,17 @@ internal static partial class OverlayUpdateTests
                     int large = PreviewExtent(overlay);
                     Assert(small > 0 && small < medium && medium < large, "preview grows across all font sizes for " + rows + " rows");
                 }
+                sizes.Choose(0);
+                int miniSmall = PreviewExtent(overlay, true);
+                sizes.Choose(1);
+                int miniMedium = PreviewExtent(overlay, true);
+                sizes.Choose(2);
+                Assert(miniSmall > 0 && miniSmall < miniMedium && miniMedium < PreviewExtent(overlay, true) && source.RowCount == 5,
+                    "miniature preview responds to all three sizes without changing the playback layout");
+                var cards = window.Content.Controls.OfType<SettingsWindow.Card>().OrderBy(c => c.Top).ToArray();
+                Assert(cards.Length == 2 && cards[1].Top - cards[0].Bottom == 12 &&
+                    cards.All(c => c.Padding.All == 16 && c.Radius == 12 && c.Rows.All(r => r.Control.Right == r.ClientSize.Width)),
+                    "appearance cards share 16px padding, 12px gap and aligned controls");
                 var swatches = Descendants(window.Content).OfType<SettingsWindow.SwatchPicker>().Single();
                 swatches.Choose(3);
                 var opacity = Descendants(window.Content).OfType<SettingsWindow.Segmented>().Single(s => s.Options.Contains("40%"));
@@ -819,6 +838,12 @@ internal static partial class OverlayUpdateTests
                 window.ShowCategory(1);
                 var catalogs = Descendants(window.Content).OfType<SettingsWindow.Segmented>().First();
                 Assert(catalogs.Options.SequenceEqual(new[] { "自動", "LRCLIB", "網易雲", "QQ", "酷狗" }), "catalog names stay short in the window");
+                window.ShowSearch("毛玻璃");
+                var glass = Descendants(window.Content).OfType<SettingsWindow.ToggleSwitch>().Single();
+                Assert(glass.On, "settings glass preference is enabled by default");
+                glass.Flip();
+                Assert(!window.GlassActive && !overlay.UseSettingsGlass && overlay.TextColorIndex == 3 &&
+                    Overlay.TextOpacities[overlay.TextOpacityIndex] == 40 && source.RowCount == 5, "solid fallback preserves lyric settings");
                 window.ShowSearch("顏色");
                 Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title).SequenceEqual(new[] { "字幕顏色" }),
                     "searching finds settings by name");
