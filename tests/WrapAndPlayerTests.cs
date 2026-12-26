@@ -984,6 +984,19 @@ internal static partial class OverlayUpdateTests
                 window.ShowCategory(5);
                 Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Count(r => r.Control is SettingsWindow.FlatButton) == 8,
                     "shortcut page provides eight editable actions");
+                foreach (int menuDpi in new[] { 96, 120, 144, 192, 96 })
+                {
+                    var fullMenu = overlay.MenuView;
+                    fullMenu.ApplyScale(menuDpi);
+                    fullMenu.PerformLayout();
+                    int previousBottom = 0;
+                    foreach (System.Windows.Forms.ToolStripItem item in fullMenu.Items)
+                    {
+                        Assert(item.Bounds.Top >= previousBottom && item.Bounds.Bottom <= fullMenu.Height,
+                            "populated tray at " + menuDpi + " DPI fits " + item.Text + " " + item.Bounds + " in " + fullMenu.Size);
+                        previousBottom = item.Bounds.Bottom;
+                    }
+                }
                 using (var editor = new ShortcutDialog(overlay, ShortcutMap.Edit))
                 {
                     editor.Show();

@@ -25,7 +25,9 @@
 
 [SpotifyLyricsOverlay.cs](../src/SpotifyLyricsOverlay.cs) 的 `Program.Main` 是程式入口。一般啟動先取得目前登入工作階段的互斥鎖，處理更新協調與 DPI 設定，再以 STA 執行緒啟動 Windows Forms 訊息迴圈。`--update-worker` 走獨立的更新程序。更新後啟動與回復啟動另有參數及身分檢查。
 
-`Overlay` 擁有通知區圖示、[TrayMenu](../src/TrayMenu.cs)、更新控制器、計時器及 `SyncedLyrics`。正常顯示時註冊快捷鍵和滑鼠 Hook。快捷鍵 ID 1 是 `Ctrl + Alt + L`，2～4 依序為上一首、播放／暫停、下一首，各自註冊，失敗的那組不影響其他組。
+`Overlay` 擁有通知區圖示、[TrayMenu](../src/TrayMenu.cs)、更新控制器、計時器及 `SyncedLyrics`。[Shortcuts.cs](../src/Shortcuts.cs) 中的 `ShortcutMap` 管理八個動作。設定儲存在 `HKCU\Software\SpotifyLyricsOverlay\Shortcuts`，0 代表停用，缺少值才採預設。換鍵時先用另一個 ID 試註冊，成功才釋出舊 ID。設定頁、使用說明與註冊共用同一份綁定。
+
+只有未鎖定且編輯綁定為滑鼠按鍵時才安裝滑鼠 Hook。命中字幕後沿用 `DesktopUpdates.ForegroundIsFullscreen` 判斷是否放行。鎖定狀態儲存於主設定機碼的 `EditLocked`，鎖定解除編輯捷徑、取消未套用的調整並停用調整入口。播放控制、顯示及同步獨立運作。
 
 [MediaSessions.cs](../src/MediaSessions.cs) 負責選擇媒體工作階段。`PlayerKind` 依識別碼分成 Spotify、YouTube Music 及瀏覽器，瀏覽器需 `IncludeBrowsers`（登錄值 `IncludeBrowsers`，預設 0）。依 `SessionRank` 選擇：播放中優先於暫停，Spotify 與 YouTube Music App 優先於瀏覽器分頁。非 Spotify 來源由 `CleanMetadata` 清理標題與頻道名，Spotify 原樣保留，所以 `Track.Key` 與本機 LRC 檔名不變。`ReadPlayer` 另外檢查是否有其他瀏覽器工作階段正在播放（`IsCompetingVideo`），開啟 `HideDuringVideo`（登錄值 `HideDuringVideo`，預設 0）時 `Suppressed` 為真，`Overlay` 把目前句當成隱藏並淡出，歌詞與播放位置保持載入。`SendCommand` 在背景執行緒對目前跟隨的工作階段送出控制指令，完成後提前下一次讀取。測試可傳入非零 `testSource` 及替代歌詞引擎，使用真實視窗與模擬資料，略過一般設定讀寫、即時 Spotify 輪詢和部分啟動動作。
 

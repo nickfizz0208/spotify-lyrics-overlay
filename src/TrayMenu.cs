@@ -70,9 +70,10 @@ internal sealed class TrayMenu : ContextMenuStrip
 
     internal void ApplyScale(int dpi)
     {
-        if (theme != null && theme.Dpi == dpi) return;
+        int available = Screen.FromPoint(Cursor.Position).WorkingArea.Height;
+        if (theme != null && theme.Dpi == dpi && theme.Available == available) return;
         MenuRenderer previous = theme;
-        theme = new MenuRenderer(dpi);
+        theme = new MenuRenderer(dpi, available);
         theme.Style(this, 204);
         if (previous != null) previous.Dispose();
     }
@@ -135,10 +136,11 @@ internal sealed class TrayMenu : ContextMenuStrip
         private const TextFormatFlags Line = TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
         private readonly Font normal, bold, small, icons;
-        internal readonly int Dpi;
+        internal readonly int Dpi, Available;
 
-        internal MenuRenderer(int dpi)
+        internal MenuRenderer(int dpi, int available)
         {
+            Available = available;
             Dpi = dpi;
             normal = new Font("Microsoft JhengHei UI", Px(12), FontStyle.Regular, GraphicsUnit.Pixel);
             bold = new Font(normal, FontStyle.Bold);
@@ -170,6 +172,24 @@ internal sealed class TrayMenu : ContextMenuStrip
                     Style((ToolStripDropDownMenu)command.DropDown, menu is TrayMenu ? 168 : 136);
             }
             menu.Size = new Size(Px(width), height + menu.Padding.Vertical);
+            // Keep the status header and the isolated exit command at full size.
+            // On small work areas share the remaining space among the other actions.
+            var tray = menu as TrayMenu;
+            int limit = Math.Min(menu.Height, Available - Px(8));
+            int excess = height + menu.Padding.Vertical - limit;
+            if (tray != null && excess > 0)
+            {
+                int count = 0;
+                foreach (ToolStripItem item in menu.Items)
+                    if (item is ToolStripMenuItem && item != tray.Quit) count++;
+                if (count > 0)
+                {
+                    int row = Math.Max(normal.Height + Px(2), Px(32) - (excess + count - 1) / count);
+                    foreach (ToolStripItem item in menu.Items)
+                        if (item is ToolStripMenuItem && item != tray.Quit) item.Height = row;
+                    menu.Height = height + menu.Padding.Vertical - count * (Px(32) - row);
+                }
+            }
             menu.ResumeLayout(true);
         }
 
