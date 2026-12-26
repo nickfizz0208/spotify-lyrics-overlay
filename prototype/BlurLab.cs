@@ -151,14 +151,56 @@ internal sealed class BlurLab : Form
             labels.Bounds = RectangleToScreen(ClientRectangle);
             labels.Show(this);
             SelectLevel(0);
+            await Task.Delay(350);
+            await Measure();
             if (measure)
             {
-                await Task.Delay(350);
-                await Measure();
+                labels.Hide();
+                Hide();
+                await CaptionTest(Owner);
                 Close();
+            }
+            else
+            {
+                var pattern = Owner;
+                Owner = null;
+                pattern.Hide();
+                Activate();
             }
         }
         catch (Exception ex) { Console.WriteLine("PROBE failed " + ex); Environment.ExitCode = 1; Close(); }
+    }
+
+    // Run the real main-branch settings form with a fake player, no saved settings.
+    private static async Task CaptionTest(Form panel)
+    {
+        panel.Bounds = Screen.PrimaryScreen.WorkingArea;
+        using (var overlay = new Overlay(new IntPtr(1), new string[0], new SyncedLyrics((t, ct) => null, key => null)))
+        using (var window = overlay.OpenSettings())
+        {
+            window.Location = new Point(panel.Left + 20, panel.Top + 40);
+            window.Activate();
+            double[] means = new double[3];
+            for (int i = 0; i < 3; i++)
+            {
+                panel.Tag = i == 1 ? Color.White : Color.Black;
+                panel.Refresh();
+                await Task.Delay(550);
+                DwmFlush();
+                var p = window.PointToScreen(new Point(window.ClientSize.Width / 2 - 32,
+                    -SystemInformation.CaptionHeight / 2));
+                using (var patch = new Bitmap(64, 4))
+                {
+                    using (var g = Graphics.FromImage(patch))
+                        g.CopyFromScreen(p, Point.Empty, patch.Size);
+                    for (int x = 0; x < 64; x++) means[i] += patch.GetPixel(x, 2).G / 64.0;
+                }
+            }
+            Console.WriteLine("PROBE native caption active={0} black/white/black {1:F1}/{2:F1}/{3:F1}, client inset {4}",
+                window.GlassActive, means[0], means[1], means[2], window.Content.Top);
+            window.Close();
+            overlay.Close();
+        }
     }
 
     // Only sample rectangles inside the synthetic test scene. Never persist images.
@@ -254,6 +296,12 @@ internal sealed class BlurLab : Form
             }
         }
         Console.WriteLine("PROBE four levels " + (separated ? "distinct" : "NOT verified"));
+        if (!measure)
+        {
+            if (composition && !separated) Fallback(true);
+            SelectLevel(0);
+            return;
+        }
         await CheckInk();
         await Moves();
         if (composition)
@@ -270,20 +318,20 @@ internal sealed class BlurLab : Form
     {
         using (var process = Process.GetCurrentProcess())
         {
-        var cpu = process.TotalProcessorTime;
-        var elapsed = Stopwatch.StartNew();
-        long worst = 0;
-        int origin = Left;
-        for (int i = 0; i < 60; i++)
-        {
-            long start = elapsed.ElapsedMilliseconds;
-            Left = origin + (i <= 30 ? i : 60 - i);
-            DwmFlush();
-            await Task.Delay(16);
-            worst = Math.Max(worst, elapsed.ElapsedMilliseconds - start);
-        }
-        Console.WriteLine("PROBE {0}, 60 moves, wall {1} ms, CPU {2:F0} ms, max step {3} ms incl 16ms timer",
-            composition ? "composition" : "fallback", elapsed.ElapsedMilliseconds, (process.TotalProcessorTime - cpu).TotalMilliseconds, worst);
+            var cpu = process.TotalProcessorTime;
+            var elapsed = Stopwatch.StartNew();
+            long worst = 0;
+            int origin = Left;
+            for (int i = 0; i < 60; i++)
+            {
+                long start = elapsed.ElapsedMilliseconds;
+                Left = origin + (i <= 30 ? i : 60 - i);
+                DwmFlush();
+                await Task.Delay(16);
+                worst = Math.Max(worst, elapsed.ElapsedMilliseconds - start);
+            }
+            Console.WriteLine("PROBE {0}, 60 moves, wall {1} ms, CPU {2:F0} ms, max step {3} ms incl 16ms timer",
+                composition ? "composition" : "fallback", elapsed.ElapsedMilliseconds, (process.TotalProcessorTime - cpu).TotalMilliseconds, worst);
         }
     }
 
@@ -311,9 +359,10 @@ internal sealed class BlurLab : Form
         {
             pattern.Paint += delegate(object sender, PaintEventArgs e)
             {
+                if (pattern.Tag is Color) { e.Graphics.Clear((Color)pattern.Tag); return; }
                 for (int x = 0; x < pattern.Width; x += 96) e.Graphics.FillRectangle(Brushes.Black, x, 0, 48, pattern.Height);
             };
-            if (test) { pattern.Show(); lab.Owner = pattern; }
+            pattern.Show(); lab.Owner = pattern;
             Application.Run(lab);
         }
     }
