@@ -20,7 +20,7 @@ $references = @(
     '/r:System.Web.Extensions.dll'
     '/r:System.IO.Compression.dll'
 )
-$references += 'Foundation','Graphics','Media' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
+$references += 'Foundation','Graphics','Media','UI','System' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
 if (!(Test-Path -LiteralPath $compiler) -or !$facade) {
     throw 'Windows .NET Framework compiler and reference assemblies are required.'
 }
@@ -69,6 +69,8 @@ using System.Reflection;
         'src\SearchUi.cs'
         'src\SettingsUi.cs'
         'src\SettingsGlass.cs'
+        'src\BlurEffect.cs'
+        'src\SettingsBlur.cs'
     )
     $icon = @(
         '/win32icon:src\SpotifyLyricsOverlay.ico'
@@ -81,8 +83,7 @@ using System.Reflection;
 
     if ($BlurLab -or ($Test -and $env:GITHUB_EVENT_NAME -eq 'pull_request')) {
         $lab = 'dist\BlurLab.exe'
-        $extra = 'UI','System' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
-        & $compiler $options /target:exe "/out:$lab" $references $extra $sources $icon /main:BlurLab 'prototype\BlurEffect.cs' 'prototype\BlurLab.cs'
+        & $compiler $options /target:exe "/out:$lab" $references $sources $icon /main:BlurLab 'prototype\BlurLab.cs'
         if ($LASTEXITCODE) { throw 'Blur lab compilation failed' }
         if ($Test) {
             & $lab --measure

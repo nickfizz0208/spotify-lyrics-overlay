@@ -243,6 +243,29 @@ internal sealed class BlurLab : Form
             panel.Refresh();
             await Task.Delay(1500);
             DwmFlush();
+            var appearance = window.Content.Controls.OfType<SettingsWindow.Card>().First();
+            var blur = (SettingsWindow.Segmented)appearance.Rows.Single(r => r.Title == "毛玻璃模糊度").Control;
+            ((SettingsWindow.Segmented)appearance.Rows.Single(r => r.Title == "毛玻璃透明度").Control).Choose(4);
+            panel.Tag = null;
+            panel.Refresh();
+            Console.WriteLine("PROBE integrated active " + window.BlurActive);
+            for (int b = 0; b < 4; b++)
+            {
+                blur.Choose(b);
+                await Task.Delay(500);
+                DwmFlush();
+                using (var pixels = new Bitmap(384, 120))
+                {
+                    using (var g = Graphics.FromImage(pixels))
+                        g.CopyFromScreen(window.PointToScreen(new Point(320, 0)), Point.Empty, pixels.Size);
+                    foreach (int y in new[] { 4, 16, 42, 95 })
+                    {
+                        double mean = Enumerable.Range(0, 384).Average(x => (double)pixels.GetPixel(x, y).G);
+                        double sd = Math.Sqrt(Enumerable.Range(0, 384).Average(x => Math.Pow(pixels.GetPixel(x, y).G - mean, 2)));
+                        Console.WriteLine("PROBE integrated {0} y={1} mean {2:F2} deviation {3:F2}", b, y, mean, sd);
+                    }
+                }
+            }
             foreach (int opacity in UiTheme.Levels)
             {
                 var selector = window.Content.Controls.OfType<SettingsWindow.Card>().First().Rows.Single(r => r.Title == "毛玻璃透明度");
