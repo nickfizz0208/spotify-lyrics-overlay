@@ -941,6 +941,30 @@ internal static partial class OverlayUpdateTests
             using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
             {
                 CheckNativeShortcut();
+                using (var host = new System.Windows.Forms.Form { Width = 520 })
+                {
+                    var caption = new SettingsWindow.GlassTitle { Visible = true };
+                    host.Controls.Add(caption);
+                    host.Show();
+                    Func<int, Point> at = button => new Point(caption.Width - (2 * button + 1) * (caption.Height * 4 / 3) / 2, caption.Height / 2);
+                    Func<int, IntPtr> screenPoint = button =>
+                    {
+                        var p = caption.PointToScreen(at(button));
+                        return new IntPtr((p.X & 65535) | (p.Y << 16));
+                    };
+                    Assert(SendMessage(caption.Handle, 0x84, IntPtr.Zero, screenPoint(3)).ToInt32() == -1 &&
+                        caption.CaptionHit(screenPoint(3)) == 2 && Enumerable.Range(0, 3).All(i => caption.CaptionHit(screenPoint(i)) == 1),
+                        "title drag area delegates to Windows and excludes all caption buttons");
+                    caption.InvokeAt(at(1));
+                    Assert(host.WindowState == System.Windows.Forms.FormWindowState.Maximized, "caption maximizes");
+                    caption.InvokeAt(at(1));
+                    Assert(host.WindowState == System.Windows.Forms.FormWindowState.Normal, "caption restores");
+                    caption.InvokeAt(at(2));
+                    Assert(host.WindowState == System.Windows.Forms.FormWindowState.Minimized, "caption minimizes");
+                    host.WindowState = System.Windows.Forms.FormWindowState.Normal;
+                    caption.InvokeAt(at(0));
+                    Assert(host.IsDisposed, "caption closes");
+                }
                 var window = overlay.OpenSettings();
                 await System.Threading.Tasks.Task.Delay(30);
                 Assert(window.Visible && window.BackColor == SettingsWindow.Surface && overlay.OpenSettings() == window,

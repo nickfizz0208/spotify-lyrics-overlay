@@ -81,6 +81,13 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             int button = (Width - 1 - p.X) / Math.Max(1, ButtonWidth);
             return button < 3 ? button : -1;
         }
+        internal int CaptionHit(IntPtr coordinates)
+        {
+            // WM_NCHITTEST uses signed screen coordinates, including on secondary displays.
+            var point = PointToClient(new Point(unchecked((int)coordinates.ToInt64())));
+            if (!ClientRectangle.Contains(point)) return 0;
+            return Hit(point) < 0 ? 2 : 1; // HTCAPTION or HTCLIENT
+        }
         private int hover = -1;
         protected override void OnMouseMove(MouseEventArgs e)
         {
@@ -90,7 +97,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); }
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == 0x84 && Hit(PointToClient(Cursor.Position)) < 0)
+            if (m.Msg == 0x84 && CaptionHit(m.LParam) == 2)
             {
                 m.Result = new IntPtr(-1); // HTTRANSPARENT lets the form handle HTCAPTION
                 return;
@@ -99,9 +106,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         }
         protected override void OnMouseClick(MouseEventArgs e)
         {
-            if (e.Button != MouseButtons.Left) return;
+            if (e.Button == MouseButtons.Left) InvokeAt(e.Location);
+        }
+        internal void InvokeAt(Point location)
+        {
             var form = FindForm();
-            switch (Hit(e.Location))
+            switch (Hit(location))
             {
                 case 0: form.Close(); break;
                 case 1: form.WindowState = form.WindowState == FormWindowState.Maximized ?
@@ -332,8 +342,11 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             return;
         }
         base.WndProc(ref m);
-        if (GlassActive && m.Msg == 0x84 && titleBar.Bounds.Contains(PointToClient(Cursor.Position)))
-            m.Result = new IntPtr(2); // HTCAPTION
+        if (GlassActive && m.Msg == 0x84 && titleBar.IsHandleCreated)
+        {
+            int hit = titleBar.CaptionHit(m.LParam);
+            if (hit != 0) m.Result = new IntPtr(hit);
+        }
         // Composition, system preferences or terminal session changed.
         if (overlay != null && (m.Msg == 0x031E || m.Msg == 0x001A || m.Msg == 0x02B1)) UpdateGlass();
     }
