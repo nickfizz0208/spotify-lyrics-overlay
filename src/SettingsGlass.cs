@@ -5,7 +5,82 @@ using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// The accent belongs only to the settings and colour dialogs.
+internal abstract class GlassDialog : Form
+{
+    private bool glassActive, applyingGlass;
+    internal bool GlassEnabled { get { return glassActive; } }
+
+    private void UpdateGlass()
+    {
+        if (!IsHandleCreated || IsDisposed || Disposing || applyingGlass) return;
+        applyingGlass = true;
+        try
+        {
+            bool enable = SettingsGlass.Available();
+            if (enable == glassActive) return;
+            bool applied = SettingsGlass.Apply(Handle, enable);
+            glassActive = enable && applied;
+            Invalidate(true);
+        }
+        finally { applyingGlass = false; }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        glassActive = false;
+        UpdateGlass();
+    }
+
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        UpdateGlass();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == 0x031E || m.Msg == 0x001A || m.Msg == 0x02B1) UpdateGlass();
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        // Expose the acrylic behind the client area. Child controls keep their native text.
+        if (glassActive) e.Graphics.Clear(Color.Black);
+        else base.OnPaintBackground(e);
+    }
+
+}
+
+internal static class UiTheme
+{
+    internal static readonly int[] Colors = { 0x1ed760, 0xff9ec8, 0x76baff, 0xbf9aff, 0xffffff };
+    internal static readonly int[] Levels = { 100, 80, 75, 60, 40 };
+    internal static int Rgb = Colors[0], Opacity = 75;
+    internal static Color Accent { get { return CaptionInk.ColorOf(Rgb); } }
+    internal static Color Contrast { get { return Accent.GetBrightness() < 0.36f ? Color.White : Color.Black; } }
+    internal static Color Tint(Color background, int percent)
+    {
+        Color a = Accent;
+        int b = 100 - percent;
+        return Color.FromArgb((a.R * percent + background.R * b) / 100,
+            (a.G * percent + background.G * b) / 100, (a.B * percent + background.B * b) / 100);
+    }
+    internal static void Load(Microsoft.Win32.RegistryKey key)
+    {
+        int rgb = key.GetValue("AccentRgb") as int? ?? Colors[0];
+        Rgb = rgb >= 0 && rgb <= 0xffffff ? rgb : Colors[0];
+        int level = key.GetValue("GlassOpacity") as int? ?? 75;
+        Opacity = Array.IndexOf(Levels, level) >= 0 ? level : 75;
+    }
+    internal static void Save(Microsoft.Win32.RegistryKey key)
+    {
+        key.SetValue("AccentRgb", Rgb);
+        key.SetValue("GlassOpacity", Opacity);
+    }
+}
+
 internal static class SettingsGlass
 {
     private const int WCA_ACCENT_POLICY = 19;
@@ -55,12 +130,14 @@ internal static class SettingsGlass
         catch (EntryPointNotFoundException) { return false; }
     }
 
+    internal static uint Gradient { get { return ((uint)((UiTheme.Opacity * 255 + 50) / 100) << 24) | 0x1a1818u; } }
+
     internal static unsafe bool Apply(IntPtr hwnd, bool enabled)
     {
         var policy = new AccentPolicy
         {
             State = enabled ? ACCENT_ENABLE_ACRYLICBLURBEHIND : 0,
-            GradientColor = enabled ? 0xbf1a1818u : 0u // ABGR, 75% #18181A
+            GradientColor = enabled ? Gradient : 0u // ABGR
         };
         var data = new CompositionData { Attribute = WCA_ACCENT_POLICY,
             Data = (IntPtr)(&policy), Size = (UIntPtr)sizeof(AccentPolicy) };

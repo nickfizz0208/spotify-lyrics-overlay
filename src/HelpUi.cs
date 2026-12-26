@@ -11,7 +11,7 @@ internal sealed class HelpDialog : Form
     internal const string GuidePage = "https://github.com/" + OverlayRelease.Repository + "#%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B";
     private static readonly Color Surface = Color.FromArgb(25, 25, 25);
     private static readonly Color Card = Color.FromArgb(37, 37, 37);
-    private static readonly Color Green = Color.FromArgb(30, 215, 96);
+    private static Color Accent { get { return UiTheme.Accent; } }
 
     // Section title, then key and action pairs.
     internal static readonly string[][] FixedSections =
@@ -30,7 +30,7 @@ internal sealed class HelpDialog : Form
     internal static IEnumerable<string[]> Sections(ShortcutMap shortcuts)
     {
         var keys = new List<string> { "快捷鍵（設定 → 快捷鍵可變更）" };
-        for (int i = 1; i <= ShortcutMap.Lock; i++)
+        for (int i = 1; i <= ShortcutMap.Game; i++)
         {
             keys.Add(shortcuts.Describe(i));
             keys.Add(ShortcutMap.Titles[i]);
@@ -58,12 +58,12 @@ internal sealed class HelpDialog : Form
         int height = 0;
         foreach (string[] section in Sections(shortcuts))
         {
-            AddRow(grid, Label(section[0], Green, 11, true), null, 34);
+            AddRow(grid, Label(section[0], Accent, 11, true), null, 34);
             height += 34;
             for (int i = 1; i + 1 < section.Length; i += 2)
             {
-                AddRow(grid, Key(section[i]), Label(section[i + 1], Color.White, 10, false), 30);
-                height += 30;
+                AddRow(grid, Key(section[i]), Label(section[i + 1], Color.White, 10, false), 28);
+                height += 28;
             }
         }
 
@@ -113,7 +113,7 @@ internal sealed class HelpDialog : Form
         var button = new Button
         {
             Text = text, Width = width, Height = 38, FlatStyle = FlatStyle.Flat, Margin = new Padding(8, 8, 0, 0),
-            BackColor = primary ? Green : Card, ForeColor = primary ? Color.Black : Color.White,
+            BackColor = primary ? Accent : Card, ForeColor = primary ? UiTheme.Contrast : Color.White,
             UseVisualStyleBackColor = false
         };
         button.FlatAppearance.BorderSize = 0;

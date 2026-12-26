@@ -55,7 +55,7 @@ internal sealed class Overlay : Form
 {
     private readonly NotifyIcon tray;
     private readonly DesktopUpdates updates;
-    private readonly Icon trayIcon;
+    private readonly Icon trayIcon, gameIcon;
     private readonly Timer timer = new Timer();
     private readonly Timer animation = new Timer();
     private readonly Stopwatch slide = new Stopwatch();
@@ -145,6 +145,7 @@ internal sealed class Overlay : Form
         menu.SearchLyrics.Click += delegate { SearchLyrics(); };
         menu.Settings.Click += delegate { OpenSettings(); };
         menu.MoveLyrics.Click += delegate { PlaceOverlay(); };
+        menu.GameMode.Click += delegate { ToggleGameMode(); };
         menu.LockEdit.Click += delegate { ToggleEditLock(); };
         menu.OverlayControls.DropDownItems.Add("為目前歌曲匯入 LRC", null, delegate { ImportLyrics(); });
         menu.OverlayControls.DropDownItems.Add("歌詞提早 0.5 秒", null, delegate { ShiftLyrics(SyncedLyrics.OffsetStep); });
@@ -245,9 +246,10 @@ internal sealed class Overlay : Form
         };
         using (var iconStream = typeof(Overlay).Assembly.GetManifestResourceStream("SpotifyLyricsOverlay.ico"))
             trayIcon = new Icon(iconStream, SystemInformation.SmallIconSize);
+        gameIcon = BadgedIcon(trayIcon);
         tray = new NotifyIcon
         {
-            Icon = trayIcon, Text = "Spotify 歌詞浮窗",
+            Icon = Shortcuts.GameMode ? gameIcon : trayIcon, Text = "Spotify 歌詞浮窗",
             Visible = true,
         };
         updates = new DesktopUpdates(tray, menu, Close);
@@ -343,6 +345,7 @@ internal sealed class Overlay : Form
                 EnableStartupOnce();
                 if (key == null) return;
                 Shortcuts.Load(key);
+                UiTheme.Load(key);
                 object storedSize = key.GetValue("TextSize", 1);
                 int size = storedSize is int ? (int)storedSize : 1;
                 if (size >= 0 && size < TextScales.Length) textSize = size;
@@ -416,7 +419,7 @@ internal sealed class Overlay : Form
         catch (System.IO.InvalidDataException) { }
     }
 
-    private void SaveAppearance()
+    internal void SaveAppearance()
     {
         if (testSource != IntPtr.Zero) return;
         try
@@ -424,6 +427,7 @@ internal sealed class Overlay : Form
             using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey))
             {
                 if (key == null) return;
+                UiTheme.Save(key);
                 key.SetValue("LyricRows", syncedLyrics.RowCount);
                 key.SetValue("KaraokeMode", KaraokeMode);
                 key.SetValue("Karaoke", KaraokeMode == 0 ? 0 : 1);
@@ -510,12 +514,45 @@ internal sealed class Overlay : Form
 
     private void RefreshEditCommands()
     {
+        menu.GameMode.Checked = Shortcuts.GameMode;
+        menu.GameMode.ToolTipText = Shortcuts.Describe(ShortcutMap.Game);
+        if (tray != null) tray.Icon = Shortcuts.GameMode ? gameIcon : trayIcon;
         menu.LockEdit.Checked = Shortcuts.Locked;
         menu.MoveLyrics.Enabled = !Shortcuts.Locked;
         menu.MoveLyrics.ToolTipText = Shortcuts.Describe(ShortcutMap.Edit);
         menu.LockEdit.ToolTipText = Shortcuts.Describe(ShortcutMap.Lock);
         menu.OverlayControls.DropDownItems[1].ToolTipText = Shortcuts.Describe(5);
         menu.OverlayControls.DropDownItems[2].ToolTipText = Shortcuts.Describe(6);
+    }
+
+    [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr icon);
+
+    private static Icon BadgedIcon(Icon original)
+    {
+        using (var image = original.ToBitmap())
+        {
+            using (var g = Graphics.FromImage(image))
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                float d = image.Width * 0.58f, x = image.Width - d;
+                g.FillEllipse(Brushes.Black, x, 0, d, d);
+                g.FillEllipse(Brushes.Gold, x + 1, 1, d - 2, d - 2);
+            }
+            IntPtr handle = image.GetHicon();
+            try { using (var icon = Icon.FromHandle(handle)) return (Icon)icon.Clone(); }
+            finally { DestroyIcon(handle); }
+        }
+    }
+
+    internal void ToggleGameMode()
+    {
+        mousePressed = false;
+        editGeneration++;
+        if (!Shortcuts.SetGameMode(!Shortcuts.GameMode))
+            Hint("遊戲模式已關閉", "無法恢復滑鼠編輯，請重新指定快捷鍵。");
+        SaveShortcuts();
+        RefreshEditCommands();
+        if (settingsWindow != null && !settingsWindow.IsDisposed) settingsWindow.RefreshLock();
     }
 
     internal void ToggleEditLock()
@@ -600,6 +637,7 @@ internal sealed class Overlay : Form
 
     private async void HandleHotkey(int id)
     {
+        if (id == ShortcutMap.Game) { ToggleGameMode(); return; }
         if (id == ShortcutMap.Lock) { ToggleEditLock(); return; }
         if (id == ShortcutMap.Edit) { PlaceOverlay(); return; }
         if (id == 1) { ToggleVisibility(); return; }
@@ -1029,6 +1067,7 @@ internal sealed class Overlay : Form
         tray.Visible = false;
         tray.Dispose();
         menu.Dispose();
+        gameIcon.Dispose();
         trayIcon.Dispose();
         base.OnFormClosed(args);
     }

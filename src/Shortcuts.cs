@@ -8,24 +8,29 @@ using Microsoft.Win32;
 // Win32 modifier flags in the next nibble. Zero means explicitly disabled.
 internal sealed class ShortcutMap
 {
-    internal const int Edit = 7, Lock = 8;
+    internal const int Edit = 7, Lock = 8, Game = 9;
     internal static readonly string[] Titles = { "", "顯示／隱藏歌詞", "上一首", "播放／暫停", "下一首",
-        "歌詞提早 0.5 秒", "歌詞延後 0.5 秒", "移動／調整大小", "鎖定字幕編輯" };
+        "歌詞提早 0.5 秒", "歌詞延後 0.5 秒", "移動／調整大小", "鎖定字幕編輯", "遊戲模式" };
     internal static readonly string[] Names = { "", "Visibility", "Previous", "PlayPause", "Next",
-        "Earlier", "Later", "Edit", "Lock" };
+        "Earlier", "Later", "Edit", "Lock", "Game" };
     private static readonly int[] Defaults = { 0, 0x300 | (int)Keys.L, 0x300 | (int)Keys.Left,
         0x300 | (int)Keys.Space, 0x300 | (int)Keys.Right, 0x300 | (int)Keys.OemOpenBrackets,
-        0x300 | (int)Keys.OemCloseBrackets, (int)Keys.MButton, 0 };
+        0x300 | (int)Keys.OemCloseBrackets, (int)Keys.MButton, 0, 0 };
     internal static readonly List<Keys> Keyboard = KeyList();
     private readonly int[] bindings = (int[])Defaults.Clone();
-    private readonly int[] ids = new int[Lock + 1];
+    private readonly int[] ids = new int[Game + 1];
     private readonly Func<int, int, bool> register;
     private readonly Action<int> unregister;
     private readonly Func<bool, bool> hook;
     private bool hooked, started;
     internal bool Locked { get; private set; }
     internal int this[int action] { get { return bindings[action]; } }
-    internal int MouseKey { get { return hooked && !Locked ? bindings[Edit] : 0; } }
+    internal bool GameMode { get; private set; }
+    private bool Suspended(int action, int value)
+    {
+        return action == Edit && (Locked || (GameMode && Mouse(value)));
+    }
+    internal int MouseKey { get { return hooked && !Locked && !GameMode ? bindings[Edit] : 0; } }
 
     internal ShortcutMap(Func<int, int, bool> register, Action<int> unregister, Func<bool, bool> hook)
     {
@@ -100,16 +105,18 @@ internal sealed class ShortcutMap
         int value = bindings[action];
         if (value == 0) return Label(value);
         if (action == Edit && Locked) return Label(value) + "（已鎖定）";
+        if (action == Edit && GameMode && Mouse(value)) return Label(value) + "（遊戲模式）";
         return Label(value) + (started && ids[action] == 0 && !(action == Edit && hooked) ? "（未啟用）" : "");
     }
 
     internal void Load(RegistryKey root)
     {
+        GameMode = object.Equals(root.GetValue("GameMode"), 1);
         Locked = object.Equals(root.GetValue("EditLocked"), 1);
         using (var key = root.OpenSubKey("Shortcuts"))
         {
             if (key == null) return;
-            for (int i = 1; i <= Lock; i++)
+            for (int i = 1; i <= Game; i++)
             {
                 int value = key.GetValue(Names[i]) as int? ?? Defaults[i];
                 if (Valid(i, value)) bindings[i] = value;
@@ -119,23 +126,24 @@ internal sealed class ShortcutMap
 
     internal void Save(RegistryKey root)
     {
+        root.SetValue("GameMode", GameMode ? 1 : 0);
         root.SetValue("EditLocked", Locked ? 1 : 0);
         using (var key = root.CreateSubKey("Shortcuts"))
-            for (int i = 1; i <= Lock; i++) key.SetValue(Names[i], bindings[i]);
+            for (int i = 1; i <= Game; i++) key.SetValue(Names[i], bindings[i]);
     }
 
     internal string Start()
     {
         started = true;
         var failed = new List<string>();
-        for (int i = 1; i <= Lock; i++)
-            if (!(Locked && i == Edit) && !Activate(i, bindings[i])) failed.Add(Titles[i]);
+        for (int i = 1; i <= Game; i++)
+            if (!Suspended(i, bindings[i]) && !Activate(i, bindings[i])) failed.Add(Titles[i]);
         return string.Join("、", failed);
     }
 
     internal void Stop()
     {
-        for (int i = 1; i <= Lock; i++) Release(i);
+        for (int i = 1; i <= Game; i++) Release(i);
         started = false;
     }
 
@@ -158,7 +166,7 @@ internal sealed class ShortcutMap
             return true;
         }
         if (value == bindings[action] && ids[action] != 0) return true;
-        int id = ids[action] == action ? action + Lock : action;
+        int id = ids[action] == action ? action + Game : action;
         if (!register(id, value)) return false;
         Release(action);
         ids[action] = id;
@@ -168,9 +176,9 @@ internal sealed class ShortcutMap
     internal string Change(int action, int value)
     {
         if (!Valid(action, value)) return "請選擇有效的按鍵。";
-        for (int i = 1; i <= Lock; i++)
+        for (int i = 1; i <= Game; i++)
             if (i != action && value != 0 && bindings[i] == value) return "這組按鍵已用於「" + Titles[i] + "」。";
-        bool suspended = action == Edit && Locked;
+        bool suspended = Suspended(action, value);
         if (started && !(suspended && Mouse(value)) && !Activate(action, value))
             return "無法啟用，可能是系統保留或其他程式已使用。原設定已保留。";
         if (suspended) Release(action);
@@ -181,8 +189,19 @@ internal sealed class ShortcutMap
     internal bool SetLocked(bool locked)
     {
         Locked = locked;
-        if (locked) Release(Edit);
-        return locked || !started || Activate(Edit, bindings[Edit]);
+        return RefreshEdit();
+    }
+
+    internal bool SetGameMode(bool enabled)
+    {
+        GameMode = enabled;
+        return !Mouse(bindings[Edit]) || RefreshEdit();
+    }
+
+    private bool RefreshEdit()
+    {
+        if (Suspended(Edit, bindings[Edit])) { Release(Edit); return true; }
+        return !started || Activate(Edit, bindings[Edit]);
     }
 
     internal int ActionFor(int id)
@@ -206,7 +225,7 @@ internal sealed class ShortcutMap
 }
 
 // A selector also works when Windows or another program intercepts the desired key.
-internal sealed class ShortcutDialog : Form
+internal sealed class ShortcutDialog : GlassDialog
 {
     private readonly ComboBox key = new ComboBox();
     private readonly List<int> values = new List<int>();
@@ -230,7 +249,7 @@ internal sealed class ShortcutDialog : Form
         ClientSize = new Size(438, 248);
         int current = overlay.Shortcuts[action];
         preview.SetBounds(20, 14, 398, 34);
-        preview.ForeColor = SettingsWindow.Green;
+        preview.ForeColor = SettingsWindow.Accent;
         Controls.Add(preview);
         key.DropDownStyle = ComboBoxStyle.DropDownList;
         key.SetBounds(20, 54, 398, 32);
@@ -253,7 +272,7 @@ internal sealed class ShortcutDialog : Form
         key.SelectedIndexChanged += delegate { RefreshChoice(); };
         key.SelectedIndex = values.IndexOf(current & 255);
         var hint = new Label { Text = action == ShortcutMap.Edit ?
-            "滑鼠按鍵只在歌詞範圍內生效，全螢幕時放行。鍵盤組合全域生效。" :
+            "滑鼠按鍵只在歌詞範圍內生效，全螢幕或遊戲模式時放行。鍵盤組合全域生效。" :
             "全域快捷鍵會影響其他程式。建議搭配修飾鍵，避免占用一般輸入。", ForeColor = SettingsWindow.Muted };
         hint.SetBounds(20, 132, 398, 54);
         Controls.Add(hint);
@@ -263,7 +282,7 @@ internal sealed class ShortcutDialog : Form
         cancel.DialogResult = DialogResult.Cancel;
         CancelButton = cancel;
         var save = Button("套用", 324);
-        save.ForeColor = SettingsWindow.Green;
+        save.ForeColor = SettingsWindow.Accent;
         save.Click += delegate { Apply(Choice()); };
         AcceptButton = save;
     }

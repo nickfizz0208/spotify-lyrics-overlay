@@ -805,9 +805,18 @@ internal static partial class OverlayUpdateTests
         Assert(ShortcutMap.Matches(4, 0x207, 0, false) && ShortcutMap.Matches(4, 0x208, 0, true) &&
             map.CanPress(point, area, () => false) && !map.CanPress(point, area, () => true) &&
             !map.CanPress(Point.Empty, area, () => false), "pass fullscreen and outside clicks; accept only lyrics hit");
+        Assert(!map.GameMode && map[ShortcutMap.Game] == 0 && map.Change(ShortcutMap.Game, 0x377) == null &&
+            map.ActionFor(9) == ShortcutMap.Game && map.SetGameMode(true) && !hooked && !map.CanPress(point, area, () => false),
+            "windowed game mode releases mouse input and keeps its toggle shortcut");
+        Assert(map.Change(ShortcutMap.Edit, 5) == null && !hooked && map.Change(ShortcutMap.Edit, 0x378) == null &&
+            registered.ContainsValue(0x378) && map.Change(ShortcutMap.Edit, 4) == null && !registered.ContainsValue(0x378) &&
+            !hooked, "game mode suspends side and middle buttons but permits keyboard placement");
+        Assert(map.SetGameMode(false) && hooked && map.CanPress(point, area, () => false) &&
+            !map.CanPress(point, area, () => true) && map.Change(ShortcutMap.Game, 0) == null,
+            "turning game mode off preserves full-screen protection");
         Assert(map.Change(1, 0x371) != null && map.ActionFor(1) == 1 && registered[1] == 0x34c &&
             map.Change(1, map[2]) != null, "conflicting and duplicate shortcuts leave old key registered");
-        Assert(map.Change(1, 0x372) == null && map.ActionFor(1) == 0 && map.ActionFor(9) == 1 &&
+        Assert(map.Change(1, 0x372) == null && map.ActionFor(1) == 0 && map.ActionFor(ShortcutMap.Game + 1) == 1 &&
             !registered.ContainsValue(0x34c), "new registration replaces old and ignores stale messages");
         Assert(map.Change(ShortcutMap.Edit, 0) == null && !hooked && !map.CanPress(point, area, () => false),
             "disabled mouse binding removes global hook");
@@ -828,11 +837,26 @@ internal static partial class OverlayUpdateTests
         string path = @"Software\SpotifyLyricsOverlay-Tests-" + Guid.NewGuid().ToString("N");
         try
         {
-            using (var root = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(path)) map.Save(root);
+            map.SetGameMode(true);
+            using (var root = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(path))
+            {
+                map.Save(root);
+                UiTheme.Rgb = 0x7c797a;
+                UiTheme.Opacity = 40;
+                UiTheme.Save(root);
+                UiTheme.Rgb = 0;
+                UiTheme.Opacity = 100;
+                UiTheme.Load(root);
+                Assert(UiTheme.Rgb == 0x7c797a && UiTheme.Opacity == 40, "restore custom accent and acrylic tint");
+                UiTheme.Rgb = UiTheme.Colors[0];
+                UiTheme.Opacity = 75;
+            }
             var restored = new ShortcutMap((id, value) => true, id => { }, on => { hooked = on; return true; });
             using (var root = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(path)) restored.Load(root);
             Assert(restored.Start() == "" && restored.Locked && !hooked && restored[1] == 0x372 && restored[6] == 0 &&
                 restored[8] == 0x375, "restore remapped keys, disabled action and edit lock from registry");
+            Assert(restored.GameMode && restored.SetLocked(false) && !hooked && restored.SetLocked(true) &&
+                restored.SetGameMode(false) && !hooked, "restart preserves game mode independently of edit lock");
             Assert(restored.SetLocked(false) && hooked && restored.CanPress(point, area, () => false),
                 "unlock restores mouse editing after restart");
             restored.Stop();
@@ -851,7 +875,7 @@ internal static partial class OverlayUpdateTests
             var map = new ShortcutMap((id, value) =>
                 Native.RegisterHotKey(owner.Handle, id, 0x4000u | (uint)(value >> 8), (uint)(value & 255)),
                 id => Native.UnregisterHotKey(owner.Handle, id), enable => false);
-            for (int i = 1; i <= ShortcutMap.Lock; i++) map.Change(i, 0);
+            for (int i = 1; i <= ShortcutMap.Game; i++) map.Change(i, 0);
             map.Start();
             const uint mods = 0x4003;
             try
@@ -880,7 +904,7 @@ internal static partial class OverlayUpdateTests
             !SettingsGlass.Supported(22621, false, true, true) && !SettingsGlass.Supported(22621, false, false, false),
             "acrylic eligibility excludes older Windows, remote sessions, high contrast and disabled composition");
         Assert(SettingsGlass.Material(SettingsWindow.Surface).A == 0 && SettingsGlass.Material(SettingsWindow.Ink).A == 255 &&
-            SettingsGlass.Material(SettingsWindow.Green).A == 255 &&
+            SettingsGlass.Material(SettingsWindow.Accent).A == 255 &&
             SettingsGlass.Material(SettingsWindow.Side).A > SettingsGlass.Material(SettingsWindow.CardColor).A,
             "glass separates the sidebar and cards while leaving text and accents opaque");
         foreach (int dpi in new[] { 96, 120, 144 })
@@ -965,6 +989,33 @@ internal static partial class OverlayUpdateTests
                 Assert(cards.Length == 1 && cards[0].Top - window.Content.Controls.OfType<SettingsWindow.PreviewBox>().Single().Bottom == 12 &&
                     cards.All(c => c.Padding.All == 16 && c.Radius == 12 && c.Rows.All(r => r.Control.Right == r.ClientSize.Width)),
                     "appearance cards share 16px padding, 12px gap and aligned controls");
+                var picker = Descendants(window.Content).OfType<SettingsWindow.ThemePicker>().Single();
+                foreach (int rgb in UiTheme.Colors)
+                {
+                    picker.Choose(rgb);
+                    Assert((SettingsWindow.Accent.ToArgb() & 0xffffff) == rgb, "accent preset " + rgb);
+                }
+                picker.Choose(UiTheme.Colors[0]);
+                var glass = (SettingsWindow.Segmented)cards[0].Rows.Single(r => r.Title == "毛玻璃透明度").Control;
+                for (int level = 0; level < UiTheme.Levels.Length; level++)
+                {
+                    glass.Choose(level);
+                    Assert(SettingsGlass.Gradient >> 24 == new[] { 255, 204, 191, 153, 102 }[level],
+                        "acrylic tint alpha " + UiTheme.Levels[level]);
+                }
+                glass.Choose(2);
+                Assert(Descendants(window).OfType<SettingsWindow.GlassTitle>().Single().Visible == window.GlassActive,
+                    "custom caption follows acrylic availability");
+                foreach (string option in new[] { "字幕描邊", "背景底色" })
+                {
+                    var pair = (SettingsWindow.ButtonPair)cards[0].Rows.Single(r => r.Title == option).Control;
+                    var capsule = (SettingsWindow.ToggleSwitch)pair.First;
+                    bool before = capsule.On;
+                    capsule.Flip();
+                    Assert(capsule.On != before && capsule.On == (option == "字幕描邊" ? overlay.Caption.Stroke : overlay.Caption.Background)
+                        && pair.Second.Enabled && capsule.Size == new Size(52, 28), "capsule plus custom colour " + option);
+                    capsule.Flip();
+                }
                 var swatches = Descendants(window.Content).OfType<SettingsWindow.SwatchPicker>().Single();
                 swatches.Choose(3);
                 var opacity = (SettingsWindow.Segmented)cards[0].Rows.Single(r => r.Title == "歌詞透明度").Control;
@@ -982,8 +1033,8 @@ internal static partial class OverlayUpdateTests
                 var catalogs = Descendants(window.Content).OfType<SettingsWindow.Segmented>().First();
                 Assert(catalogs.Options.SequenceEqual(new[] { "自動", "LRCLIB", "網易雲", "QQ", "酷狗" }), "catalog names stay short in the window");
                 window.ShowCategory(5);
-                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Count(r => r.Control is SettingsWindow.FlatButton) == 8,
-                    "shortcut page provides eight editable actions");
+                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Count(r => r.Control is SettingsWindow.FlatButton) == 9,
+                    "shortcut page provides nine editable actions");
                 foreach (int menuDpi in new[] { 96, 120, 144, 192, 96 })
                 {
                     var fullMenu = overlay.MenuView;
@@ -997,6 +1048,14 @@ internal static partial class OverlayUpdateTests
                         previousBottom = item.Bounds.Bottom;
                     }
                 }
+                for (int action = 1; action <= ShortcutMap.Game; action++)
+                    using (var sheet = new ShortcutDialog(overlay, action))
+                    {
+                        sheet.Show();
+                        Assert(sheet.Visible && sheet.Text.EndsWith(ShortcutMap.Titles[action]) &&
+                            (SettingsGlass.Available() || !sheet.GlassEnabled), "shortcut dialog fallback " + action);
+                        sheet.Close();
+                    }
                 using (var editor = new ShortcutDialog(overlay, ShortcutMap.Edit))
                 {
                     editor.Show();
@@ -1016,8 +1075,14 @@ internal static partial class OverlayUpdateTests
                     "settings also disable placement when locked");
                 overlay.MenuView.LockEdit.PerformClick();
                 Assert(overlay.MenuView.MoveLyrics.Enabled && !overlay.Shortcuts.Locked, "tray unlock restores placement");
+                overlay.MenuView.GameMode.PerformClick();
+                Assert(overlay.Shortcuts.GameMode && overlay.MenuView.GameMode.Checked && overlay.MenuView.MoveLyrics.Enabled,
+                    "tray game mode preserves manual placement");
+                window.ShowCategory(3);
+                ((SettingsWindow.ToggleSwitch)Descendants(window.Content).OfType<SettingsWindow.Row>().Single(r => r.Title == "遊戲模式").Control).Flip();
+                Assert(!overlay.MenuView.GameMode.Checked, "settings game toggle refreshes the tray");
                 window.ShowSearch("毛玻璃");
-                Assert(!Descendants(window.Content).OfType<SettingsWindow.Row>().Any(), "no manual glass setting");
+                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Single().Title == "毛玻璃透明度", "only opacity, no manual glass switch");
                 var field = Descendants(window).OfType<SettingsWindow.SearchField>().Single();
                 var strip = (SettingsWindow.RoundPanel)field.Parent;
                 Assert(strip.Fill == SettingsWindow.Side && strip.BackColor == SettingsWindow.Side &&
@@ -1027,7 +1092,7 @@ internal static partial class OverlayUpdateTests
                     SettingsWindow.SearchField.Cue.GetBrightness() > SettingsWindow.Muted.GetBrightness() &&
                     field.TextLength == 0, "brighter hint is separate from search input");
                 field.Text = "透明度";
-                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Count() == 2, "both opacity controls searchable");
+                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Count() == 3, "all three opacity controls searchable");
                 field.Clear();
                 using (var toggle = new SettingsWindow.ToggleSwitch(false, on => on))
                 using (var pixels = new Bitmap(52, 28))
@@ -1051,7 +1116,10 @@ internal static partial class OverlayUpdateTests
                         Assert(dialog.Value.Left == 0x7c797a && dialog.Value.Right == 0x7c797a &&
                             controls.Count(c => c.Text == "選色…") == 2 && controls.All(c => !c.Text.Contains("取色")),
                             "HEX and two palette buttons without screen sampling for " + title);
-                        controls.OfType<System.Windows.Forms.CheckBox>().Single().Checked = true;
+                        var gradient = controls.OfType<SettingsWindow.ToggleSwitch>().Single();
+                        Assert(!boxes[1].Enabled && !gradient.On, "single colour disables the endpoint");
+                        gradient.Flip();
+                        Assert(boxes[1].Enabled && gradient.On, "gradient switch enables the endpoint");
                         boxes[1].Text = "#252525";
                         Assert(dialog.Value.Left == 0x7c797a && dialog.Value.Right == 0x252525, "independent gradient endpoints " + title);
                         dialog.Close();

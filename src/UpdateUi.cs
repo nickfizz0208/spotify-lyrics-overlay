@@ -375,7 +375,7 @@ internal sealed class UpdateDialog : Form
     private static readonly Color Surface = Color.FromArgb(25, 25, 25);
     private static readonly Color Card = Color.FromArgb(37, 37, 37);
     private static readonly Color Muted = Color.FromArgb(183, 183, 183);
-    private static readonly Color Green = Color.FromArgb(30, 215, 96);
+    private static Color Accent { get { return UiTheme.Accent; } }
     private readonly Label status;
     private readonly ProgressBar progress;
     private readonly Button apply, later, skip;
@@ -404,7 +404,7 @@ internal sealed class UpdateDialog : Form
             Color.White, 19), 0, 0);
         grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         grid.Controls.Add(Heading(release == null ? "目前版本  " + current :
-            "目前  " + current + "    →    最新  " + release.Tag, Green, 12), 0, 1);
+            "目前  " + current + "    →    最新  " + release.Tag, Accent, 12), 0, 1);
         grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
         if (checkOnly)
         {
@@ -534,7 +534,7 @@ internal sealed class UpdateDialog : Form
         var button = new Button
         {
             Text = text, Width = width, Height = 38, FlatStyle = FlatStyle.Flat,
-            BackColor = primary ? Green : Card, ForeColor = primary ? Color.Black : Color.White,
+            BackColor = primary ? Accent : Card, ForeColor = primary ? UiTheme.Contrast : Color.White,
             UseVisualStyleBackColor = false
         };
         button.FlatAppearance.BorderSize = 0;

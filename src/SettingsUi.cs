@@ -19,8 +19,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     internal static readonly Color Rule = Color.FromArgb(58, 58, 64);
     internal static readonly Color Ink = Color.FromArgb(240, 240, 242);
     internal static readonly Color Muted = Color.FromArgb(160, 160, 168);
-    internal static readonly Color Green = Color.FromArgb(30, 215, 96);
-    internal static readonly Color Chosen = Color.FromArgb(50, 78, 71);
+    internal static Color Accent { get { return UiTheme.Accent; } }
+    internal static Color Chosen { get { return UiTheme.Tint(Raised, 16); } }
     internal static readonly Color Raised = Color.FromArgb(52, 52, 58);
     internal const string FontName = "Microsoft JhengHei UI";
     internal static readonly string IconFont = PickIconFont();
@@ -58,17 +58,104 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private bool editingInk;
     internal bool GlassActive { get; private set; }
     private bool applyingGlass;
+    private readonly GlassTitle titleBar = new GlassTitle();
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
+        int x, int y, int width, int height, int flags);
 
-    private void UpdateGlass()
+    // Keep the system resize frame and delegate caption dragging to Windows.
+    internal sealed class GlassTitle : GlassControl
+    {
+        internal GlassTitle()
+        {
+            Visible = false;
+            Dock = DockStyle.Top;
+            Height = 36;
+            BackColor = Surface;
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+        }
+
+        private int ButtonWidth { get { return Height * 4 / 3; } }
+        private int Hit(Point p)
+        {
+            if (!ClientRectangle.Contains(p)) return -1;
+            int button = (Width - 1 - p.X) / Math.Max(1, ButtonWidth);
+            return button < 3 ? button : -1;
+        }
+        private int hover = -1;
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int hit = Hit(e.Location);
+            if (hover != hit) { hover = hit; Invalidate(); }
+        }
+        protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); }
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x84 && Hit(PointToClient(Cursor.Position)) < 0)
+            {
+                m.Result = new IntPtr(-1); // HTTRANSPARENT lets the form handle HTCAPTION
+                return;
+            }
+            base.WndProc(ref m);
+        }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            var form = FindForm();
+            switch (Hit(e.Location))
+            {
+                case 0: form.Close(); break;
+                case 1: form.WindowState = form.WindowState == FormWindowState.Maximized ?
+                    FormWindowState.Normal : FormWindowState.Maximized; break;
+                case 2: form.WindowState = FormWindowState.Minimized; break;
+            }
+        }
+        protected override void DrawContent(PaintEventArgs e)
+        {
+            var form = FindForm();
+            var g = e.Graphics;
+            int inset = Height / 4;
+            if (form.Icon != null) g.DrawIcon(form.Icon, new Rectangle(inset, inset, Height / 2, Height / 2));
+            SettingsGlass.DrawText(g, form.Text, Font, new Rectangle(Height, 0, Width - Height - 3 * ButtonWidth, Height),
+                Ink, TextFormatFlags.VerticalCenter);
+            if (hover >= 0)
+                using (var b = new SolidBrush(hover == 0 ? Color.Firebrick : Raised))
+                    g.FillRectangle(b, Width - (hover + 1) * ButtonWidth, 0, ButtonWidth, Height);
+            int x = Width - ButtonWidth / 2, y = Height / 2, d = Math.Max(4, Height / 7);
+            using (var pen = new Pen(Ink, Math.Max(1f, Height / 36f)))
+            {
+                g.DrawLine(pen, x - d, y - d, x + d, y + d);
+                g.DrawLine(pen, x - d, y + d, x + d, y - d);
+                x -= ButtonWidth;
+                if (form.WindowState == FormWindowState.Maximized)
+                {
+                    g.DrawRectangle(pen, x - d, y - d + 3, d * 2 - 3, d * 2 - 3);
+                    g.DrawLines(pen, new[] { new Point(x-d+3,y-d+3), new Point(x-d+3,y-d),
+                        new Point(x+d,y-d), new Point(x+d,y+d-3), new Point(x+d-3,y+d-3) });
+                }
+                else g.DrawRectangle(pen, x - d, y - d, d * 2, d * 2);
+                x -= ButtonWidth;
+                g.DrawLine(pen, x - d, y, x + d, y);
+            }
+        }
+    }
+
+    private void UpdateGlass(bool force = false)
     {
         if (applyingGlass || !IsHandleCreated || IsDisposed || Disposing) return;
         applyingGlass = true;
         try
         {
             bool enable = SettingsGlass.Available();
-            if (enable == GlassActive) return;
+            if (!force && enable == GlassActive) return;
             bool ok = SettingsGlass.Apply(Handle, enable);
-            GlassActive = enable && ok;
+            bool active = enable && ok;
+            if (active != GlassActive)
+            {
+                GlassActive = active;
+                titleBar.Visible = active;
+                // SWP_FRAMECHANGED recalculates the standard non-client area on fallback.
+                SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x37);
+            }
             Invalidate(true);
         }
         finally { applyingGlass = false; }
@@ -152,6 +239,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         content.Layout += delegate { Stack(); };
         Controls.Add(content);
         Controls.Add(sidebar);
+        Controls.Add(titleBar);
         ShowCategory(0);
     }
 
@@ -225,6 +313,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         base.OnHandleCreated(e);
         GlassActive = false;
+        titleBar.Visible = false;
         int dark = 1;
         try { DwmSetWindowAttribute(Handle, 20, ref dark, 4); }
         catch (DllNotFoundException) { }
@@ -233,7 +322,18 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 
     protected override void WndProc(ref Message m)
     {
+        if (GlassActive && m.Msg == 0x83 && m.LParam != IntPtr.Zero) // WM_NCCALCSIZE
+        {
+            int left = Marshal.ReadInt32(m.LParam), top = Marshal.ReadInt32(m.LParam, 4);
+            base.WndProc(ref m);
+            int border = Math.Max(0, Marshal.ReadInt32(m.LParam) - left);
+            Marshal.WriteInt32(m.LParam, 4, top + border);
+            m.Result = IntPtr.Zero;
+            return;
+        }
         base.WndProc(ref m);
+        if (GlassActive && m.Msg == 0x84 && titleBar.Bounds.Contains(PointToClient(Cursor.Position)))
+            m.Result = new IntPtr(2); // HTCAPTION
         // Composition, system preferences or terminal session changed.
         if (overlay != null && (m.Msg == 0x031E || m.Msg == 0x001A || m.Msg == 0x02B1)) UpdateGlass();
     }
@@ -263,7 +363,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private Card ShortcutCard()
     {
         var card = new Card();
-        for (int i = 1; i <= ShortcutMap.Lock; i++)
+        for (int i = 1; i <= ShortcutMap.Game; i++)
         {
             int action = i;
             var button = new FlatButton(overlay.Shortcuts.Describe(action), false, delegate { ConfigureShortcut(action); });
@@ -276,6 +376,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private Card LockCard()
     {
         var card = new Card();
+        card.AddRow(new Row("遊戲模式", "暫停滑鼠編輯，鍵盤和托盤仍可調整位置",
+            new ToggleSwitch(overlay.Shortcuts.GameMode, on =>
+            {
+                if (on != overlay.Shortcuts.GameMode) overlay.ToggleGameMode();
+                return overlay.Shortcuts.GameMode;
+            })));
         card.AddRow(new Row("鎖定字幕編輯", "只鎖定調整工具列，歌詞和播放控制照常",
             new ToggleSwitch(overlay.Shortcuts.Locked, on =>
             {
@@ -301,7 +407,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 blocks.Add(Heading("外觀", "字幕的大小、顏色與樣式，調整後立刻套用。"));
                 preview = new PreviewBox(overlay, lyrics) { Height = 184 };
                 blocks.Add(preview);
-                blocks.Add(SettingsCard(menu.Appearance.Items));
+                var appearance = SettingsCard(menu.Appearance.Items);
+                AddTheme(appearance, "");
+                blocks.Add(appearance);
                 break;
             case 1:
                 blocks.Add(Heading("歌詞", "歌詞從哪裡來、要不要翻譯，以及目前這首歌的調整。"));
@@ -375,10 +483,17 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             (Hints.ContainsKey(item.Text) && Hints[item.Text].IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
-        bool lockResult = "鎖定字幕編輯".Contains(query);
+        bool lockResult = "鎖定字幕編輯".Contains(query) || "遊戲模式".Contains(query);
+        bool themeResult = "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
         bool shortcutResult = "快捷鍵".Contains(query);
-        var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
+        var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !themeResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
         if (found.Count > 0) blocks.Add(SettingsCard(found));
+        if (themeResult)
+        {
+            var theme = new Card();
+            AddTheme(theme, query);
+            blocks.Add(theme);
+        }
         if (lockResult) blocks.Add(LockCard());
         if (shortcutResult) blocks.Add(ShortcutCard());
         Place(blocks);
@@ -499,7 +614,65 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         finally { editingInk = false; }
     }
 
-    private Control SettingsCard(IEnumerable<ToolStripMenuItem> items)
+    private void AddTheme(Card card, string query)
+    {
+        if ("主色調".Contains(query))
+            card.AddRow(new Row("主色調", "綠、粉、藍、紫、白或自訂", new ThemePicker(this)));
+        if ("毛玻璃透明度".Contains(query))
+            card.AddRow(new Row("毛玻璃透明度", "數值越低，背景越透明", new Segmented(
+                UiTheme.Levels.Select(level => level + "%").ToArray(), Array.IndexOf(UiTheme.Levels, UiTheme.Opacity),
+                index =>
+                {
+                    UiTheme.Opacity = UiTheme.Levels[index];
+                    overlay.SaveAppearance();
+                    UpdateGlass(true);
+                    return index;
+                })));
+    }
+
+    internal sealed class ThemePicker : Painted
+    {
+        private readonly SettingsWindow owner;
+        internal ThemePicker(SettingsWindow owner) { this.owner = owner; AccessibleName = "主色調"; }
+        public override Size GetPreferredSize(Size proposed) { return new Size(254, 32); }
+        internal void Choose(int rgb)
+        {
+            UiTheme.Rgb = rgb;
+            owner.overlay.SaveAppearance();
+            owner.menu.Invalidate();
+            owner.Invalidate(true);
+        }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            if (e.X < 160) Choose(UiTheme.Colors[e.X / 32]);
+            else if (e.X >= 166)
+            {
+                owner.editingInk = true;
+                try
+                {
+                    using (var dialog = new ColorDialog { FullOpen = true, Color = Accent })
+                        if (dialog.ShowDialog(owner) == DialogResult.OK) Choose(dialog.Color.ToArgb() & 0xffffff);
+                }
+                finally { owner.editingInk = false; }
+            }
+        }
+        protected override void DrawContent(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            for (int i = 0; i < UiTheme.Colors.Length; i++)
+            {
+                if (UiTheme.Colors[i] == UiTheme.Rgb)
+                    using (var pen = new Pen(Accent, 2)) g.DrawEllipse(pen, i * 32 + 3, 3, 26, 26);
+                PaintInk(g, new Rectangle(i * 32 + 6, 6, 20, 20), new CaptionInk(UiTheme.Colors[i]));
+            }
+            Rounded(g, new RectangleF(166, 0, 88, 32), InnerRadius, Raised);
+            PaintInk(g, new Rectangle(174, 7, 18, 18), new CaptionInk(UiTheme.Rgb));
+            SettingsGlass.DrawText(g, "自訂", Font, new Rectangle(198, 0, 56, 32), Ink, TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    private Card SettingsCard(IEnumerable<ToolStripMenuItem> items)
     {
         var card = new Card();
         foreach (var item in items)
@@ -517,15 +690,16 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                     if (preview != null) preview.Invalidate();
                     return selected();
                 };
-                Control control = item.Text == "字幕顏色"
-                    ? (Control)new SwatchPicker(Overlay.TextColors, selected(), choose, () => overlay.CustomText)
-                    : new Segmented(choices.Select(c => Short(c.Text)).ToArray(), selected(), choose);
+                Control control;
                 if (item.Text == "字幕描邊" || item.Text == "背景底色")
                 {
                     int target = item.Text == "字幕描邊" ? 1 : 2;
-                    control = new ButtonPair(control, new InkButton(
-                        () => target == 1 ? overlay.Caption.Outline : overlay.Caption.Back, () => EditInk(target)));
+                    control = new ButtonPair(new ToggleSwitch(selected() == 1, on => choose(on ? 1 : 0) == 1),
+                        new InkButton(() => target == 1 ? overlay.Caption.Outline : overlay.Caption.Back, () => EditInk(target)));
                 }
+                else control = item.Text == "字幕顏色"
+                    ? (Control)new SwatchPicker(Overlay.TextColors, selected(), choose, () => overlay.CustomText)
+                    : new Segmented(choices.Select(c => Short(c.Text)).ToArray(), selected(), choose);
                 card.AddRow(new Row(item.Text, hint, control));
             }
             else if (IsToggle(item))
@@ -776,9 +950,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             for (int i = 0; i < Options.Length; i++)
             {
                 var box = new Rectangle(x, 3, widths[i], Height - 6);
-                if (i == Selected) Rounded(g, box, box.Height / 2f, Green);
+                if (i == Selected) Rounded(g, box, box.Height / 2f, Accent);
                 else if (i == hover) Rounded(g, box, box.Height / 2f, Raised);
-                SettingsGlass.DrawText(g, Options[i], Font, box, i == Selected ? Color.Black : Ink,
+                SettingsGlass.DrawText(g, Options[i], Font, box, i == Selected ? UiTheme.Contrast : Ink,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 x += widths[i];
             }
@@ -856,13 +1030,13 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             for (int i = 0; i < colors.Length; i++)
             {
                 int x = i % 5 * 32, y = i / 5 * 30;
-                if (i == Selected) using (var pen = new Pen(Green, 2)) g.DrawEllipse(pen, x + 3, y + 2, 25, 25);
+                if (i == Selected) using (var pen = new Pen(Accent, 2)) g.DrawEllipse(pen, x + 3, y + 2, 25, 25);
                 PaintInk(g, new Rectangle(x + 6, y + 5, 19, 19), new CaptionInk(colors[i]));
             }
             bool active = Selected == colors.Length;
             Rounded(g, new RectangleF(164, 14, 90, 32), InnerRadius, active ? Chosen : Raised);
             PaintInk(g, new Rectangle(172, 21, 18, 18), custom());
-            SettingsGlass.DrawText(g, "自訂", Font, new Rectangle(196, 14, Width - 196, 32), active ? Green : Ink, TextFormatFlags.VerticalCenter);
+            SettingsGlass.DrawText(g, "自訂", Font, new Rectangle(196, 14, Width - 196, 32), active ? Accent : Ink, TextFormatFlags.VerticalCenter);
         }
     }
 
@@ -872,13 +1046,19 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         private readonly Func<bool, bool> change;
         internal ToggleSwitch(bool on, Func<bool, bool> change) { On = on; this.change = change; }
         public override Size GetPreferredSize(Size proposed) { return new Size(52, 28); }
-        internal void Flip() { On = change(!On); Invalidate(); }
+        internal event Action Changed;
+        internal void Flip()
+        {
+            On = change(!On);
+            if (Changed != null) Changed();
+            Invalidate();
+        }
         protected override void OnMouseClick(MouseEventArgs e) { Flip(); }
         protected override void DrawContent(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rounded(g, new RectangleF(0, 0, Width, Height), Height / 2f, On ? Green : Color.FromArgb(199, 199, 204));
+            Rounded(g, new RectangleF(0, 0, Width, Height), Height / 2f, On ? Accent : Color.FromArgb(199, 199, 204));
             float knob = Height - 6;
             g.FillEllipse(Brushes.Black, On ? Width - knob - 3 : 3, 3, knob, knob);
         }
@@ -900,8 +1080,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             Rounded(g, new RectangleF(0, 0, Width - 1, Height - 1), InnerRadius,
-                primary ? (over ? Color.FromArgb(70, 230, 130) : Green) : (over ? Color.FromArgb(66, 66, 74) : Raised));
-            SettingsGlass.DrawText(g, Text, Font, ClientRectangle, !Enabled ? Muted : primary ? Color.Black : Ink,
+                primary ? (over ? UiTheme.Tint(Color.White, 80) : Accent) : (over ? Color.FromArgb(66, 66, 74) : Raised));
+            SettingsGlass.DrawText(g, Text, Font, ClientRectangle, !Enabled ? Muted : primary ? UiTheme.Contrast : Ink,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
     }
@@ -922,7 +1102,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e);
-            First.Bounds = new Rectangle(0, 0, First.PreferredSize.Width, 32);
+            First.Bounds = new Rectangle(0, (32 - First.PreferredSize.Height) / 2, First.PreferredSize.Width, First.PreferredSize.Height);
             Second.Bounds = new Rectangle(First.Width + 8, 0, Second.PreferredSize.Width, 32);
         }
     }
@@ -950,7 +1130,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             var minus = new FlatButton("−", false, delegate { overlay.ShiftLyrics(-SyncedLyrics.OffsetStep); Refresh(); });
             var plus = new FlatButton("+", false, delegate { overlay.ShiftLyrics(SyncedLyrics.OffsetStep); Refresh(); });
             var reset = new FlatButton("重設", false, delegate { overlay.ShiftLyrics(0); Refresh(); });
-            value = new GlassLabel { ForeColor = Green, Font = new Font(FontName, 10, FontStyle.Bold), TextAlign = ContentAlignment.MiddleCenter };
+            value = new GlassLabel { ForeColor = Accent, Font = new Font(FontName, 10, FontStyle.Bold), TextAlign = ContentAlignment.MiddleCenter };
             Controls.AddRange(new Control[] { minus, value, plus, reset });
             minus.Bounds = new Rectangle(0, 0, 34, 32);
             value.Bounds = new Rectangle(38, 0, 120, 32);
@@ -964,7 +1144,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             double offset = lyrics.Offset;
             value.Text = Math.Abs(offset) < 0.05 ? "原本的時間" :
                 (offset > 0 ? "提早 " : "延後 ") + Math.Abs(offset).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " 秒";
-            value.ForeColor = Math.Abs(offset) < 0.05 ? Muted : Green;
+            value.ForeColor = Math.Abs(offset) < 0.05 ? Muted : Accent;
             base.Refresh();
         }
     }
@@ -985,13 +1165,13 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             var box = new RectangleF(0, 3, Width - 1, Height - 6);
             if (selected)
             {
-                Rounded(g, box, InnerRadius, Color.FromArgb(31, 42, 36));
-                using (var accent = new SolidBrush(Green)) g.FillRectangle(accent, 0, 3, 3, Height - 6);
+                Rounded(g, box, InnerRadius, UiTheme.Tint(Side, 14));
+                using (var accent = new SolidBrush(Accent)) g.FillRectangle(accent, 0, 3, 3, Height - 6);
             }
             else if (over) Rounded(g, box, InnerRadius, Color.FromArgb(40, 40, 45));
             if (IconFont != null)
                 using (var icon = new Font(IconFont, 11))
-                    SettingsGlass.DrawText(g, glyph, icon, new Rectangle(12, 0, 24, Height), selected ? Green : Muted,
+                    SettingsGlass.DrawText(g, glyph, icon, new Rectangle(12, 0, 24, Height), selected ? Accent : Muted,
                         TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             using (var font = new Font(FontName, 10.5f, selected ? FontStyle.Bold : FontStyle.Regular))
                 SettingsGlass.DrawText(g, Text, font, new Rectangle(IconFont != null ? 42 : 14, 0, Width - 46, Height),
@@ -1025,7 +1205,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             CardEdge(g, bounds, OuterRadius, Color.FromArgb(30, Color.White));
             var flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
             string title = lyrics.HasPreviewLine ? lyrics.Title + "  ·  " + lyrics.Artist : "海邊的清晨  ·  預覽";
-            using (var dot = new SolidBrush(light ? Color.SeaGreen : Green)) g.FillEllipse(dot, Inset, 20, 7, 7);
+            using (var dot = new SolidBrush(Accent)) g.FillEllipse(dot, Inset, 20, 7, 7);
             using (var label = new Font(FontName, 9, FontStyle.Bold))
                 SettingsGlass.DrawText(g, title, label, new Rectangle(30, 10, Width - 46, 26), secondary, flags);
             using (var image = overlay.PreviewImage(new Size(Width - 2 * Inset, Height - 82), Color.Transparent, true))

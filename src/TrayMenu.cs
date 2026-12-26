@@ -15,6 +15,7 @@ internal sealed class TrayMenu : ContextMenuStrip
     internal readonly ToolStripMenuItem NextVersion = new ToolStripMenuItem("換一個歌詞版本") { Tag = "\uE8AB" };
     internal readonly ToolStripMenuItem SearchLyrics = new ToolStripMenuItem("手動搜尋歌詞") { Tag = "\uE721" };
     internal readonly ToolStripMenuItem MoveLyrics = new ToolStripMenuItem("移動／調整大小") { Tag = "\uE7C2" };
+    internal readonly ToolStripMenuItem GameMode = new ToolStripMenuItem("遊戲模式") { Tag = "\uE7FC" };
     internal readonly ToolStripMenuItem LockEdit = new ToolStripMenuItem("鎖定字幕編輯") { Tag = "\uE72E" };
     internal readonly ToolStripMenuItem Settings = new ToolStripMenuItem("設定") { Tag = "\uE713" };
     internal readonly ToolStripMenuItem UpdateAction = new ToolStripMenuItem("檢查更新") { Tag = "\uE896" };
@@ -31,7 +32,7 @@ internal sealed class TrayMenu : ContextMenuStrip
     internal TrayMenu()
     {
         ShowItemToolTips = true;
-        Items.AddRange(new ToolStripItem[] { header, Resync, NextVersion, SearchLyrics, new ToolStripSeparator(), MoveLyrics, LockEdit, Settings,
+        Items.AddRange(new ToolStripItem[] { header, Resync, NextVersion, SearchLyrics, new ToolStripSeparator(), MoveLyrics, LockEdit, GameMode, Settings,
             UpdateAction, new ToolStripSeparator(), ToggleOverlay, new ToolStripSeparator(), Quit });
         Appearance = new SettingsSection(SettingsModel, "外觀");
         Lyrics = new SettingsSection(SettingsModel, "歌詞");
@@ -132,7 +133,7 @@ internal sealed class TrayMenu : ContextMenuStrip
         private static readonly Color Ink = Color.FromArgb(244, 244, 244);
         private static readonly Color Muted = Color.FromArgb(190, 190, 190);
         private static readonly Color Rule = Color.FromArgb(72, 72, 72);
-        private static readonly Color Caption = Color.FromArgb(30, 215, 96);
+        private static Color Caption { get { return UiTheme.Accent; } }
         private const TextFormatFlags Line = TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine |
             TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
         private readonly Font normal, bold, small, icons;
@@ -235,7 +236,7 @@ internal sealed class TrayMenu : ContextMenuStrip
                 width -= Px(28);
             }
             // A pending update is highlighted.
-            Color ink = !item.Enabled ? Color.FromArgb(122, 122, 122) : command.Name == "Highlight" ? Color.FromArgb(30, 215, 96) : Ink;
+            Color ink = !item.Enabled ? Color.FromArgb(122, 122, 122) : command.Name == "Highlight" ? Caption : Ink;
             TextRenderer.DrawText(e.Graphics, command.Text, normal, new Rectangle(inset, 0, width, item.Height), ink, Line);
             if (!command.Checked) return;
             int x = e.ToolStrip.Width - Px(19), y = item.Height / 2;
