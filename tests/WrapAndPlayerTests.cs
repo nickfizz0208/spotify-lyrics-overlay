@@ -896,7 +896,7 @@ internal static partial class OverlayUpdateTests
                 var field = Descendants(window).OfType<SettingsWindow.SearchField>().Single();
                 var strip = (SettingsWindow.RoundPanel)field.Parent;
                 Assert(strip.Fill == SettingsWindow.Side && strip.BackColor == SettingsWindow.Side &&
-                    strip.Border.IsEmpty && strip.Controls.Cast<System.Windows.Forms.Control>().All(c => c.BackColor == SettingsWindow.Side) &&
+                    strip.Border == Color.Empty && strip.Controls.Cast<System.Windows.Forms.Control>().All(c => c.BackColor == SettingsWindow.Side) &&
                     field.BorderStyle == System.Windows.Forms.BorderStyle.None, "search field and lens share the borderless sidebar background");
                 Assert(SettingsWindow.SearchField.Cue == Color.FromArgb(207, 210, 218) &&
                     SettingsWindow.SearchField.Cue.GetBrightness() > SettingsWindow.Muted.GetBrightness() &&
