@@ -172,8 +172,8 @@ internal sealed class Overlay : Form
             value => Caption.Background = value == 1));
         menu.Appearance.Add(AppearanceMenu("底色形狀", new[] { "直角矩形", "圓角矩形" }, Caption.Rounded ? 1 : 0,
             value => Caption.Rounded = value == 1));
-        AddOpacity("歌詞透明度", textOpacity, value => textOpacity = value);
         AddOpacity("底色透明度", backOpacity, value => backOpacity = value);
+        AddOpacity("歌詞透明度", textOpacity, value => textOpacity = value);
         rowsMenu = AppearanceMenu("歌詞行數", new[] { "單行", "三行", "五行" },
             Array.IndexOf(SyncedLyrics.RowChoices, syncedLyrics.RowCount), value =>
         {

@@ -451,7 +451,7 @@ internal static partial class OverlayUpdateTests
             {
                 var names = overlay.MenuView.SettingsModel.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
                     .Select(i => i is System.Windows.Forms.ToolStripSeparator ? "-" : i.Text).ToArray();
-                Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,字幕描邊,背景底色,底色形狀,歌詞透明度,底色透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,-," +
+                Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,字幕描邊,背景底色,底色形狀,底色透明度,歌詞透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,-," +
                     "播放器,讀取瀏覽器播放,影片播放時自動隱藏,-,一般,自動檢查更新,開機自動啟動,-,使用說明,關於",
                     "settings stay one level deep with captions and separators (" + string.Join(",", names) + ")");
                 Assert(overlay.MenuView.Appearance.Items.Count == 11 && overlay.MenuView.Lyrics.Items.Count == 2 &&
@@ -941,30 +941,6 @@ internal static partial class OverlayUpdateTests
             using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
             {
                 CheckNativeShortcut();
-                using (var host = new System.Windows.Forms.Form { Width = 520 })
-                {
-                    var caption = new SettingsWindow.GlassTitle { Visible = true };
-                    host.Controls.Add(caption);
-                    host.Show();
-                    Func<int, Point> at = button => new Point(caption.Width - (2 * button + 1) * (caption.Height * 4 / 3) / 2, caption.Height / 2);
-                    Func<int, IntPtr> screenPoint = button =>
-                    {
-                        var p = caption.PointToScreen(at(button));
-                        return new IntPtr((p.X & 65535) | (p.Y << 16));
-                    };
-                    Assert(SendMessage(caption.Handle, 0x84, IntPtr.Zero, screenPoint(3)).ToInt32() == -1 &&
-                        caption.CaptionHit(screenPoint(3)) == 2 && Enumerable.Range(0, 3).All(i => caption.CaptionHit(screenPoint(i)) == 1),
-                        "title drag area delegates to Windows and excludes all caption buttons");
-                    caption.InvokeAt(at(1));
-                    Assert(host.WindowState == System.Windows.Forms.FormWindowState.Maximized, "caption maximizes");
-                    caption.InvokeAt(at(1));
-                    Assert(host.WindowState == System.Windows.Forms.FormWindowState.Normal, "caption restores");
-                    caption.InvokeAt(at(2));
-                    Assert(host.WindowState == System.Windows.Forms.FormWindowState.Minimized, "caption minimizes");
-                    host.WindowState = System.Windows.Forms.FormWindowState.Normal;
-                    caption.InvokeAt(at(0));
-                    Assert(host.IsDisposed, "caption closes");
-                }
                 var window = overlay.OpenSettings();
                 await System.Threading.Tasks.Task.Delay(30);
                 Assert(window.Visible && window.BackColor == SettingsWindow.Surface && overlay.OpenSettings() == window,
@@ -1028,8 +1004,12 @@ internal static partial class OverlayUpdateTests
                         "acrylic tint alpha " + UiTheme.Levels[level]);
                 }
                 glass.Choose(2);
-                Assert(Descendants(window).OfType<SettingsWindow.GlassTitle>().Single().Visible == window.GlassActive,
-                    "custom caption follows acrylic availability");
+                Assert(window.ControlBox && window.MaximizeBox && window.MinimizeBox &&
+                    window.FormBorderStyle == System.Windows.Forms.FormBorderStyle.Sizable &&
+                    window.Content.Top == 0 && !window.Controls.Cast<System.Windows.Forms.Control>().Any(c =>
+                        c.Dock == System.Windows.Forms.DockStyle.Top), "one native settings caption, no second client strip");
+                Assert(cards[0].Rows.Select(r => r.Title).SkipWhile(t => t != "背景底色").Take(4)
+                    .SequenceEqual(new[] { "背景底色", "底色形狀", "底色透明度", "歌詞透明度" }), "group background settings");
                 foreach (string option in new[] { "字幕描邊", "背景底色" })
                 {
                     var pair = (SettingsWindow.ButtonPair)cards[0].Rows.Single(r => r.Title == option).Control;
@@ -1116,7 +1096,8 @@ internal static partial class OverlayUpdateTests
                     SettingsWindow.SearchField.Cue.GetBrightness() > SettingsWindow.Muted.GetBrightness() &&
                     field.TextLength == 0, "brighter hint is separate from search input");
                 field.Text = "透明度";
-                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Count() == 3, "all three opacity controls searchable");
+                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title)
+                    .SequenceEqual(new[] { "底色透明度", "歌詞透明度", "毛玻璃透明度" }), "opacity search follows settings order");
                 field.Clear();
                 using (var toggle = new SettingsWindow.ToggleSwitch(false, on => on))
                 using (var pixels = new Bitmap(52, 28))
@@ -1153,7 +1134,20 @@ internal static partial class OverlayUpdateTests
                     "searching finds settings by name");
                 window.ShowSearch("翻譯");
                 Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Any(r => r.Title == "繁中翻譯"), "searching also matches choices and hints");
-                window.Close();
+                var drag = new Point(window.Left + window.Width / 2, window.PointToScreen(Point.Empty).Y -
+                    System.Windows.Forms.SystemInformation.CaptionHeight / 2);
+                Assert(SendMessage(window.Handle, 0x84, IntPtr.Zero, new IntPtr((drag.X & 65535) | (drag.Y << 16))).ToInt32() == 2,
+                    "native settings caption accepts dragging");
+                Action<int> command = code => SendMessage(window.Handle, 0x112, new IntPtr(code), IntPtr.Zero);
+                command(0xf030);
+                Assert(window.WindowState == System.Windows.Forms.FormWindowState.Maximized, "native maximize");
+                command(0xf120);
+                Assert(window.WindowState == System.Windows.Forms.FormWindowState.Normal, "native restore");
+                command(0xf020);
+                Assert(window.WindowState == System.Windows.Forms.FormWindowState.Minimized, "native minimize");
+                command(0xf120);
+                command(0xf060);
+                Assert(window.IsDisposed, "native close");
                 await System.Threading.Tasks.Task.Delay(10);
                 overlay.MenuView.Settings.PerformClick();
                 Assert(overlay.OpenSettings() != window, "the tray opens a fresh window after the old one closed");
