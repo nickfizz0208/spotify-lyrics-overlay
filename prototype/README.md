@@ -11,10 +11,9 @@
 所有條紋都以 96 像素為一個黑白週期，取中央 384 像素的綠色通道標準差。第一檔須大於 3，後續每檔都須比前一檔降低超過 1，才算可辨識。比較同一組內的數值，無色罩組的絕對值會較大。
 
 1. `control` 用程式內的黑白條紋當輸入。確認直接顯示、未加模糊的背景筆刷都能看見條紋，再測四檔，排除桌面環境對高斯效果本身的影響。
-2. `desktop` 把同一組效果的來源換成視窗後方的 HostBackdropBrush。先測未套用效果的輸入，若近乎單色，再嘗試 Win32 的 host backdrop 模式。即使 API 回報成功，也要有實際的條紋差異才能通過。
-3. `direct` 先移開主測試視窗確認後方條紋，再開沒有 GDI 重新導向表面的視窗，移除延伸框架和文字色罩。檢查綠色標記、原始背景、黑白黑背景切換及四檔模糊。這一組只用於排查視窗繪製方式。
-4. 原本的桌面來源未通過時，`desktop visual` 和 `direct visual` 另試 CreateBackdropBrush。每種來源都要在第一檔模糊下通過黑白黑測試，且四檔標準差依序下降。只有穿透、沒有模糊的視窗無法通過。測完自動回退時，後續結果只作診斷用。
-5. 若 `control` 通過、各種桌面輸入都不動，問題發生在桌面背景取樣。單靠 Server 結果無法判定一般 Windows 桌面能否使用。若只在 `direct` 有效，需先調整 WinForms 呈現路徑。任何情況都不能用程式內條紋取代真實桌面來宣告通過。
+2. `desktop visual` 改用視窗後方另一個測試視窗繪製的條紋。原型視窗以 `WS_EX_NOREDIRECTIONBITMAP` 建立，不鋪 WinForms 底圖。Composition 的 `CreateBackdropBrush` 取樣後方內容，文字與色罩保留在獨立圖層。桌面取樣失敗時，若 Win32 支援另一種背景模式，會再測一次。
+3. 除了四檔依序下降，第一檔還要在後方視窗黑、白、黑切換時跟著變化。只有穿透、沒有模糊的視窗無法通過。通過後才測試各檔文字和移動。測量模式最後會重新建立一般視窗測試備援。互動模式只在未通過時退回備援。
+4. 若 `control` 通過但桌面測試失敗，需排查桌面背景取樣。不可用程式內條紋取代真實桌面來宣告通過。原先的 `CreateHostBackdropBrush` 與一般 WinForms 底圖對照結果見 [Server 2022](https://github.com/nickfizz0208/spotify-lyrics-overlay/actions/runs/52003670452) 和 [Server 2025](https://github.com/nickfizz0208/spotify-lyrics-overlay/actions/runs/52003670300)。
 
 ## 其他檢查
 
