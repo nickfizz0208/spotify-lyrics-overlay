@@ -67,6 +67,27 @@ internal sealed class BlurLab : Form
         };
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Policy { internal int State, Flags, Tint, Animation; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AccentData { internal int Attribute; internal IntPtr Data; internal UIntPtr Length; }
+    [DllImport("user32.dll")] private static extern bool SetWindowCompositionAttribute(IntPtr window, ref AccentData data);
+
+    // Experimental Win32 host backdrop opt-in. A successful call alone is insufficient.
+    private unsafe bool EnableHost()
+    {
+        var policy = new Policy { State = 5 };
+        var data = new AccentData { Attribute = 19, Data = (IntPtr)(&policy), Length = (UIntPtr)sizeof(Policy) };
+        try { return SetWindowCompositionAttribute(Handle, ref data); }
+        catch (EntryPointNotFoundException) { return false; }
+    }
+
+    private static void Dimensions(Visual visual, string name, params object[] values)
+    {
+        var property = typeof(Visual).GetProperty(name);
+        property.SetValue(visual, Activator.CreateInstance(property.PropertyType, values), null);
+    }
+
     private void Connect()
     {
         Marshal.ThrowExceptionForHR(CreateDispatcherQueueController(new Options { Size = 12, ThreadType = 2, Apartment = 2 }, out queue));
@@ -80,8 +101,7 @@ internal sealed class BlurLab : Form
         backdrop = compositor.CreateHostBackdropBrush();
         sprite = compositor.CreateSpriteVisual();
         // Avoid a dependency on a particular projection of Windows.Foundation.Numerics.
-        var size = typeof(Visual).GetProperty("Size");
-        size.SetValue(sprite, Activator.CreateInstance(size.PropertyType, (float)ClientSize.Width, (float)ClientSize.Height), null);
+        Dimensions(sprite, "Size", (float)ClientSize.Width, (float)ClientSize.Height);
         for (int i = 0; i < levels.Length; i++)
         {
             using (var factory = compositor.CreateEffectFactory(new BlurEffect(levels[i])))
@@ -287,34 +307,83 @@ internal sealed class BlurLab : Form
         }
     }
 
-    private async Task Measure()
+    private async Task<bool> Sweep(string route, CompositionBrush source)
     {
+        foreach (var brush in brushes) brush.SetSourceParameter("Backdrop", source);
         double previous = double.MaxValue;
-        bool separated = composition;
-        if (composition)
+        bool distinct = true;
+        for (int i = 0; i < brushes.Length; i++)
         {
-            using (var white = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255)))
+            SelectLevel(i);
+            double sd = await Pattern(route + " level " + (i + 1));
+            distinct &= previous - sd > 1 && (i != 0 || sd > 3);
+            previous = sd;
+        }
+        Console.WriteLine("PROBE {0} levels {1}", route, distinct ? "distinct" : "NOT verified");
+        return distinct;
+    }
+
+    // Drive the SAME effect brushes with known in-window pixels, independent of the
+    // Win32 host brush. Never use the control as a substitute for desktop blur.
+    private async Task ControlScene()
+    {
+        using (var group = compositor.CreateContainerVisual())
+        using (var black = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(255, 0, 0, 0)))
+        using (var white = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255)))
+        using (var local = compositor.CreateBackdropBrush())
+        {
+            var strips = new System.Collections.Generic.List<SpriteVisual>();
+            target.Root = null;
+            try
             {
-                sprite.Brush = white;
-                await Pattern("solid white");
-                sprite.Brush = backdrop;
-                double raw = await Pattern("raw host");
-                if (raw < 1)
+                Dimensions(group, "Size", (float)ClientSize.Width, (float)ClientSize.Height);
+                for (int x = 0; x < ClientSize.Width; x += 48)
                 {
-                    Console.WriteLine("PROBE testing host with system acrylic underlay");
-                    SettingsGlass.Apply(Handle, true);
-                    await Pattern("host with underlay");
+                    var stripe = compositor.CreateSpriteVisual();
+                    strips.Add(stripe);
+                    Dimensions(stripe, "Size", 48f, (float)ClientSize.Height);
+                    Dimensions(stripe, "Offset", (float)x, 0f, 0f);
+                    stripe.Brush = x % 96 == 0 ? black : white;
+                    group.Children.InsertAtTop(stripe);
                 }
+                target.Root = group;
+                double reference = await Pattern("control direct");
+                sprite.Brush = local;
+                group.Children.InsertAtTop(sprite);
+                double raw = await Pattern("control unfiltered");
+                bool distinct = await Sweep("control", local);
+                Console.WriteLine("PROBE effect control " +
+                    (reference > 40 && raw > 40 && distinct ? "PASS" : "INCONCLUSIVE"));
+                await CheckInk();
             }
-            for (int i = 0; i < 4; i++)
+            finally
             {
-                SelectLevel(i);
-                double sd = await Pattern("level " + (i + 1));
-                separated &= previous - sd > 1 && (i != 0 || sd > 3);
-                previous = sd;
+                target.Root = null;
+                group.Children.RemoveAll();
+                foreach (var brush in brushes) brush.SetSourceParameter("Backdrop", backdrop);
+                sprite.Brush = backdrop;
+                target.Root = sprite;
+                foreach (var strip in strips) strip.Dispose();
             }
         }
-        Console.WriteLine("PROBE four levels " + (separated ? "distinct" : "NOT verified"));
+    }
+
+    private async Task Measure()
+    {
+        bool separated = false;
+        if (composition)
+        {
+            if (measure) await ControlScene();
+            sprite.Brush = backdrop;
+            double raw = await Pattern("desktop unfiltered");
+            if (raw < 1)
+            {
+                Console.WriteLine("PROBE host policy " + EnableHost());
+                raw = await Pattern("desktop host policy");
+            }
+            separated = await Sweep("desktop", backdrop) && raw > 3;
+        }
+        Console.WriteLine("PROBE desktop result " + (separated ? "distinct" : "NOT verified"));
         if (!measure)
         {
             if (composition && !separated) Fallback(true);
