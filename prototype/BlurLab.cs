@@ -29,7 +29,7 @@ internal sealed class BlurLab : Form
     private SpriteVisual sprite;
     private CompositionBackdropBrush backdrop;
     private readonly CompositionEffectBrush[] brushes = new CompositionEffectBrush[4];
-    private readonly InkLayer labels = new InkLayer();
+    private InkLayer labels = new InkLayer();
     private readonly bool measure;
     private bool composition, ready;
     private bool hideInk;
@@ -124,23 +124,35 @@ internal sealed class BlurLab : Form
         composition = true;
     }
 
-    private void Fallback(bool available)
+    private void RestoreWinForms()
     {
-        composition = false;
         if (target != null)
         {
             target.Root = null;
             target.Dispose();
             target = null;
         }
-        if (direct)
+        if (!direct) return;
+        // Owned layered windows must follow the new HWND. Don't retain the
+        // native owner or cached position of a hidden layer across recreation.
+        bool restoreLabels = labels.IsHandleCreated;
+        labels.Dispose();
+        labels = new InkLayer();
+        direct = false;
+        StartPosition = FormStartPosition.Manual;
+        RecreateHandle();
+        if (restoreLabels)
         {
-            bool visible = labels.Visible;
-            if (visible) { labels.Hide(); labels.Owner = null; }
-            direct = false;
-            RecreateHandle(); // restore normal WinForms painting for Acrylic or solid
-            if (visible) { labels.Bounds = RectangleToScreen(ClientRectangle); labels.Show(this); }
+            labels.Bounds = RectangleToScreen(ClientRectangle);
+            labels.Show(this);
+            labels.Location = PointToScreen(Point.Empty);
         }
+    }
+
+    private void Fallback(bool available)
+    {
+        composition = false;
+        RestoreWinForms();
         bool acrylic = available && SettingsGlass.Apply(Handle, true);
         BackColor = acrylic ? Color.Black : SettingsWindow.Surface;
         Text = acrylic ? "備援 · Windows Acrylic" : "備援 · 純色";
@@ -385,7 +397,6 @@ internal sealed class BlurLab : Form
                 group.Children.RemoveAll();
                 foreach (var brush in brushes) brush.SetSourceParameter("Backdrop", backdrop);
                 sprite.Brush = backdrop;
-                target.Root = sprite;
                 foreach (var strip in strips) strip.Dispose();
             }
         }
@@ -433,7 +444,6 @@ internal sealed class BlurLab : Form
         bool separated = false;
         if (composition)
         {
-            if (measure) await ControlScene();
             separated = await TestSource(Owner, "desktop visual", backdrop);
             if (!separated && EnableHost(Handle))
                 separated = await TestSource(Owner, "desktop visual policy", backdrop);
@@ -455,8 +465,21 @@ internal sealed class BlurLab : Form
             }
             await Moves();
         }
-        if (composition) Fallback(true);
+        if (composition)
+        {
+            // Keep the in-window reference on a regular redirected surface.
+            // It must not affect the interactive desktop measurement above.
+            RestoreWinForms();
+            await Task.Delay(350);
+            labels.Location = PointToScreen(Point.Empty);
+            target = ((IDesktop)(object)compositor).CreateDesktopWindowTarget(Handle, true);
+            SelectLevel(0);
+            await ControlScene();
+            Fallback(true);
+        }
         SelectLevel(0);
+        await Task.Delay(350);
+        Console.WriteLine("PROBE fallback label visible={0} aligned={1}", labels.Visible, labels.Bounds == RectangleToScreen(ClientRectangle));
         await Pattern("fallback");
         await CheckInk();
         await Moves();

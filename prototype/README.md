@@ -12,7 +12,7 @@
 
 1. `control` 用程式內的黑白條紋當輸入。確認直接顯示、未加模糊的背景筆刷都能看見條紋，再測四檔，排除桌面環境對高斯效果本身的影響。
 2. `desktop visual` 改用視窗後方另一個測試視窗繪製的條紋。原型視窗以 `WS_EX_NOREDIRECTIONBITMAP` 建立，不鋪 WinForms 底圖。Composition 的 `CreateBackdropBrush` 取樣後方內容，文字與色罩保留在獨立圖層。桌面取樣失敗時，若 Win32 支援另一種背景模式，會再測一次。
-3. 除了四檔依序下降，第一檔還要在後方視窗黑、白、黑切換時跟著變化。只有穿透、沒有模糊的視窗無法通過。通過後才測試各檔文字和移動。測量模式最後會重新建立一般視窗測試備援。互動模式只在未通過時退回備援。
+3. 除了四檔依序下降，第一檔還要在後方視窗黑、白、黑切換時跟著變化。只有穿透、沒有模糊的視窗無法通過。通過後才測試各檔文字和移動。測量模式先跑桌面測試，再重新建立一般視窗和文字圖層，執行程式內條紋對照與備援測試。互動模式只在未通過時退回備援。
 4. 若 `control` 通過但桌面測試失敗，需排查桌面背景取樣。不可用程式內條紋取代真實桌面來宣告通過。原先的 `CreateHostBackdropBrush` 與一般 WinForms 底圖對照結果見 [Server 2022](https://github.com/nickfizz0208/spotify-lyrics-overlay/actions/runs/52003670452) 和 [Server 2025](https://github.com/nickfizz0208/spotify-lyrics-overlay/actions/runs/52003670300)。
 
 ## 其他檢查
