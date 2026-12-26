@@ -227,7 +227,48 @@ internal sealed class BlurLab : Form
         catch (Exception ex) { Console.WriteLine("PROBE failed " + ex); Environment.ExitCode = 1; Close(); }
     }
 
-    // Run the real main-branch settings form with a fake player, no saved settings.
+    private static Bitmap Capture(Control control, Size size)
+    {
+        var result = new Bitmap(size.Width, size.Height);
+        using (var g = Graphics.FromImage(result))
+            g.CopyFromScreen(control.PointToScreen(Point.Empty), Point.Empty, size);
+        return result;
+    }
+
+    // Compare the real settings heading against one pass over its blank background.
+    private static async Task CheckHeading(SettingsWindow window)
+    {
+        var heading = window.Content.Controls.Cast<Control>().SelectMany(c => c.Controls.Cast<Control>())
+            .OfType<Label>().Single(l => l.Text == "外觀");
+        string text = heading.Text;
+        var size = new Size(112, heading.Height);
+        heading.Text = "";
+        heading.Refresh();
+        await Task.Delay(250);
+        DwmFlush();
+        using (var reference = Capture(heading, size))
+        {
+            heading.Text = text;
+            heading.Refresh();
+            await Task.Delay(250);
+            DwmFlush();
+            using (var actual = Capture(heading, size))
+            using (var mask = new Bitmap(size.Width, size.Height))
+            {
+                using (var device = heading.CreateGraphics())
+                {
+                    mask.SetResolution(device.DpiX, device.DpiY);
+                    reference.SetResolution(device.DpiX, device.DpiY);
+                }
+                foreach (var image in new[] { reference, mask })
+                    using (var g = Graphics.FromImage(image))
+                        SettingsGlass.DrawInk(g, text, heading.Font, heading.ClientRectangle, heading.ForeColor, TextFormatFlags.EndEllipsis);
+                CompareInk(actual, reference, mask, "integrated");
+            }
+        }
+    }
+
+    // Run the actual settings form with a fake player, no saved settings.
     private static async Task CaptionTest(Form panel)
     {
         panel.Bounds = Screen.PrimaryScreen.WorkingArea;
@@ -249,6 +290,8 @@ internal sealed class BlurLab : Form
             panel.Tag = null;
             panel.Refresh();
             Console.WriteLine("PROBE integrated active " + window.BlurActive);
+            double previous = double.MaxValue;
+            bool distinct = window.BlurActive;
             for (int b = 0; b < 4; b++)
             {
                 blur.Choose(b);
@@ -258,14 +301,22 @@ internal sealed class BlurLab : Form
                 {
                     using (var g = Graphics.FromImage(pixels))
                         g.CopyFromScreen(window.PointToScreen(new Point(320, 0)), Point.Empty, pixels.Size);
-                    foreach (int y in new[] { 4, 16, 42, 95 })
+                    foreach (int y in new[] { 4, 16, 42 })
                     {
                         double mean = Enumerable.Range(0, 384).Average(x => (double)pixels.GetPixel(x, y).G);
                         double sd = Math.Sqrt(Enumerable.Range(0, 384).Average(x => Math.Pow(pixels.GetPixel(x, y).G - mean, 2)));
+                        if (y == 4)
+                        {
+                            distinct &= previous - sd > 1 && (b != 0 || sd > 3);
+                            previous = sd;
+                        }
+                        else distinct &= Math.Abs(sd - previous) < 1;
                         Console.WriteLine("PROBE integrated {0} y={1} mean {2:F2} deviation {3:F2}", b, y, mean, sd);
                     }
                 }
+                await CheckHeading(window);
             }
+            Console.WriteLine("PROBE integrated four levels " + distinct);
             foreach (int opacity in UiTheme.Levels)
             {
                 var selector = window.Content.Controls.OfType<SettingsWindow.Card>().First().Rows.Single(r => r.Title == "毛玻璃透明度");
@@ -345,24 +396,29 @@ internal sealed class BlurLab : Form
             {
                 using (var g = Graphics.FromImage(mask)) DrawInk(g);
                 using (var g = Graphics.FromImage(reference)) DrawInk(g);
-                int edges = 0, mismatch = 0, halos = 0;
-                for (int y = 0; y < rect.Height; y++)
-                    for (int x = 0; x < rect.Width; x++)
-                    {
-                        var a = actual.GetPixel(x, y);
-                        var b = reference.GetPixel(x, y);
-                        int alpha = mask.GetPixel(x, y).A;
-                        int error = Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
-                        if (alpha == 0 && error > 8) halos++;
-                        if (alpha > 0 && alpha < 255)
-                        {
-                            edges++;
-                            if (error > 8) mismatch++;
-                        }
-                    }
-                Console.WriteLine("PROBE ink edge mismatches {0}/{1}, outside changes {2}", mismatch, edges, halos);
+                CompareInk(actual, reference, mask, "lab");
             }
         }
+    }
+
+    private static void CompareInk(Bitmap actual, Bitmap reference, Bitmap mask, string route)
+    {
+        int edges = 0, mismatch = 0, halos = 0;
+        for (int y = 0; y < actual.Height; y++)
+            for (int x = 0; x < actual.Width; x++)
+            {
+                var a = actual.GetPixel(x, y);
+                var b = reference.GetPixel(x, y);
+                int alpha = mask.GetPixel(x, y).A;
+                int error = Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
+                if (alpha == 0 && error > 8) halos++;
+                if (alpha > 0 && alpha < 255)
+                {
+                    edges++;
+                    if (error > 8) mismatch++;
+                }
+            }
+        Console.WriteLine("PROBE " + route + " ink edge mismatches {0}/{1}, outside changes {2}", mismatch, edges, halos);
     }
 
     private async Task<bool> Sweep(string route, CompositionBrush source)

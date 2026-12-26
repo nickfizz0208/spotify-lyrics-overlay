@@ -20,6 +20,8 @@ internal sealed class SettingsBlur : Form
     [StructLayout(LayoutKind.Sequential)]
     private struct Glass { internal uint Flags; internal int Enable; internal IntPtr Region; internal int Transition; }
     [DllImport("coremessaging.dll")] private static extern int CreateDispatcherQueueController(Options options, out IntPtr queue);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr handle);
     [DllImport("dwmapi.dll")] private static extern int DwmEnableBlurBehindWindow(IntPtr hwnd, ref Glass glass);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
@@ -83,7 +85,16 @@ internal sealed class SettingsBlur : Form
     internal static bool Transparent(IntPtr hwnd, bool on)
     {
         var glass = new Glass { Flags = 1, Enable = on ? 1 : 0 };
-        return DwmEnableBlurBehindWindow(hwnd, ref glass) >= 0;
+        // Enable per-pixel alpha without asking DWM to add another tinted
+        // full-window material on top of the composition surface.
+        if (on)
+        {
+            glass.Region = CreateRectRgn(0, 0, -1, -1);
+            if (glass.Region == IntPtr.Zero) return false;
+            glass.Flags |= 2;
+        }
+        try { return DwmEnableBlurBehindWindow(hwnd, ref glass) >= 0; }
+        finally { if (glass.Region != IntPtr.Zero) DeleteObject(glass.Region); }
     }
 
     private void Connect()
