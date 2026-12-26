@@ -40,7 +40,7 @@ internal static class LyricsFrame
 
     internal static bool Present(IntPtr window, Size size, Bitmap mask, Bitmap previous = null, float progress = 1,
         int direction = 1, float textScale = 1, bool deeperShadow = false, bool nativeText = false, byte opacity = 255,
-        bool centered = true, int tint = 0xFFFFFF, CaptionStyle style = null)
+        bool centered = true, int tint = 0xFFFFFF, CaptionStyle style = null, int textOpacity = 100)
     {
         Rectangle area = mask == null ? Rectangle.Empty : Fit(size, mask, textScale, nativeText, centered);
         Rectangle oldArea = previous == null ? Rectangle.Empty : Fit(size, previous, textScale, nativeText, centered);
@@ -64,7 +64,7 @@ internal static class LyricsFrame
             Rectangle shadow = previous == null ? area : Rectangle.Union(area, oldArea);
             shadow.Inflate(6, 6);
             AddShadow(pixels, size, Rectangle.Intersect(shadow, new Rectangle(Point.Empty, size)), deeperShadow, scaledCapture, tint,
-                style, PlateBounds(mask, area), area);
+                style, PlateBounds(mask, area), area, textOpacity);
         });
     }
 
@@ -91,14 +91,9 @@ internal static class LyricsFrame
                 g.DrawImage(frame, area);
             }
             var bits = surface.LockBits(new Rectangle(Point.Empty, size), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
-            try { AddShadow(bits.Scan0, size, new Rectangle(Point.Empty, size), deeper, false, tint, style, PlateBounds(frame, area), area); }
+            try { AddShadow(bits.Scan0, size, new Rectangle(Point.Empty, size), deeper, false, tint, style, PlateBounds(frame, area), area, opacity); }
             finally { surface.UnlockBits(bits); }
-            using (var g = Graphics.FromImage(result))
-            using (var attributes = new ImageAttributes())
-            {
-                attributes.SetColorMatrix(new ColorMatrix { Matrix33 = opacity / 100f });
-                g.DrawImage(surface, new Rectangle(Point.Empty, size), 0, 0, size.Width, size.Height, GraphicsUnit.Pixel, attributes);
-            }
+            using (var g = Graphics.FromImage(result)) g.DrawImageUnscaled(surface, 0, 0);
         }
         return result;
     }
@@ -197,14 +192,22 @@ internal static class LyricsFrame
         return (int)(255 * Math.Max(0, Math.Min(1, radius + 1 - Math.Sqrt(dx * dx + dy * dy))));
     }
 
+    // Scale premultiplied RGB along with alpha before placing the background underneath.
+    private static uint Attenuate(uint pixel, uint percent)
+    {
+        uint rb = ((pixel & 0xffu) * percent / 100) | (((pixel >> 16) & 0xffu) * percent / 100 << 16);
+        uint ga = (((pixel >> 8) & 0xffu) * percent / 100) | ((pixel >> 24) * percent / 100 << 16);
+        return rb | (ga << 8);
+    }
+
     private static unsafe void AddShadow(IntPtr pixels, Size surface, Rectangle area, bool deeper, bool sharpen,
-        int tint, CaptionStyle style, Rectangle plate, Rectangle frame)
+        int tint, CaptionStyle style, Rectangle plate, Rectangle frame, int textOpacity)
     {
         CaptionInk ink = style == null ? new CaptionInk(tint) : style.Text;
         bool shadowEnabled = style == null || !style.HideShadow;
         bool stroke = style != null && style.Stroke;
         bool back = style != null && style.Background && !plate.IsEmpty;
-        if (!shadowEnabled && !stroke && !back && ink.Left == 0xffffff && ink.Right == ink.Left) return;
+        if (textOpacity == 100 && !shadowEnabled && !stroke && !back && ink.Left == 0xffffff && ink.Right == ink.Left) return;
         int width = area.Width, height = area.Height;
         if (width < 7 || height < 7) return;
         int length = width * height;
@@ -254,8 +257,8 @@ internal static class LyricsFrame
                     text = alpha * 0x01010101u;
                 }
                 if (alpha != 0) text = Tint(text, ink.At(px, frame));
-                if (alpha == 255) { row[x] = text; continue; }
-                if (stroke && x > 0 && x + 1 < width && y > 0 && y + 1 < height)
+                if (alpha == 255 && textOpacity == 100) { row[x] = text; continue; }
+                if (alpha < 255 && stroke && x > 0 && x + 1 < width && y > 0 && y + 1 < height)
                 {
                     // Dilation of the original alpha, minus the ink itself. Keep dim
                     // KTV interiors translucent instead of painting the stroke through them.
@@ -264,15 +267,19 @@ internal static class LyricsFrame
                         peak = Math.Max(peak, Math.Max(shadowSource[k], Math.Max(shadowSource[k-1], shadowSource[k+1])));
                     if (peak > alpha) text = Under(text, style.Outline.At(px, frame), (peak - (int)alpha) * 255 / (255 - (int)alpha));
                 }
-                if (shadowEnabled && y >= 4 && x >= 3 && x + 1 < width)
+                if (alpha < 255 && shadowEnabled && y >= 4 && x >= 3 && x + 1 < width)
                 {
                     int i = start + x - 1;
                     int blur = (shadowHorizontal[i - 2 * width] + 4 * shadowHorizontal[i - width] +
                         6 * shadowHorizontal[i] + 4 * shadowHorizontal[i + width] + shadowHorizontal[i + 2 * width]) / 16;
                     text = Under(text, 0, Math.Min(maximum, blur * strength / 4));
                 }
+                if (textOpacity != 100 && text != 0) text = Attenuate(text, (uint)textOpacity);
                 if (back && plate.Contains(px, py))
-                    text = Under(text, style.Back.At(px, plate), style.Rounded ? CornerAlpha(plate, px, py) : 255);
+                {
+                    int coverage = style.Rounded ? CornerAlpha(plate, px, py) : 255;
+                    text = Under(text, style.Back.At(px, plate), coverage * style.BackOpacity / 100);
+                }
                 row[x] = text;
             }
         }

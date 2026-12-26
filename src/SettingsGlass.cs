@@ -1,10 +1,11 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// Only the settings HWND gets an accent. No Form.Opacity or layered-window changes.
+// The accent belongs only to the settings and colour dialogs.
 internal static class SettingsGlass
 {
     private const int WCA_ACCENT_POLICY = 19;
@@ -68,18 +69,100 @@ internal static class SettingsGlass
         catch (EntryPointNotFoundException) { return false; }
     }
 
-    // GDI's text renderer does not preserve alpha. Restore opaque ink and
-    // premultiply just the three material fills before blitting the client DIB.
-    internal static uint Material(uint pixel)
+    // Assign alpha only to known background fills, before drawing the glyphs.
+    // Never infer transparency from the colours of antialiased text pixels.
+    [ThreadStatic] private static Graphics glassCanvas;
+
+    internal static Color Material(Color fill)
     {
-        uint rgb = pixel & 0xffffffu;
-        if (rgb == 0x18181au) return 0;
-        if (rgb == 0x2a2a2eu) return 0x78141416u;
-        if (rgb == 0x101012u) return 0xa30a0a0cu;
-        return 0xff000000u | rgb;
+        if (fill == SettingsWindow.Surface) return Color.FromArgb(0, 0, 0, 0);
+        if (fill == SettingsWindow.CardColor) return Color.FromArgb(120, fill);
+        if (fill == SettingsWindow.Side) return Color.FromArgb(163, fill);
+        return fill;
     }
 
-    internal static unsafe void Paint(Control control, PaintEventArgs e, Action<PaintEventArgs> draw)
+    internal static Color Fill(Graphics g, Color color)
+    {
+        return g == glassCanvas ? Material(color) : color;
+    }
+
+    internal static void DrawText(Graphics g, string text, Font font, Rectangle box, Color color, TextFormatFlags flags)
+    {
+        if (g != glassCanvas)
+        {
+            TextRenderer.DrawText(g, text, font, box, color, flags);
+            return;
+        }
+        DrawInk(g, text, font, box, color, flags);
+    }
+
+    internal static void DrawInk(Graphics g, string text, Font font, Rectangle box, Color color, TextFormatFlags flags)
+    {
+        if (string.IsNullOrEmpty(text) || box.Width <= 0 || box.Height <= 0) return;
+        const int pad = 4;
+        using (var format = new StringFormat(StringFormatFlags.NoWrap))
+        using (var glyphs = new Bitmap(box.Width + 2 * pad, box.Height + 2 * pad, PixelFormat.Format32bppPArgb))
+        {
+            format.Alignment = (flags & TextFormatFlags.HorizontalCenter) != 0 ? StringAlignment.Center :
+                (flags & TextFormatFlags.Right) != 0 ? StringAlignment.Far : StringAlignment.Near;
+            format.LineAlignment = (flags & TextFormatFlags.VerticalCenter) != 0 ? StringAlignment.Center :
+                (flags & TextFormatFlags.Bottom) != 0 ? StringAlignment.Far : StringAlignment.Near;
+            format.Trimming = (flags & TextFormatFlags.EndEllipsis) != 0 ? StringTrimming.EllipsisCharacter : StringTrimming.None;
+            glyphs.SetResolution(g.DpiX, g.DpiY);
+            using (var layer = Graphics.FromImage(glyphs))
+            using (var ink = new SolidBrush(color))
+            {
+                layer.TextRenderingHint = TextRenderingHint.AntiAlias;
+                layer.DrawString(text, font, ink, new RectangleF(pad, pad, box.Width, box.Height), format);
+            }
+            int x = box.X - pad, y = box.Y - pad;
+            using (var shade = SoftShade(glyphs)) g.DrawImageUnscaled(shade, x, y);
+            g.DrawImageUnscaled(glyphs, x, y);
+        }
+    }
+
+    // Separable binomial blur of coverage only. No offset, stroke or sharpening.
+    private static readonly int[] kernel = { 1, 6, 15, 20, 15, 6, 1 };
+    internal static unsafe Bitmap SoftShade(Bitmap glyphs)
+    {
+        int w = glyphs.Width, h = glyphs.Height;
+        var area = new Rectangle(0, 0, w, h);
+        var horizontal = new byte[w * h];
+        var bits = glyphs.LockBits(area, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+        try
+        {
+            for (int y = 0; y < h; y++)
+            {
+                byte* row = (byte*)bits.Scan0 + y * bits.Stride;
+                for (int x = 3; x < w - 3; x++)
+                {
+                    int sum = 0;
+                    for (int k = 0; k < 7; k++) sum += row[(x + k - 3) * 4 + 3] * kernel[k];
+                    horizontal[y * w + x] = (byte)((sum + 32) / 64);
+                }
+            }
+        }
+        finally { glyphs.UnlockBits(bits); }
+        var result = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+        bits = result.LockBits(area, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+        try
+        {
+            for (int y = 3; y < h - 3; y++)
+            {
+                uint* row = (uint*)((byte*)bits.Scan0 + y * bits.Stride);
+                for (int x = 0; x < w; x++)
+                {
+                    int sum = 0;
+                    for (int k = 0; k < 7; k++) sum += horizontal[(y + k - 3) * w + x] * kernel[k];
+                    row[x] = (uint)((sum + 128) / 256) << 24; // 25% black at full coverage
+                }
+            }
+        }
+        finally { result.UnlockBits(bits); }
+        return result;
+    }
+
+    internal static void Paint(Control control, PaintEventArgs e, Action<PaintEventArgs> draw)
     {
         var owner = control.FindForm() as SettingsWindow;
         int width = control.ClientSize.Width, height = control.ClientSize.Height;
@@ -88,19 +171,21 @@ internal static class SettingsGlass
             draw(e);
             return;
         }
-        using (var image = new Bitmap(width, height, PixelFormat.Format32bppRgb))
+        using (var image = new Bitmap(width, height, PixelFormat.Format32bppPArgb))
         {
+            image.SetResolution(e.Graphics.DpiX, e.Graphics.DpiY);
             using (var g = Graphics.FromImage(image))
             using (var args = new PaintEventArgs(g, control.ClientRectangle))
             {
-                g.Clear(control.BackColor);
-                draw(args);
+                g.Clear(Material(control.BackColor));
+                var previous = glassCanvas;
+                glassCanvas = g;
+                try { draw(args); }
+                finally { glassCanvas = previous; }
             }
-            var bits = image.LockBits(control.ClientRectangle, ImageLockMode.ReadWrite, PixelFormat.Format32bppRgb);
+            var bits = image.LockBits(control.ClientRectangle, ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
             try
             {
-                uint* pixels = (uint*)bits.Scan0;
-                for (int i = 0; i < width * height; i++) pixels[i] = Material(pixels[i]);
                 var header = new Native.BitmapHeader { Size = 40, Width = width, Height = -height, Planes = 1, BitsPerPixel = 32 };
                 IntPtr dc = e.Graphics.GetHdc();
                 try
