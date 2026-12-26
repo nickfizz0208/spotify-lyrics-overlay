@@ -30,7 +30,11 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private static readonly string[] Glyphs = { "", "", "", "", "", "", "" };
     private static readonly Dictionary<string, string> Hints = new Dictionary<string, string>
     {
-        { "陰影", "在亮的背景上選「加深」比較清楚" },
+        { "陰影", "純黑字不加陰影，保留其他字色的設定" },
+        { "字幕顏色", "自訂單色、漸層、取色器或 HEX 色號" },
+        { "字幕描邊", "沿字形加外框，預設超淺灰" },
+        { "背景底色", "只包覆目前演唱的原文" },
+        { "底色形狀", "預設直角，也可選圓角氣泡" },
         { "透明度", "整個字幕一起變淡，淡入淡出照常" },
         { "歌詞行數", "目前唱的這句永遠在中間" },
         { "KTV 逐字高亮", "「含估算」讓沒有逐字時間的句子也會動" },
@@ -49,6 +53,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private readonly TextBox search;
     private readonly List<NavItem> nav = new List<NavItem>();
     private PreviewBox preview;
+    private bool editingInk;
     internal int CurrentCategory { get; private set; }
     internal Panel Content { get { return content; } }
 
@@ -188,6 +193,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     protected override void OnActivated(EventArgs e)
     {
         base.OnActivated(e);
+        if (editingInk) return;
         if (search.Text.Trim().Length > 0) ShowSearch(search.Text.Trim());
         else ShowCategory(CurrentCategory);
     }
@@ -382,6 +388,23 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         return !item.HasDropDownItems && (item.CheckOnClick || item.Text == "自動檢查更新" || item.Text == "開機自動啟動");
     }
 
+    private bool EditInk(int target)
+    {
+        editingInk = true;
+        try
+        {
+            CaptionInk initial = target == 0 ? overlay.CustomText : target == 1 ? overlay.Caption.Outline : overlay.Caption.Back;
+            using (var dialog = new InkDialog(new[] { "自訂字幕顏色", "描邊色", "背景底色" }[target], initial))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return false;
+                overlay.ApplyInk(target, dialog.Value);
+                if (preview != null) preview.Invalidate();
+                return true;
+            }
+        }
+        finally { editingInk = false; }
+    }
+
     private Control SettingsCard(IEnumerable<ToolStripMenuItem> items)
     {
         var card = new Card();
@@ -395,13 +418,20 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 Func<int> selected = () => choices.FindIndex(c => c.Checked);
                 Func<int, int> choose = index =>
                 {
+                    if (item.Text == "字幕顏色" && index == Overlay.TextColors.Length && !EditInk(0)) return selected();
                     if (!choices[index].Checked) choices[index].PerformClick();
                     if (preview != null) preview.Invalidate();
                     return selected();
                 };
                 Control control = item.Text == "字幕顏色"
-                    ? (Control)new SwatchPicker(Overlay.TextColors, selected(), choose)
+                    ? (Control)new SwatchPicker(Overlay.TextColors, selected(), choose, () => overlay.CustomText)
                     : new Segmented(choices.Select(c => Short(c.Text)).ToArray(), selected(), choose);
+                if (item.Text == "字幕描邊" || item.Text == "背景底色")
+                {
+                    int target = item.Text == "字幕描邊" ? 1 : 2;
+                    control = new ButtonPair(control, new InkButton(
+                        () => target == 1 ? overlay.Caption.Outline : overlay.Caption.Back, () => EditInk(target)));
+                }
                 card.AddRow(new Row(item.Text, hint, control));
             }
             else if (IsToggle(item))
@@ -544,14 +574,14 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             Control = control;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
             BackColor = CardColor;
-            Height = hint == null ? 52 : 64;
+            Height = control is SwatchPicker ? 76 : hint == null ? 52 : 64;
             Controls.Add(control);
         }
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e);
             var size = Control.PreferredSize;
-            Control.Size = new Size(Math.Min(size.Width, Math.Max(80, Width - 260)), size.Height);
+            Control.Size = new Size(Math.Min(size.Width, Math.Max(80, Width - (Control is SwatchPicker ? 155 : 220))), size.Height);
             Control.Location = new Point(Width - Control.Width - 16, (Height - Control.Height) / 2);
         }
         protected override void OnPaint(PaintEventArgs e)
@@ -632,35 +662,84 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         }
     }
 
+    private sealed class InkButton : Painted
+    {
+        private readonly Func<CaptionInk> ink;
+        private readonly Action edit;
+        internal InkButton(Func<CaptionInk> ink, Action edit)
+        {
+            this.ink = ink;
+            this.edit = edit;
+            AccessibleName = "自訂色彩";
+        }
+        public override Size GetPreferredSize(Size proposed) { return new Size(88, 32); }
+        protected override void OnMouseClick(MouseEventArgs e) { edit(); Invalidate(); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rounded(g, new RectangleF(0, 0, Width - 1, Height - 1), 7, Raised);
+            PaintInk(g, new Rectangle(8, 7, 18, 18), ink());
+            TextRenderer.DrawText(g, "自訂", Font, new Point(32, 6), Ink);
+        }
+    }
+
+    private static void PaintInk(Graphics g, Rectangle box, CaptionInk ink)
+    {
+        using (var brush = new LinearGradientBrush(box, CaptionInk.ColorOf(ink.Left), CaptionInk.ColorOf(ink.Right), 0f))
+            g.FillEllipse(brush, box);
+        using (var pen = new Pen(Muted)) g.DrawEllipse(pen, box);
+    }
+
     internal sealed class SwatchPicker : Painted
     {
         private readonly int[] colors;
         internal int Selected { get; private set; }
         private readonly Func<int, int> choose;
-        internal SwatchPicker(int[] colors, int selected, Func<int, int> choose)
+        private readonly Func<CaptionInk> custom;
+        private readonly ToolTip tip = new ToolTip();
+        private int hover = -1;
+        internal SwatchPicker(int[] colors, int selected, Func<int, int> choose, Func<CaptionInk> custom)
         {
             this.colors = colors;
             Selected = selected;
             this.choose = choose;
+            this.custom = custom;
         }
-        public override Size GetPreferredSize(Size proposed) { return new Size(colors.Length * 32, 32); }
+        protected override void Dispose(bool disposing) { if (disposing) tip.Dispose(); base.Dispose(disposing); }
+        public override Size GetPreferredSize(Size proposed) { return new Size(258, 60); }
         internal void Choose(int index)
         {
-            if (index < 0 || index >= colors.Length) return;
+            if (index < 0 || index > colors.Length) return;
             Selected = choose(index);
             Invalidate();
         }
-        protected override void OnMouseClick(MouseEventArgs e) { Choose(e.X / 32); }
+        private int At(Point point)
+        {
+            return point.X >= 160 ? colors.Length : point.X / 32 + point.Y / 30 * 5;
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int i = At(e.Location);
+            if (i == hover || i < 0 || i > colors.Length) return;
+            hover = i;
+            tip.SetToolTip(this, Overlay.TextColorNames[i] + (i < colors.Length ? " " + CaptionInk.Hex(colors[i]) : ""));
+        }
+        protected override void OnMouseClick(MouseEventArgs e) { Choose(At(e.Location)); }
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             for (int i = 0; i < colors.Length; i++)
             {
-                var c = Color.FromArgb(255, (colors[i] >> 16) & 255, (colors[i] >> 8) & 255, colors[i] & 255);
-                if (i == Selected) using (var pen = new Pen(Green, 2)) g.DrawEllipse(pen, i * 32 + 3, 3, 25, 25);
-                using (var brush = new SolidBrush(c)) g.FillEllipse(brush, i * 32 + 6, 6, 19, 19);
+                int x = i % 5 * 32, y = i / 5 * 30;
+                if (i == Selected) using (var pen = new Pen(Green, 2)) g.DrawEllipse(pen, x + 3, y + 2, 25, 25);
+                PaintInk(g, new Rectangle(x + 6, y + 5, 19, 19), new CaptionInk(colors[i]));
             }
+            bool active = Selected == colors.Length;
+            Rounded(g, new RectangleF(164, 14, 90, 32), 7, active ? Chosen : Raised);
+            PaintInk(g, new Rectangle(172, 21, 18, 18), custom());
+            TextRenderer.DrawText(g, "自訂", Font, new Point(196, 20), active ? Green : Ink);
         }
     }
 
@@ -707,8 +786,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 
     internal sealed class ButtonPair : Panel
     {
-        internal readonly FlatButton First, Second;
-        internal ButtonPair(FlatButton first, FlatButton second)
+        internal readonly Control First, Second;
+        internal ButtonPair(Control first, Control second)
         {
             First = first; Second = second;
             BackColor = CardColor;

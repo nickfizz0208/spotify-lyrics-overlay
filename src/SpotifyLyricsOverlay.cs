@@ -91,8 +91,25 @@ internal sealed class Overlay : Form
     private const string SettingsKey = @"Software\SpotifyLyricsOverlay";
     private static readonly float[] TextScales = { 0.8f, 1f, 1.25f };
     private int textSize = 1, shadowStyle = 1, textColor, textOpacity;
-    internal static readonly string[] TextColorNames = { "白色", "暖白", "淡黃", "淡藍", "淡粉", "淡綠" };
-    internal static readonly int[] TextColors = { 0xFFFFFF, 0xFFF1DC, 0xFFEC96, 0xAAD7FF, 0xFFBED7, 0xB4F0BE };
+    internal static readonly string[] TextColorNames = { "白色", "暖白", "淡黃", "淡藍", "淡粉", "淡綠", "黑色", "深灰", "超深灰", "超淺灰", "自訂" };
+    internal static readonly int[] TextColors = { 0xFFFFFF, 0xFFF1DC, 0xFFEC96, 0xAAD7FF, 0xFFBED7, 0xB4F0BE,
+        0x000000, 0x505050, 0x252525, 0xD9D9D9 };
+    internal readonly CaptionStyle Caption = new CaptionStyle();
+    internal CaptionInk CustomText = new CaptionInk(0xffffff);
+    private CaptionStyle CurrentStyle()
+    {
+        Caption.Text = textColor == TextColors.Length ? CustomText : new CaptionInk(TextColors[textColor]);
+        Caption.NoShadow = shadowStyle == 2;
+        return Caption;
+    }
+    internal void ApplyInk(int target, CaptionInk ink)
+    {
+        if (target == 0) CustomText = ink;
+        else if (target == 1) Caption.Outline = ink;
+        else Caption.Back = ink;
+        SaveAppearance();
+        if (shownFrame != null) DrawFrame();
+    }
     internal static readonly int[] TextOpacities = { 100, 80, 60, 40 };
     internal int TextColorIndex { get { return textColor; } }
     internal int TextOpacityIndex { get { return textOpacity; } }
@@ -138,8 +155,14 @@ internal sealed class Overlay : Form
                 UpdateSyncedFrame();
             }
         }));
-        menu.Appearance.Add(AppearanceMenu("陰影", new[] { "標準", "加深" }, shadowStyle, value => shadowStyle = value));
+        menu.Appearance.Add(AppearanceMenu("陰影", new[] { "標準", "加深", "關閉" }, shadowStyle, value => shadowStyle = value));
         menu.Appearance.Add(AppearanceMenu("字幕顏色", TextColorNames, textColor, value => textColor = value));
+        menu.Appearance.Add(AppearanceMenu("字幕描邊", new[] { "關閉", "開啟" }, Caption.Stroke ? 1 : 0,
+            value => Caption.Stroke = value == 1));
+        menu.Appearance.Add(AppearanceMenu("背景底色", new[] { "關閉", "開啟" }, Caption.Background ? 1 : 0,
+            value => Caption.Background = value == 1));
+        menu.Appearance.Add(AppearanceMenu("底色形狀", new[] { "直角矩形", "圓角矩形" }, Caption.Rounded ? 1 : 0,
+            value => Caption.Rounded = value == 1));
         menu.Appearance.Add(AppearanceMenu("透明度", Array.ConvertAll(TextOpacities, p => p + "%"), textOpacity,
             value => textOpacity = value));
         rowsMenu = AppearanceMenu("歌詞行數", new[] { "單行", "三行", "五行" },
@@ -296,9 +319,16 @@ internal sealed class Overlay : Form
                 object storedSize = key.GetValue("TextSize", 1);
                 int size = storedSize is int ? (int)storedSize : 1;
                 if (size >= 0 && size < TextScales.Length) textSize = size;
-                shadowStyle = object.Equals(key.GetValue("ShadowStyle"), 0) ? 0 : 1;
+                int shadow = key.GetValue("ShadowStyle") as int? ?? 1;
+                if (shadow >= 0 && shadow <= 2) shadowStyle = shadow;
+                Caption.Stroke = object.Equals(key.GetValue("CaptionStroke"), 1);
+                Caption.Background = object.Equals(key.GetValue("CaptionBackground"), 1);
+                Caption.Rounded = object.Equals(key.GetValue("CaptionRounded"), 1);
+                Caption.Back = CaptionInk.Read(key, "CaptionBack", Caption.Back);
+                Caption.Outline = CaptionInk.Read(key, "CaptionOutline", Caption.Outline);
+                CustomText = CaptionInk.Read(key, "CustomText", CustomText);
                 int color = key.GetValue("TextColor") as int? ?? 0;
-                if (color >= 0 && color < TextColors.Length) textColor = color;
+                if (color >= 0 && color <= TextColors.Length) textColor = color;
                 int opaque = Array.IndexOf(TextOpacities, key.GetValue("TextOpacity") as int? ?? 100);
                 if (opaque >= 0) textOpacity = opaque;
                 // 1, 3 or 5. Older versions read anything other than 1 as three rows.
@@ -378,6 +408,12 @@ internal sealed class Overlay : Form
                 key.SetValue("TextSize", textSize);
                 key.SetValue("ShadowStyle", shadowStyle);
                 key.SetValue("TextColor", textColor);
+                key.SetValue("CaptionStroke", Caption.Stroke ? 1 : 0);
+                key.SetValue("CaptionBackground", Caption.Background ? 1 : 0);
+                key.SetValue("CaptionRounded", Caption.Rounded ? 1 : 0);
+                key.SetValue("CaptionBack", Caption.Back.ToString());
+                key.SetValue("CaptionOutline", Caption.Outline.ToString());
+                key.SetValue("CustomText", CustomText.ToString());
                 key.SetValue("TextOpacity", TextOpacities[textOpacity]);
             }
         }
@@ -519,11 +555,14 @@ internal sealed class Overlay : Form
     internal Bitmap PreviewImage(Size size, Color background)
     {
         float scale = TextScales[textSize];
-        Bitmap frame = syncedLyrics.HasLyrics && syncedLyrics.LineIndex != SyncedLyrics.Hidden ? syncedLyrics.Render(size, scale) : null;
-        if (frame == null) frame = syncedLyrics.RenderPreview(size, scale);
+        // Fit once at the largest size, then shrink the entire measured layout.
+        // Otherwise three or five rows can hit the same height cap at all sizes.
+        float largest = TextScales[TextScales.Length - 1];
+        Bitmap frame = syncedLyrics.HasLyrics && syncedLyrics.LineIndex != SyncedLyrics.Hidden ? syncedLyrics.Render(size, largest) : null;
+        if (frame == null) frame = syncedLyrics.RenderPreview(size, largest);
         using (frame)
-            return LyricsFrame.Compose(frame, size, scale, shadowStyle == 1, TextColors[textColor], TextOpacities[textOpacity],
-                background, syncedLyrics.Centered);
+            return LyricsFrame.Compose(frame, size, scale, shadowStyle == 1, 0xffffff, TextOpacities[textOpacity],
+                background, syncedLyrics.Centered, CurrentStyle(), scale / largest);
     }
 
     internal void NextLyricVersion()
@@ -754,7 +793,7 @@ internal sealed class Overlay : Form
         // The chosen opacity scales the fade, so fading in and out keeps working.
         var shown = (byte)(opacity * TextOpacities[textOpacity] / 100);
         retryFrame = !LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
-            scale, shadowStyle == 1, true, shown, syncedLyrics.Centered, TextColors[textColor]);
+            scale, shadowStyle == 1, true, shown, syncedLyrics.Centered, 0xffffff, CurrentStyle());
         if (retryFrame) return;
         hasFrame = visibleFrame != null;
         if (!hasFrame)

@@ -15,6 +15,7 @@ internal static class LyricsFrame
         internal int Slot, Extra, Count = 3;
         internal float Primary, Context;
         internal bool Centered;
+        internal Rectangle Plate;
         internal int Center { get { return Count / 2; } }
 
         // The wrapped line and its translation sit below the centre row.
@@ -24,9 +25,9 @@ internal static class LyricsFrame
 
     private static readonly ConditionalWeakTable<Bitmap, Rows> layouts = new ConditionalWeakTable<Bitmap, Rows>();
 
-    internal static void SetRows(Bitmap frame, int slot, float primary, float context, bool centered, int count = 3)
+    internal static void SetRows(Bitmap frame, int slot, float primary, float context, bool centered, int count = 3, Rectangle plate = default(Rectangle))
     {
-        layouts.Add(frame, new Rows { Slot = slot, Extra = frame.Height - slot * count, Count = count,
+        layouts.Add(frame, new Rows { Slot = slot, Extra = frame.Height - slot * count, Count = count, Plate = plate,
             Primary = primary, Context = context, Centered = centered });
     }
 
@@ -39,7 +40,7 @@ internal static class LyricsFrame
 
     internal static bool Present(IntPtr window, Size size, Bitmap mask, Bitmap previous = null, float progress = 1,
         int direction = 1, float textScale = 1, bool deeperShadow = false, bool nativeText = false, byte opacity = 255,
-        bool centered = true, int tint = 0xFFFFFF)
+        bool centered = true, int tint = 0xFFFFFF, CaptionStyle style = null)
     {
         Rectangle area = mask == null ? Rectangle.Empty : Fit(size, mask, textScale, nativeText, centered);
         Rectangle oldArea = previous == null ? Rectangle.Empty : Fit(size, previous, textScale, nativeText, centered);
@@ -62,13 +63,14 @@ internal static class LyricsFrame
             bool scaledCapture = !nativeText && (area.Size != mask.Size || (previous != null && oldArea.Size != previous.Size));
             Rectangle shadow = previous == null ? area : Rectangle.Union(area, oldArea);
             shadow.Inflate(6, 6);
-            AddShadow(pixels, size, Rectangle.Intersect(shadow, new Rectangle(Point.Empty, size)), deeperShadow, scaledCapture, tint);
+            AddShadow(pixels, size, Rectangle.Intersect(shadow, new Rectangle(Point.Empty, size)), deeperShadow, scaledCapture, tint,
+                style, PlateBounds(mask, area), area);
         });
     }
 
     // A still image of the overlay for previews: same fit, shadow, colour and opacity.
     internal static Bitmap Compose(Bitmap frame, Size size, float textScale, bool deeper, int tint, int opacity,
-        Color background, bool centered)
+        Color background, bool centered, CaptionStyle style = null, float previewScale = 1)
     {
         var result = new Bitmap(size.Width, size.Height);
         using (var g = Graphics.FromImage(result)) g.Clear(background);
@@ -76,6 +78,12 @@ internal static class LyricsFrame
         using (var surface = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb))
         {
             Rectangle area = Fit(size, frame, textScale, true, centered);
+            if (previewScale < 1)
+            {
+                int w = Math.Max(1, (int)Math.Round(area.Width * previewScale));
+                int h = Math.Max(1, (int)Math.Round(area.Height * previewScale));
+                area = new Rectangle(centered ? (size.Width - w) / 2 : area.X, (size.Height - h) / 2, w, h);
+            }
             using (var g = Graphics.FromImage(surface))
             {
                 g.Clear(Color.Transparent);
@@ -83,7 +91,7 @@ internal static class LyricsFrame
                 g.DrawImage(frame, area);
             }
             var bits = surface.LockBits(new Rectangle(Point.Empty, size), ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
-            try { AddShadow(bits.Scan0, size, new Rectangle(Point.Empty, size), deeper, false, tint); }
+            try { AddShadow(bits.Scan0, size, new Rectangle(Point.Empty, size), deeper, false, tint, style, PlateBounds(frame, area), area); }
             finally { surface.UnlockBits(bits); }
             using (var g = Graphics.FromImage(result))
             using (var attributes = new ImageAttributes())
@@ -164,10 +172,39 @@ internal static class LyricsFrame
             ((level * (uint)((rgb >> 8) & 0xFF) / 255) << 8) | (level * (uint)(rgb & 0xFF) / 255);
     }
 
-    private static unsafe void AddShadow(IntPtr pixels, Size surface, Rectangle area, bool deeper, bool sharpen,
-        int tint = 0xFFFFFF)
+    private static Rectangle PlateBounds(Bitmap frame, Rectangle area)
     {
-        bool colored = (tint & 0xFFFFFF) != 0xFFFFFF;
+        Rows rows;
+        if (!layouts.TryGetValue(frame, out rows) || rows.Plate.IsEmpty) return Rectangle.Empty;
+        Rectangle p = rows.Plate;
+        return new Rectangle(area.X + p.X * area.Width / frame.Width, area.Y + p.Y * area.Height / frame.Height,
+            p.Width * area.Width / frame.Width, p.Height * area.Height / frame.Height);
+    }
+
+    // Alpha-composite behind the glyph without contaminating the KTV coverage mask.
+    private static uint Under(uint pixel, int rgb, int opacity)
+    {
+        uint a = (uint)opacity * (255 - (pixel >> 24)) / 255;
+        return pixel + Tint(a * 0x01010101u, rgb);
+    }
+
+    private static int CornerAlpha(Rectangle box, int x, int y)
+    {
+        int radius = Math.Min(14, Math.Min(box.Width, box.Height) / 3);
+        int dx = radius - Math.Min(x - box.Left, box.Right - 1 - x);
+        int dy = radius - Math.Min(y - box.Top, box.Bottom - 1 - y);
+        if (dx <= 0 || dy <= 0) return 255;
+        return (int)(255 * Math.Max(0, Math.Min(1, radius + 1 - Math.Sqrt(dx * dx + dy * dy))));
+    }
+
+    private static unsafe void AddShadow(IntPtr pixels, Size surface, Rectangle area, bool deeper, bool sharpen,
+        int tint, CaptionStyle style, Rectangle plate, Rectangle frame)
+    {
+        CaptionInk ink = style == null ? new CaptionInk(tint) : style.Text;
+        bool shadowEnabled = style == null || !style.HideShadow;
+        bool stroke = style != null && style.Stroke;
+        bool back = style != null && style.Background && !plate.IsEmpty;
+        if (!shadowEnabled && !stroke && !back && ink.Left == 0xffffff && ink.Right == ink.Left) return;
         int width = area.Width, height = area.Height;
         if (width < 7 || height < 7) return;
         int length = width * height;
@@ -188,7 +225,7 @@ internal static class LyricsFrame
         }
 
         // Apply a soft horizontal blur before offsetting and blurring vertically.
-        for (int y = 0; y < height; y++)
+        if (shadowEnabled) for (int y = 0; y < height; y++)
         {
             int start = y * width;
             for (int x = 2; x < width - 2; x++)
@@ -199,20 +236,16 @@ internal static class LyricsFrame
             }
         }
 
-        for (int y = 4; y < height; y++)
+        for (int y = 0; y < height; y++)
         {
             uint* row = origin + y * surface.Width;
             int start = (y - 2) * width;
-            for (int x = 3; x < width - 1; x++)
+            for (int x = 0; x < width; x++)
             {
                 uint text = row[x];
                 uint alpha = text >> 24;
-                if (alpha == 255)
-                {
-                    if (colored) row[x] = Tint(text, tint);
-                    continue;
-                }
-                if (sharpen && alpha != 0 && y + 1 < height)
+                int px = area.Left + x, py = area.Top + y;
+                if (sharpen && alpha > 0 && alpha < 255 && y > 0 && x > 0 && x + 1 < width && y + 1 < height)
                 {
                     int glyph = y * width + x;
                     int neighbors = shadowSource[glyph - 1] + shadowSource[glyph + 1] +
@@ -220,12 +253,27 @@ internal static class LyricsFrame
                     alpha = (uint)Math.Max(0, Math.Min(255, (int)alpha + ((int)alpha * 4 - neighbors) / 12));
                     text = alpha * 0x01010101u;
                 }
-                int i = start + x - 1;
-                int blur = (shadowHorizontal[i - 2 * width] + 4 * shadowHorizontal[i - width] +
-                    6 * shadowHorizontal[i] + 4 * shadowHorizontal[i + width] + shadowHorizontal[i + 2 * width]) / 16;
-                uint shadow = (uint)Math.Min(maximum, blur * strength / 4);
-                // Composite black underneath the premultiplied white lettering.
-                row[x] = (colored ? Tint(text, tint) : text) + ((shadow * (255 - alpha) / 255) << 24);
+                if (alpha != 0) text = Tint(text, ink.At(px, frame));
+                if (alpha == 255) { row[x] = text; continue; }
+                if (stroke && x > 0 && x + 1 < width && y > 0 && y + 1 < height)
+                {
+                    // Dilation of the original alpha, minus the ink itself. Keep dim
+                    // KTV interiors translucent instead of painting the stroke through them.
+                    int at = y * width + x, peak = 0;
+                    for (int k = at - width; k <= at + width; k += width)
+                        peak = Math.Max(peak, Math.Max(shadowSource[k], Math.Max(shadowSource[k-1], shadowSource[k+1])));
+                    if (peak > alpha) text = Under(text, style.Outline.At(px, frame), (peak - (int)alpha) * 255 / (255 - (int)alpha));
+                }
+                if (shadowEnabled && y >= 4 && x >= 3 && x + 1 < width)
+                {
+                    int i = start + x - 1;
+                    int blur = (shadowHorizontal[i - 2 * width] + 4 * shadowHorizontal[i - width] +
+                        6 * shadowHorizontal[i] + 4 * shadowHorizontal[i + width] + shadowHorizontal[i + 2 * width]) / 16;
+                    text = Under(text, 0, Math.Min(maximum, blur * strength / 4));
+                }
+                if (back && plate.Contains(px, py))
+                    text = Under(text, style.Back.At(px, plate), style.Rounded ? CornerAlpha(plate, px, py) : 255);
+                row[x] = text;
             }
         }
     }

@@ -451,10 +451,10 @@ internal static partial class OverlayUpdateTests
             {
                 var names = overlay.MenuView.SettingsModel.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
                     .Select(i => i is System.Windows.Forms.ToolStripSeparator ? "-" : i.Text).ToArray();
-                Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,-," +
+                Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,字幕描邊,背景底色,底色形狀,透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,-," +
                     "播放器,讀取瀏覽器播放,影片播放時自動隱藏,-,一般,自動檢查更新,開機自動啟動,-,使用說明,關於",
                     "settings stay one level deep with captions and separators (" + string.Join(",", names) + ")");
-                Assert(overlay.MenuView.Appearance.Items.Count == 7 && overlay.MenuView.Lyrics.Items.Count == 2 &&
+                Assert(overlay.MenuView.Appearance.Items.Count == 10 && overlay.MenuView.Lyrics.Items.Count == 2 &&
                     overlay.MenuView.Players.Items.Count == 2 && overlay.MenuView.General.Items.Count == 2,
                     "every setting sits in its section");
                 Assert(overlay.MenuView.SettingItems.Single(x => x.Text == "歌詞來源").DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
@@ -660,7 +660,7 @@ internal static partial class OverlayUpdateTests
             {
                 var color = overlay.MenuView.SettingItems.Single(x => x.Text == "字幕顏色");
                 var opacity = overlay.MenuView.SettingItems.Single(x => x.Text == "透明度");
-                Assert(color.DropDownItems.Count == 6 && opacity.DropDownItems.Count == 4 &&
+                Assert(color.DropDownItems.Count == 11 && opacity.DropDownItems.Count == 4 &&
                     ((System.Windows.Forms.ToolStripMenuItem)color.DropDownItems[0]).Checked &&
                     ((System.Windows.Forms.ToolStripMenuItem)opacity.DropDownItems[0]).Checked,
                     "white text at full opacity by default");
@@ -713,8 +713,56 @@ internal static partial class OverlayUpdateTests
         }
     }
 
+    private static int PreviewExtent(Overlay overlay)
+    {
+        using (var image = overlay.PreviewImage(new Size(600, 176), Color.Black))
+        {
+            int top = image.Height, bottom = 0;
+            for (int y = 0; y < image.Height; y++)
+                for (int x = 0; x < image.Width; x++)
+                    if (image.GetPixel(x, y).R > 40) { top = Math.Min(top, y); bottom = Math.Max(bottom, y); break; }
+            return bottom - top + 1;
+        }
+    }
+
+    private static void CheckCaptionStyle()
+    {
+        int rgb;
+        Assert(CaptionInk.Parse("#252525", out rgb) && rgb == 0x252525 &&
+            CaptionInk.Parse("d9D9D9", out rgb) && rgb == 0xd9d9d9 &&
+            !CaptionInk.Parse("#xyzxyz", out rgb) && !CaptionInk.Parse("123", out rgb),
+            "parse six-digit custom colours and reject invalid input");
+        var mix = new CaptionInk(0xff0000, 0x0000ff);
+        Assert(mix.At(1, new Rectangle(0, 0, 3, 1)) == 0x800080, "interpolate both ends of a gradient");
+        var style = new CaptionStyle { Background = true, NoShadow = true };
+        Assert(!style.Rounded && style.Outline.Left == 0xd9d9d9, "square plate default and light grey outline");
+        using (var frame = new Bitmap(80, 112))
+        {
+            LyricsFrame.SetRows(frame, 20, 14, 10, true, 5, new Rectangle(14, 42, 52, 16));
+            using (var g = Graphics.FromImage(frame)) g.FillRectangle(Brushes.White, 30, 46, 10, 8);
+            Func<Bitmap> compose = () => LyricsFrame.Compose(frame, frame.Size, 1, false, 0xffffff, 100, Color.Lime, true, style);
+            using (var square = compose())
+                Assert(square.GetPixel(14, 42).G == 0 && square.GetPixel(34, 50).R == 255 &&
+                    new[] { 10, 30, 64, 82, 102 }.All(y => square.GetPixel(20, y).G == 255),
+                    "white on black only behind current original, excluding neighbours and translation");
+            style.Rounded = true;
+            using (var rounded = compose())
+                Assert(rounded.GetPixel(14, 42).G > 200 && rounded.GetPixel(20, 50).G == 0, "rounded corner is optional");
+            style.Background = false;
+            style.Stroke = true;
+            style.Text = new CaptionInk(0x252525);
+            using (var outline = compose())
+                Assert(outline.GetPixel(29, 50).R > 200 && outline.GetPixel(34, 50).R == 37 &&
+                    outline.GetPixel(20, 50).G == 255, "dark text with a light outline and transparent surroundings");
+            style.Text = new CaptionInk(0);
+            style.NoShadow = false;
+            Assert(style.HideShadow && frame.GetPixel(34, 50).R == 255, "black suppresses shadow without altering the source mask");
+        }
+    }
+
     private static void CheckSettingsWindow()
     {
+        CheckCaptionStyle();
         RunWindowsForms(async delegate
         {
             var source = new SyncedLyrics((track, token) => null, key => null);
@@ -745,6 +793,18 @@ internal static partial class OverlayUpdateTests
                 Assert(!Descendants(window.Content).OfType<System.Windows.Forms.TextBox>().Any() &&
                     Descendants(window).OfType<System.Windows.Forms.TextBox>().Single().BorderStyle == System.Windows.Forms.BorderStyle.None,
                     "the search box has no light border");
+                var sizes = Descendants(window.Content).OfType<SettingsWindow.Segmented>().Single(s => s.Options.Contains("小"));
+                foreach (int rows in new[] { 1, 3, 5 })
+                {
+                    source.RowCount = rows;
+                    sizes.Choose(0);
+                    int small = PreviewExtent(overlay);
+                    sizes.Choose(1);
+                    int medium = PreviewExtent(overlay);
+                    sizes.Choose(2);
+                    int large = PreviewExtent(overlay);
+                    Assert(small > 0 && small < medium && medium < large, "preview grows across all font sizes for " + rows + " rows");
+                }
                 var swatches = Descendants(window.Content).OfType<SettingsWindow.SwatchPicker>().Single();
                 swatches.Choose(3);
                 var opacity = Descendants(window.Content).OfType<SettingsWindow.Segmented>().Single(s => s.Options.Contains("40%"));

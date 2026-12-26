@@ -47,6 +47,8 @@ using System.Reflection;
     $sources = $core + @(
         'src\SpotifyLyricsOverlay.cs'
         'src\LyricsFrame.cs'
+        'src\CaptionStyle.cs'
+        'src\InkDialog.cs'
         'src\SyncedLyrics.cs'
         'src\MediaSessions.cs'
         'src\LineWrap.cs'
