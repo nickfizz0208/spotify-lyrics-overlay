@@ -447,14 +447,14 @@ internal static partial class OverlayUpdateTests
         {
             var source = new SyncedLyrics((track, token) => null, key => null);
             using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
-            using (var help = new HelpDialog())
+            using (var help = new HelpDialog(overlay.Shortcuts))
             {
                 var names = overlay.MenuView.SettingsModel.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
                     .Select(i => i is System.Windows.Forms.ToolStripSeparator ? "-" : i.Text).ToArray();
-                Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,字幕描邊,背景底色,底色形狀,透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,-," +
+                Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,字幕描邊,背景底色,底色形狀,歌詞透明度,底色透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,-," +
                     "播放器,讀取瀏覽器播放,影片播放時自動隱藏,-,一般,自動檢查更新,開機自動啟動,-,使用說明,關於",
                     "settings stay one level deep with captions and separators (" + string.Join(",", names) + ")");
-                Assert(overlay.MenuView.Appearance.Items.Count == 10 && overlay.MenuView.Lyrics.Items.Count == 2 &&
+                Assert(overlay.MenuView.Appearance.Items.Count == 11 && overlay.MenuView.Lyrics.Items.Count == 2 &&
                     overlay.MenuView.Players.Items.Count == 2 && overlay.MenuView.General.Items.Count == 2,
                     "every setting sits in its section");
                 Assert(overlay.MenuView.SettingItems.Single(x => x.Text == "歌詞來源").DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
@@ -659,7 +659,7 @@ internal static partial class OverlayUpdateTests
             using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
             {
                 var color = overlay.MenuView.SettingItems.Single(x => x.Text == "字幕顏色");
-                var opacity = overlay.MenuView.SettingItems.Single(x => x.Text == "透明度");
+                var opacity = overlay.MenuView.SettingItems.Single(x => x.Text == "歌詞透明度");
                 Assert(color.DropDownItems.Count == 11 && opacity.DropDownItems.Count == 4 &&
                     ((System.Windows.Forms.ToolStripMenuItem)color.DropDownItems[0]).Checked &&
                     ((System.Windows.Forms.ToolStripMenuItem)opacity.DropDownItems[0]).Checked,
@@ -668,6 +668,17 @@ internal static partial class OverlayUpdateTests
                 opacity.DropDownItems[1].PerformClick();
                 Assert(overlay.TextColorIndex == 2 && Overlay.TextColors[2] == 0xFFEC96 && Overlay.TextOpacities[overlay.TextOpacityIndex] == 80,
                     "choosing a colour and an opacity takes effect");
+                var quick = overlay.MenuView.Items.OfType<System.Windows.Forms.ToolStripMenuItem>();
+                var quickText = quick.Single(c => c.Text == "歌詞透明度");
+                var quickBack = quick.Single(c => c.Text == "底色透明度");
+                Assert(((System.Windows.Forms.ToolStripMenuItem)quickText.DropDownItems[1]).Checked &&
+                    ((System.Windows.Forms.ToolStripMenuItem)quickBack.DropDownItems[0]).Checked,
+                    "tray reflects lyric selection and independent default background");
+                quickBack.DropDownItems[3].PerformClick();
+                var back = overlay.MenuView.SettingItems.Single(c => c.Text == "底色透明度");
+                Assert(overlay.TextOpacityIndex == 1 && overlay.BackOpacityIndex == 3 &&
+                    ((System.Windows.Forms.ToolStripMenuItem)back.DropDownItems[3]).Checked,
+                    "tray changes only the selected layer and updates settings");
                 await System.Threading.Tasks.Task.Delay(1);
                 overlay.Close();
             }
@@ -745,6 +756,18 @@ internal static partial class OverlayUpdateTests
                 Assert(square.GetPixel(14, 42).G == 0 && square.GetPixel(34, 50).R == 255 &&
                     new[] { 10, 30, 64, 82, 102 }.All(y => square.GetPixel(20, y).G == 255),
                     "white on black only behind current original, excluding neighbours and translation");
+            Assert(Overlay.OpacityIndex(60) == 2 && Overlay.OpacityIndex(null) == 0 && Overlay.OpacityIndex(33) == 0,
+                "legacy opacity remains readable and absent background defaults to full");
+            foreach (int fg in Overlay.TextOpacities)
+                foreach (int bg in Overlay.TextOpacities)
+                {
+                    style.BackOpacity = bg;
+                    using (var pair = LyricsFrame.Compose(frame, frame.Size, 1, false, 0xffffff, fg, Color.Lime, true, style))
+                        Assert(Math.Abs(pair.GetPixel(34, 50).R - 255 * fg / 100) <= 1 &&
+                            Math.Abs(pair.GetPixel(20, 50).G - (255 - 255 * bg / 100)) <= 1 &&
+                            pair.GetPixel(20, 30).G == 255, "independent opacity " + fg + "/" + bg);
+                }
+            style.BackOpacity = 100;
             style.Rounded = true;
             using (var rounded = compose())
                 Assert(rounded.GetPixel(14, 42).G > 200 && rounded.GetPixel(20, 50).G == 0, "rounded corner is optional");
@@ -760,22 +783,140 @@ internal static partial class OverlayUpdateTests
         }
     }
 
+    private static void CheckShortcuts()
+    {
+        var registered = new Dictionary<int, int>();
+        bool hooked = false, hookAllowed = true;
+        var map = new ShortcutMap((id, value) =>
+        {
+            if (value == 0x371 || registered.ContainsValue(value)) return false;
+            registered.Add(id, value);
+            return true;
+        }, id => registered.Remove(id), enable =>
+        {
+            if (enable && !hookAllowed) return false;
+            hooked = enable;
+            return true;
+        });
+        var area = new Rectangle(-20, 10, 60, 44);
+        var point = new Point(0, 20);
+        Assert(map.Start() == "" && registered.Count == 6 && hooked && map.MouseKey == 4 &&
+            map[ShortcutMap.Lock] == 0 && map[1] == 0x34c, "legacy defaults and no implicit lock shortcut");
+        Assert(ShortcutMap.Matches(4, 0x207, 0, false) && ShortcutMap.Matches(4, 0x208, 0, true) &&
+            map.CanPress(point, area, () => false) && !map.CanPress(point, area, () => true) &&
+            !map.CanPress(Point.Empty, area, () => false), "pass fullscreen and outside clicks; accept only lyrics hit");
+        Assert(map.Change(1, 0x371) != null && map.ActionFor(1) == 1 && registered[1] == 0x34c &&
+            map.Change(1, map[2]) != null, "conflicting and duplicate shortcuts leave old key registered");
+        Assert(map.Change(1, 0x372) == null && map.ActionFor(1) == 0 && map.ActionFor(9) == 1 &&
+            !registered.ContainsValue(0x34c), "new registration replaces old and ignores stale messages");
+        Assert(map.Change(ShortcutMap.Edit, 0) == null && !hooked && !map.CanPress(point, area, () => false),
+            "disabled mouse binding removes global hook");
+        Assert(map.Change(ShortcutMap.Edit, 0x374) == null && !hooked &&
+            registered.ContainsValue(0x374), "edit action can use keyboard alone");
+        hookAllowed = false;
+        Assert(map.Change(ShortcutMap.Edit, 4) != null && registered.ContainsValue(0x374),
+            "failed mouse hook preserves keyboard binding");
+        hookAllowed = true;
+        Assert(map.Change(ShortcutMap.Edit, 5) == null && hooked && !registered.ContainsValue(0x374) &&
+            ShortcutMap.Matches(5, 0x20b, 1, false) && !ShortcutMap.Matches(5, 0x20b, 2, false) &&
+            ShortcutMap.Matches(6, 0x20c, 2, true), "side buttons match their own down and up events");
+        Assert(map.Change(ShortcutMap.Lock, 0x375) == null && map.SetLocked(true) && !hooked &&
+            !map.CanPress(point, area, () => false) && map.ActionFor(3) == 3 && map.ActionFor(8) == 8,
+            "edit lock releases mouse without blocking playback or unlock");
+        Assert(map.Change(ShortcutMap.Edit, 4) == null && !hooked && map.Change(6, 0) == null,
+            "rebinding while locked keeps the hook off");
+        string path = @"Software\SpotifyLyricsOverlay-Tests-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var root = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(path)) map.Save(root);
+            var restored = new ShortcutMap((id, value) => true, id => { }, on => { hooked = on; return true; });
+            using (var root = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(path)) restored.Load(root);
+            Assert(restored.Start() == "" && restored.Locked && !hooked && restored[1] == 0x372 && restored[6] == 0 &&
+                restored[8] == 0x375, "restore remapped keys, disabled action and edit lock from registry");
+            Assert(restored.SetLocked(false) && hooked && restored.CanPress(point, area, () => false),
+                "unlock restores mouse editing after restart");
+            restored.Stop();
+        }
+        finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(path, false); }
+        map.Stop();
+        Assert(!hooked && registered.Count == 0, "release all shortcut registrations");
+    }
+
+    private static void CheckNativeShortcut()
+    {
+        // Reserve F23 on a different window, then attempt to replace F24 with it.
+        using (var owner = new System.Windows.Forms.Form())
+        using (var peer = new System.Windows.Forms.Form())
+        {
+            var map = new ShortcutMap((id, value) =>
+                Native.RegisterHotKey(owner.Handle, id, 0x4000u | (uint)(value >> 8), (uint)(value & 255)),
+                id => Native.UnregisterHotKey(owner.Handle, id), enable => false);
+            for (int i = 1; i <= ShortcutMap.Lock; i++) map.Change(i, 0);
+            map.Start();
+            const uint mods = 0x4003;
+            try
+            {
+                Assert(Native.RegisterHotKey(peer.Handle, 101, mods, 0x86), "Windows test owns Ctrl Alt F23");
+                Assert(map.Change(1, 0x387) == null && map.Change(1, 0x386) != null &&
+                    !Native.RegisterHotKey(peer.Handle, 102, mods, 0x87), "Windows rejects occupied key and retains previous registration");
+                Assert(map.Change(1, 0x385) == null && Native.RegisterHotKey(peer.Handle, 102, mods, 0x87),
+                    "Windows releases old key on successful replacement");
+            }
+            finally
+            {
+                map.Stop();
+                Native.UnregisterHotKey(peer.Handle, 101);
+                Native.UnregisterHotKey(peer.Handle, 102);
+            }
+        }
+    }
+
     private static void CheckSettingsWindow()
     {
+        CheckShortcuts();
         CheckCaptionStyle();
         Assert(SettingsGlass.Supported(17134, false, false, true) && SettingsGlass.Supported(22621, false, false, true) &&
             !SettingsGlass.Supported(17133, false, false, true) && !SettingsGlass.Supported(22621, true, false, true) &&
             !SettingsGlass.Supported(22621, false, true, true) && !SettingsGlass.Supported(22621, false, false, false),
             "acrylic eligibility excludes older Windows, remote sessions, high contrast and disabled composition");
-        Assert(SettingsGlass.Material(0x18181a) == 0 && SettingsGlass.Material(0xf0f0f2) == 0xfff0f0f2 &&
-            SettingsGlass.Material(0x1ed760) == 0xff1ed760 &&
-            (SettingsGlass.Material(0x101012) >> 24) > (SettingsGlass.Material(0x2a2a2e) >> 24),
+        Assert(SettingsGlass.Material(SettingsWindow.Surface).A == 0 && SettingsGlass.Material(SettingsWindow.Ink).A == 255 &&
+            SettingsGlass.Material(SettingsWindow.Green).A == 255 &&
+            SettingsGlass.Material(SettingsWindow.Side).A > SettingsGlass.Material(SettingsWindow.CardColor).A,
             "glass separates the sidebar and cards while leaving text and accents opaque");
+        foreach (int dpi in new[] { 96, 120, 144 })
+        {
+            using (var sample = new Bitmap(150, 54, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+            using (var font = new Font(SettingsWindow.FontName, 10.5f, FontStyle.Bold))
+            {
+                sample.SetResolution(dpi, dpi);
+                using (var g = Graphics.FromImage(sample))
+                    SettingsGlass.DrawInk(g, "關閉", font, new Rectangle(0, 0, 150, 54), Color.White,
+                        System.Windows.Forms.TextFormatFlags.HorizontalCenter | System.Windows.Forms.TextFormatFlags.VerticalCenter);
+                int edges = 0, solid = 0, fringe = 0;
+                for (int y = 0; y < sample.Height; y++)
+                    for (int x = 0; x < sample.Width; x++)
+                    {
+                        Color pixel = sample.GetPixel(x, y);
+                        if (pixel.A > 245) solid++;
+                        if (pixel.A > 8 && pixel.A < 245) edges++;
+                        if (pixel.R != pixel.G || pixel.G != pixel.B) fringe++;
+                    }
+                Assert(edges > 0 && solid > 0 && fringe == 0, "grayscale glyph edges at DPI " + dpi);
+            }
+        }
+        using (var mask = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+        {
+            using (var g = Graphics.FromImage(mask)) g.FillRectangle(Brushes.White, 8, 8, 16, 16);
+            using (var shade = SettingsGlass.SoftShade(mask))
+                Assert(shade.GetPixel(16, 16).A == 64 && shade.GetPixel(7, 16).A > shade.GetPixel(6, 16).A &&
+                    shade.GetPixel(6, 16).A > 0 && shade.GetPixel(4, 16).A == 0, "soft low-alpha text shadow fades out");
+        }
         RunWindowsForms(async delegate
         {
             var source = new SyncedLyrics((track, token) => null, key => null);
             using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
             {
+                CheckNativeShortcut();
                 var window = overlay.OpenSettings();
                 await System.Threading.Tasks.Task.Delay(30);
                 Assert(window.Visible && window.BackColor == SettingsWindow.Surface && overlay.OpenSettings() == window,
@@ -821,15 +962,17 @@ internal static partial class OverlayUpdateTests
                 Assert(miniSmall > 0 && miniSmall < miniMedium && miniMedium < PreviewExtent(overlay, true) && source.RowCount == 5,
                     "miniature preview responds to all three sizes without changing the playback layout");
                 var cards = window.Content.Controls.OfType<SettingsWindow.Card>().OrderBy(c => c.Top).ToArray();
-                Assert(cards.Length == 2 && cards[1].Top - cards[0].Bottom == 12 &&
+                Assert(cards.Length == 1 && cards[0].Top - window.Content.Controls.OfType<SettingsWindow.PreviewBox>().Single().Bottom == 12 &&
                     cards.All(c => c.Padding.All == 16 && c.Radius == 12 && c.Rows.All(r => r.Control.Right == r.ClientSize.Width)),
                     "appearance cards share 16px padding, 12px gap and aligned controls");
                 var swatches = Descendants(window.Content).OfType<SettingsWindow.SwatchPicker>().Single();
                 swatches.Choose(3);
-                var opacity = Descendants(window.Content).OfType<SettingsWindow.Segmented>().Single(s => s.Options.Contains("40%"));
+                var opacity = (SettingsWindow.Segmented)cards[0].Rows.Single(r => r.Title == "歌詞透明度").Control;
+                var plate = (SettingsWindow.Segmented)cards[0].Rows.Single(r => r.Title == "底色透明度").Control;
+                plate.Choose(2);
                 opacity.Choose(3);
                 Assert(overlay.TextColorIndex == 3 && Overlay.TextOpacities[overlay.TextOpacityIndex] == 40 &&
-                    swatches.Selected == 3 && opacity.Selected == 3, "choices in the window change the overlay at once");
+                    swatches.Selected == 3 && opacity.Selected == 3 && plate.Selected == 2 && overlay.BackOpacityIndex == 2, "choices in the window change the overlay at once");
                 Assert(Descendants(window.Content).OfType<SettingsWindow.PreviewBox>().Count() == 1, "the appearance page shows a preview");
                 window.ShowCategory(2);
                 var browsers = Descendants(window.Content).OfType<SettingsWindow.Row>().Single(r => r.Title == "讀取瀏覽器播放");
@@ -838,12 +981,81 @@ internal static partial class OverlayUpdateTests
                 window.ShowCategory(1);
                 var catalogs = Descendants(window.Content).OfType<SettingsWindow.Segmented>().First();
                 Assert(catalogs.Options.SequenceEqual(new[] { "自動", "LRCLIB", "網易雲", "QQ", "酷狗" }), "catalog names stay short in the window");
+                window.ShowCategory(5);
+                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Count(r => r.Control is SettingsWindow.FlatButton) == 8,
+                    "shortcut page provides eight editable actions");
+                foreach (int menuDpi in new[] { 96, 120, 144, 192, 96 })
+                {
+                    var fullMenu = overlay.MenuView;
+                    fullMenu.ApplyScale(menuDpi);
+                    fullMenu.PerformLayout();
+                    int previousBottom = 0;
+                    foreach (System.Windows.Forms.ToolStripItem item in fullMenu.Items)
+                    {
+                        Assert(item.Bounds.Top >= previousBottom && item.Bounds.Bottom <= fullMenu.Height,
+                            "populated tray at " + menuDpi + " DPI fits " + item.Text + " " + item.Bounds + " in " + fullMenu.Size);
+                        previousBottom = item.Bounds.Bottom;
+                    }
+                }
+                using (var editor = new ShortcutDialog(overlay, ShortcutMap.Edit))
+                {
+                    editor.Show();
+                    var keys = Descendants(editor).OfType<System.Windows.Forms.ComboBox>().Single();
+                    Assert(keys.SelectedItem.ToString() == "在歌詞上按中鍵" && keys.Items.Contains("F8") &&
+                        keys.Items.Contains("在歌詞上按側鍵 1"), "editor offers mouse and keyboard options");
+                    editor.Close();
+                }
+                overlay.ChangeShortcut(1, 0x375);
+                Assert(HelpDialog.Sections(overlay.Shortcuts).First().Contains("Ctrl + Alt + F6"),
+                    "help reads current shortcuts");
+                overlay.MenuView.LockEdit.PerformClick();
+                Assert(overlay.Shortcuts.Locked && overlay.MenuView.LockEdit.Checked && !overlay.MenuView.MoveLyrics.Enabled &&
+                    overlay.Shortcuts[3] == 0x320, "tray locks only editing and keeps playback shortcut");
+                window.ShowCategory(3);
+                Assert(!Descendants(window.Content).OfType<SettingsWindow.Row>().Single(r => r.Title == "移動／調整大小").Control.Enabled,
+                    "settings also disable placement when locked");
+                overlay.MenuView.LockEdit.PerformClick();
+                Assert(overlay.MenuView.MoveLyrics.Enabled && !overlay.Shortcuts.Locked, "tray unlock restores placement");
                 window.ShowSearch("毛玻璃");
-                var glass = Descendants(window.Content).OfType<SettingsWindow.ToggleSwitch>().Single();
-                Assert(glass.On, "settings glass preference is enabled by default");
-                glass.Flip();
-                Assert(!window.GlassActive && !overlay.UseSettingsGlass && overlay.TextColorIndex == 3 &&
-                    Overlay.TextOpacities[overlay.TextOpacityIndex] == 40 && source.RowCount == 5, "solid fallback preserves lyric settings");
+                Assert(!Descendants(window.Content).OfType<SettingsWindow.Row>().Any(), "no manual glass setting");
+                var field = Descendants(window).OfType<SettingsWindow.SearchField>().Single();
+                var strip = (SettingsWindow.RoundPanel)field.Parent;
+                Assert(strip.Fill == SettingsWindow.Side && strip.BackColor == SettingsWindow.Side &&
+                    strip.Border == Color.Empty && strip.Controls.Cast<System.Windows.Forms.Control>().All(c => c.BackColor == SettingsWindow.Side) &&
+                    field.BorderStyle == System.Windows.Forms.BorderStyle.None, "search field and lens share the borderless sidebar background");
+                Assert(SettingsWindow.SearchField.Cue == Color.FromArgb(207, 210, 218) &&
+                    SettingsWindow.SearchField.Cue.GetBrightness() > SettingsWindow.Muted.GetBrightness() &&
+                    field.TextLength == 0, "brighter hint is separate from search input");
+                field.Text = "透明度";
+                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Count() == 2, "both opacity controls searchable");
+                field.Clear();
+                using (var toggle = new SettingsWindow.ToggleSwitch(false, on => on))
+                using (var pixels = new Bitmap(52, 28))
+                {
+                    toggle.Size = toggle.PreferredSize;
+                    toggle.DrawToBitmap(pixels, toggle.ClientRectangle);
+                    Assert(toggle.Size == pixels.Size && pixels.GetPixel(14, 14).R == 0 && pixels.GetPixel(38, 14).R == 199,
+                        "off toggle has black left knob on light gray track");
+                    toggle.Flip();
+                    toggle.DrawToBitmap(pixels, toggle.ClientRectangle);
+                    Assert(pixels.GetPixel(14, 14).G == 215 && pixels.GetPixel(38, 14).R == 0,
+                        "on toggle has black right knob on green track");
+                }
+                foreach (string title in new[] { "自訂字幕顏色", "描邊色", "背景底色" })
+                    using (var dialog = new InkDialog(title, new CaptionInk(0xffffff)))
+                    {
+                        dialog.Show();
+                        var controls = Descendants(dialog).ToList();
+                        var boxes = controls.OfType<System.Windows.Forms.TextBox>().ToArray();
+                        boxes[0].Text = "#7C797A";
+                        Assert(dialog.Value.Left == 0x7c797a && dialog.Value.Right == 0x7c797a &&
+                            controls.Count(c => c.Text == "選色…") == 2 && controls.All(c => !c.Text.Contains("取色")),
+                            "HEX and two palette buttons without screen sampling for " + title);
+                        controls.OfType<System.Windows.Forms.CheckBox>().Single().Checked = true;
+                        boxes[1].Text = "#252525";
+                        Assert(dialog.Value.Left == 0x7c797a && dialog.Value.Right == 0x252525, "independent gradient endpoints " + title);
+                        dialog.Close();
+                    }
                 window.ShowSearch("顏色");
                 Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title).SequenceEqual(new[] { "字幕顏色" }),
                     "searching finds settings by name");

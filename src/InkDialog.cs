@@ -3,7 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
-// Changes are staged here until Apply. The dropper samples only one pixel on release.
+// Changes are staged here until Apply.
 internal sealed class InkDialog : Form
 {
     private readonly TextBox[] fields = new TextBox[2];
@@ -52,7 +52,7 @@ internal sealed class InkDialog : Form
             field.SetBounds(52, 5, 112, 30);
             field.TextChanged += delegate { RefreshSample(); };
             row.Controls.Add(field);
-            var pick = MakeButton("選色…", 176, 0);
+            var pick = MakeButton("選色…", 294, 0);
             pick.Click += delegate
             {
                 int rgb;
@@ -61,22 +61,6 @@ internal sealed class InkDialog : Form
                     if (dialog.ShowDialog(this) == DialogResult.OK) field.Text = CaptionInk.Hex(dialog.Color.ToArgb() & 0xffffff);
             };
             row.Controls.Add(pick);
-            var drop = MakeButton("拖曳取色", 294, 0);
-            drop.Cursor = Cursors.Cross;
-            drop.MouseUp += delegate(object sender, MouseEventArgs e)
-            {
-                if (e.Button != MouseButtons.Left || drop.ClientRectangle.Contains(e.Location)) return;
-                try
-                {
-                    using (var pixel = new Bitmap(1, 1))
-                    {
-                        using (var g = Graphics.FromImage(pixel)) g.CopyFromScreen(Cursor.Position, Point.Empty, pixel.Size);
-                        field.Text = CaptionInk.Hex(pixel.GetPixel(0, 0).ToArgb() & 0xffffff);
-                    }
-                }
-                catch (System.ComponentModel.Win32Exception) { hint.Text = "無法讀取螢幕，請改用選色或輸入色號。"; }
-            };
-            row.Controls.Add(drop);
         }
         second.Enabled = gradient.Checked;
         gradient.CheckedChanged += delegate { second.Enabled = gradient.Checked; RefreshSample(); };
@@ -92,6 +76,49 @@ internal sealed class InkDialog : Form
         AcceptButton = apply;
         CancelButton = cancel;
         RefreshSample();
+    }
+
+    private bool glassActive, applyingGlass;
+
+    private void UpdateGlass()
+    {
+        if (!IsHandleCreated || IsDisposed || Disposing || applyingGlass) return;
+        applyingGlass = true;
+        try
+        {
+            bool enable = SettingsGlass.Available();
+            if (enable == glassActive) return;
+            bool applied = SettingsGlass.Apply(Handle, enable);
+            glassActive = enable && applied;
+            Invalidate(true);
+        }
+        finally { applyingGlass = false; }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        glassActive = false;
+        UpdateGlass();
+    }
+
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        UpdateGlass();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == 0x031E || m.Msg == 0x001A || m.Msg == 0x02B1) UpdateGlass();
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        // Expose the acrylic behind the client area. Child controls keep their native text.
+        if (glassActive) e.Graphics.Clear(Color.Black);
+        else base.OnPaintBackground(e);
     }
 
     private static Button MakeButton(string caption, int x, int y)
@@ -110,7 +137,7 @@ internal sealed class InkDialog : Form
             hint.Text = "請輸入六位十六進位色號，例如 #252525。";
             return false;
         }
-        hint.Text = "輸入 #RRGGBB，或按住「拖曳取色」移到螢幕上想取色的位置再放開。";
+        hint.Text = "輸入 #RRGGBB，或按「選色…」挑顏色。";
         Value = new CaptionInk(a, gradient.Checked ? b : a);
         sample.Invalidate();
         return true;

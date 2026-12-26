@@ -330,7 +330,7 @@ internal sealed class DesktopUpdates : IDisposable
         using (var key = Registry.CurrentUser.CreateSubKey(UpdateWorker.SettingsKey)) key.SetValue(name, value);
     }
 
-    private static bool ForegroundIsFullscreen()
+    internal static bool ForegroundIsFullscreen()
     {
         return WindowIsFullscreen(GetForegroundWindow());
     }

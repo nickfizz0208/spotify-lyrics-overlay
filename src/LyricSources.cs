@@ -7,6 +7,7 @@ using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 internal sealed partial class SyncedLyrics
@@ -213,9 +214,10 @@ internal sealed partial class SyncedLyrics
         return names.Count == 1 ? close.OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).ToList() : none;
     }
 
-    private static List<Line> ReadSong(int source, object song, string query, CancellationToken token, Request send)
+    private static List<Line> ReadSong(int source, object song, string query, CancellationToken token, Request send,
+        Action<List<Line>> preview)
     {
-        string original, translation = "", timed = "", krc = null;
+        string original, translation = "", timed = "", krc = null, download = null;
         if (source == NetEase)
         {
             object data = send("https://music.163.com/api/song/lyric?lv=1&tv=1&yv=1&id=" + Escape(Str(song, "id")),
@@ -245,14 +247,9 @@ internal sealed partial class SyncedLyrics
             object candidate = Items(send("https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=" +
                 Escape(query) + "&hash=" + Escape(hash), token), "candidates").FirstOrDefault();
             if (candidate == null) return null;
-            string download = "https://lyrics.kugou.com/download?ver=1&client=pc&charset=utf8&id=" +
+            download = "https://lyrics.kugou.com/download?ver=1&client=pc&charset=utf8&id=" +
                 Escape(Str(candidate, "id")) + "&accesskey=" + Escape(Str(candidate, "accesskey"));
             original = Decode64(Str(send(download + "&fmt=lrc", token), "content"));
-            // KRC carries per-word timing from the same recording. It is optional.
-            try { krc = DecodeKrc(Convert.FromBase64String(Str(send(download + "&fmt=krc", token), "content"))); }
-            catch (FormatException) { krc = null; }
-            catch (WebException) { krc = null; }
-            catch (InvalidDataException) { krc = null; }
         }
         var lines = Parse(original);
         if (lines == null) return null;
@@ -261,6 +258,17 @@ internal sealed partial class SyncedLyrics
         if (!lines.Any(x => x.Text.Length > 0)) return null;
         AttachTranslations(lines, Parse(translation));
         if (timed.Length > 0) AttachYrc(lines, timed);
+        if (download != null)
+        {
+            if (preview != null) preview(lines);
+            // KRC carries per-word timing from the same recording. It is optional.
+            try { krc = DecodeKrc(Convert.FromBase64String(Str(send(download + "&fmt=krc", token), "content"))); }
+            catch (FormatException) { krc = null; }
+            catch (WebException) { krc = null; }
+            catch (InvalidDataException) { krc = null; }
+            catch (IOException) { krc = null; }
+            token.ThrowIfCancellationRequested();
+        }
         if (krc != null)
         {
             AttachKrc(lines, krc);
@@ -272,7 +280,7 @@ internal sealed partial class SyncedLyrics
 
     // skip > 0 asks for a later search result of the same catalog ("換一個歌詞版本").
     internal static List<Line> ProviderLyrics(int source, Track track, CancellationToken token, Request send = null,
-        int skip = 0)
+        int skip = 0, Action<List<Line>> preview = null)
     {
         token.ThrowIfCancellationRequested();
         if (source == Lrclib) return skip > 0 ? null : Download(track, token);
@@ -289,7 +297,11 @@ internal sealed partial class SyncedLyrics
         foreach (var song in candidates)
         {
             token.ThrowIfCancellationRequested();
-            var rows = ReadSong(source, song, query, token, send);
+            var rows = ReadSong(source, song, query, token, send, lines =>
+            {
+                if (preview != null && (track.Length <= 0 || lines.Last().Seconds <= track.Length + 3))
+                    preview(lines);
+            });
             if (rows != null && (track.Length <= 0 || rows.Last().Seconds <= track.Length + 3)) return rows;
         }
         return null;
@@ -390,10 +402,75 @@ internal sealed partial class SyncedLyrics
         return original;
     }
 
-    private List<Line> Fetch(Track track, CancellationToken token)
+    // One look-ahead at most. SelectLyrics still consumes results in priority
+    // order, even when the lower-priority provider supplied the first frame.
+    internal static List<Line> FastSelection(int translation, CancellationToken token,
+        Func<int, CancellationToken, List<Line>> fetch, Action<int, List<Line>> preview, int delay = 350)
+    {
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            var ct = stop.Token;
+            Func<int, Task<List<Line>>> start = id => Task.Run(() =>
+            {
+                var rows = fetch(id, ct);
+                if (rows != null && !ct.IsCancellationRequested) preview(id, rows);
+                return rows;
+            }, ct);
+            Task<List<Line>> ahead = null;
+            List<Line> netease = null;
+            try
+            {
+                var selected = SelectLyrics(Automatic, translation, id =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var current = ahead ?? start(id);
+                    ahead = null;
+                    int next = Array.IndexOf(AutomaticOrder, id) + 1;
+                    if (next < AutomaticOrder.Length && Task.WaitAny(new Task[] { current }, delay) < 0 &&
+                        !ct.IsCancellationRequested)
+                        ahead = start(AutomaticOrder[next]);
+                    var result = current.GetAwaiter().GetResult();
+                    if (id == NetEase) netease = result;
+                    return result;
+                });
+                token.ThrowIfCancellationRequested();
+                MatchTiming(selected, netease);
+                return selected;
+            }
+            finally
+            {
+                if (ahead != null)
+                {
+                    stop.Cancel();
+                    // Observe the speculative request before releasing its network slot.
+                    try { ahead.GetAwaiter().GetResult(); }
+                    catch (OperationCanceledException) { }
+                    catch (IOException) { }
+                    catch (WebException) { }
+                }
+            }
+        }
+    }
+
+    private List<Line> Fetch(Track track, CancellationToken token, Action<List<Line>> publish)
     {
         string key = track.Identity ?? track.Key;
         int variant = VariantFor(key);
+        if (Provider == Automatic && variant == 0)
+        {
+            int shown = 0;
+            Action<int, List<Line>> preview = (source, lines) =>
+            {
+                if (token.IsCancellationRequested || Interlocked.CompareExchange(ref shown, 1, 0) != 0) return;
+                // KRC and MatchTiming can still mutate the provider's rows.
+                var snapshot = lines.Select(x => new Line { Source = source, Text = x.Text,
+                    Seconds = x.Seconds, Chinese = x.Chinese, Words = x.Words }).ToList();
+                publish(StripCredits(snapshot, track));
+            };
+            var best = FastSelection(Translation, token, (id, ct) =>
+                FromSource(id, track, ct, 0, lines => preview(id, lines)), preview);
+            return StripCredits(best, track);
+        }
         var rows = FetchVariant(track, token, variant);
         if (rows == null && variant > 0)
         {
@@ -426,11 +503,12 @@ internal sealed partial class SyncedLyrics
             ex is ArgumentException || ex is InvalidOperationException || ex is TimeoutException || ex is OverflowException;
     }
 
-    private static List<Line> FromSource(int id, Track track, CancellationToken token, int skip = 0)
+    private static List<Line> FromSource(int id, Track track, CancellationToken token, int skip = 0,
+        Action<List<Line>> preview = null)
     {
         try
         {
-            var rows = ProviderLyrics(id, track, token, null, skip);
+            var rows = ProviderLyrics(id, track, token, null, skip, preview);
             if (rows != null) foreach (var row in rows) row.Source = id;
             return rows;
         }

@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
@@ -13,15 +14,9 @@ internal sealed class HelpDialog : Form
     private static readonly Color Green = Color.FromArgb(30, 215, 96);
 
     // Section title, then key and action pairs.
-    internal static readonly string[][] Sections =
+    internal static readonly string[][] FixedSections =
     {
-        new[] { "快捷鍵（在任何程式裡都能用）",
-            "Ctrl + Alt + L", "顯示／隱藏歌詞",
-            "Ctrl + Alt + 空白鍵", "播放／暫停",
-            "Ctrl + Alt + ← ／ →", "上一首／下一首",
-            "Ctrl + Alt + [ ／ ]", "這首歌的歌詞提早／延後 0.5 秒" },
         new[] { "滑鼠",
-            "在歌詞上按中鍵", "開啟調整工具列（移動、大小、對齊、行數、翻譯）",
             "右鍵綠色圖示", "設定、重新同步歌詞、換一個歌詞版本、匯入 LRC",
             "雙擊綠色圖示", "顯示／隱藏歌詞" },
         new[] { "調整工具列",
@@ -32,7 +27,19 @@ internal sealed class HelpDialog : Form
             "讀取瀏覽器播放", "在「設定」的「播放器」區打開" },
     };
 
-    internal HelpDialog()
+    internal static IEnumerable<string[]> Sections(ShortcutMap shortcuts)
+    {
+        var keys = new List<string> { "快捷鍵（設定 → 快捷鍵可變更）" };
+        for (int i = 1; i <= ShortcutMap.Lock; i++)
+        {
+            keys.Add(shortcuts.Describe(i));
+            keys.Add(ShortcutMap.Titles[i]);
+        }
+        yield return keys.ToArray();
+        foreach (var section in FixedSections) yield return section;
+    }
+
+    internal HelpDialog(ShortcutMap shortcuts)
     {
         Text = "使用說明";
         Font = new Font("Microsoft JhengHei UI", 10);
@@ -46,10 +53,10 @@ internal sealed class HelpDialog : Form
         Padding = new Padding(22, 16, 22, 18);
 
         var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 285));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         int height = 0;
-        foreach (string[] section in Sections)
+        foreach (string[] section in Sections(shortcuts))
         {
             AddRow(grid, Label(section[0], Green, 11, true), null, 34);
             height += 34;
@@ -74,7 +81,7 @@ internal sealed class HelpDialog : Form
         grid.SetColumnSpan(actions, 2);
         Controls.Add(grid);
         CancelButton = close;
-        ClientSize = new Size(680, height + 54 + Padding.Vertical + 8);
+        ClientSize = new Size(760, height + 54 + Padding.Vertical + 8);
     }
 
     private static void AddRow(TableLayoutPanel grid, Control first, Control second, int height)

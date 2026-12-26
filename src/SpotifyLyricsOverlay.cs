@@ -72,13 +72,12 @@ internal sealed class Overlay : Form
     private int lastTranslation = SyncedLyrics.ExistingTranslation;
     private bool hasFrame;
     private bool retryFrame;
-    // Ctrl + Alt + L, then the playback keys. Each id is unregistered only if it was registered.
-    private static readonly Keys[] HotkeyKeys =
-        { Keys.L, Keys.Left, Keys.Space, Keys.Right, Keys.OemOpenBrackets, Keys.OemCloseBrackets };
-    private readonly bool[] hotkeys = new bool[HotkeyKeys.Length];
+    internal readonly ShortcutMap Shortcuts;
+    private PlacementGuide activeGuide;
+    private int editGeneration;
     private readonly Native.MouseHookCallback mouseCallback;
     private IntPtr mouseHook;
-    private bool middlePressed, adjusting, showingPlacementSample;
+    private bool mousePressed, adjusting, showingPlacementSample;
     private Rectangle lyricHitArea;
     private Bitmap shownFrame, previousFrame, queuedFrame;
     private byte fadeFrom, fadeTarget;
@@ -90,7 +89,7 @@ internal sealed class Overlay : Form
     private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
     private const string SettingsKey = @"Software\SpotifyLyricsOverlay";
     private static readonly float[] TextScales = { 0.8f, 1f, 1.25f };
-    private int textSize = 1, shadowStyle = 1, textColor, textOpacity;
+    private int textSize = 1, shadowStyle = 1, textColor, textOpacity, backOpacity;
     internal static readonly string[] TextColorNames = { "白色", "暖白", "淡黃", "淡藍", "淡粉", "淡綠", "黑色", "深灰", "超深灰", "超淺灰", "自訂" };
     internal static readonly int[] TextColors = { 0xFFFFFF, 0xFFF1DC, 0xFFEC96, 0xAAD7FF, 0xFFBED7, 0xB4F0BE,
         0x000000, 0x505050, 0x252525, 0xD9D9D9 };
@@ -100,6 +99,7 @@ internal sealed class Overlay : Form
     {
         Caption.Text = textColor == TextColors.Length ? CustomText : new CaptionInk(TextColors[textColor]);
         Caption.NoShadow = shadowStyle == 2;
+        Caption.BackOpacity = TextOpacities[backOpacity];
         return Caption;
     }
     internal void ApplyInk(int target, CaptionInk ink)
@@ -112,14 +112,21 @@ internal sealed class Overlay : Form
     }
     internal static readonly int[] TextOpacities = { 100, 80, 60, 40 };
     internal int TextColorIndex { get { return textColor; } }
+    internal int BackOpacityIndex { get { return backOpacity; } }
+    internal static int OpacityIndex(object stored)
+    {
+        return Math.Max(0, Array.IndexOf(TextOpacities, stored as int? ?? 100));
+    }
     internal int TextOpacityIndex { get { return textOpacity; } }
 
     internal Overlay(IntPtr testSource, string[] args, SyncedLyrics source = null)
     {
         this.testSource = testSource;
-        UseSettingsGlass = true;
         syncedLyrics = source ?? new SyncedLyrics();
         mouseCallback = HandleMouseHook;
+        Shortcuts = new ShortcutMap(
+            (id, binding) => Native.RegisterHotKey(Handle, id, 0x4000u | (uint)(binding >> 8), (uint)(binding & 255)),
+            id => Native.UnregisterHotKey(Handle, id), SetMouseHook);
         Text = "Spotify 歌詞浮窗";
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -137,12 +144,12 @@ internal sealed class Overlay : Form
         menu.NextVersion.Click += delegate { NextLyricVersion(); };
         menu.SearchLyrics.Click += delegate { SearchLyrics(); };
         menu.Settings.Click += delegate { OpenSettings(); };
-        menu.OverlayControls.DropDownItems.Add("移動／調整大小", null, delegate { PlaceOverlay(); });
+        menu.MoveLyrics.Click += delegate { PlaceOverlay(); };
+        menu.LockEdit.Click += delegate { ToggleEditLock(); };
         menu.OverlayControls.DropDownItems.Add("為目前歌曲匯入 LRC", null, delegate { ImportLyrics(); });
-        menu.OverlayControls.DropDownItems.Add(new ToolStripMenuItem("歌詞提早 0.5 秒", null,
-            delegate { ShiftLyrics(SyncedLyrics.OffsetStep); }) { ToolTipText = "Ctrl + Alt + [" });
-        menu.OverlayControls.DropDownItems.Add(new ToolStripMenuItem("歌詞延後 0.5 秒", null,
-            delegate { ShiftLyrics(-SyncedLyrics.OffsetStep); }) { ToolTipText = "Ctrl + Alt + ]" });
+        menu.OverlayControls.DropDownItems.Add("歌詞提早 0.5 秒", null, delegate { ShiftLyrics(SyncedLyrics.OffsetStep); });
+        menu.OverlayControls.DropDownItems.Add("歌詞延後 0.5 秒", null, delegate { ShiftLyrics(-SyncedLyrics.OffsetStep); });
+        RefreshEditCommands();
         menu.OverlayControls.DropDownItems.Add("重設歌詞時間", null, delegate { ShiftLyrics(0); });
         menu.OverlayControls.DropDownItems.Add("換一個歌詞版本", null, delegate { NextLyricVersion(); });
         menu.OverlayControls.DropDownItems.Add("手動搜尋歌詞…", null, delegate { SearchLyrics(); });
@@ -164,8 +171,8 @@ internal sealed class Overlay : Form
             value => Caption.Background = value == 1));
         menu.Appearance.Add(AppearanceMenu("底色形狀", new[] { "直角矩形", "圓角矩形" }, Caption.Rounded ? 1 : 0,
             value => Caption.Rounded = value == 1));
-        menu.Appearance.Add(AppearanceMenu("透明度", Array.ConvertAll(TextOpacities, p => p + "%"), textOpacity,
-            value => textOpacity = value));
+        AddOpacity("歌詞透明度", textOpacity, value => textOpacity = value);
+        AddOpacity("底色透明度", backOpacity, value => backOpacity = value);
         rowsMenu = AppearanceMenu("歌詞行數", new[] { "單行", "三行", "五行" },
             Array.IndexOf(SyncedLyrics.RowChoices, syncedLyrics.RowCount), value =>
         {
@@ -248,11 +255,9 @@ internal sealed class Overlay : Form
         Shown += delegate
         {
             if (testSource != IntPtr.Zero) { UpdateOverlay(); return; }
-            // MOD_CONTROL | MOD_ALT | MOD_NOREPEAT. A key another program owns is simply skipped.
-            for (int i = 0; i < HotkeyKeys.Length; i++)
-                hotkeys[i] = Native.RegisterHotKey(Handle, i + 1, 0x4003, (uint)HotkeyKeys[i]);
-            const int lowLevelMouse = 14;
-            mouseHook = Native.SetWindowsHookEx(lowLevelMouse, mouseCallback, Native.GetModuleHandle(null), 0);
+            string failed = Shortcuts.Start();
+            RefreshEditCommands();
+            if (failed.Length > 0) Hint("快捷鍵未啟用", failed + "。請在設定 → 快捷鍵更改。");
             UpdateOverlay();
             // Read before reporting healthy: the updater removes its stage afterwards.
             bool updated = UpdateWorker.IsChild(args) && args[0] == "--update-ready";
@@ -270,6 +275,26 @@ internal sealed class Overlay : Form
         animation.Tick += delegate { DrawFrame(); };
         syncedLyrics.Changed += UpdateSyncedFrame;
         timer.Start();
+    }
+
+    // The tray delegates to the same selection handler used by the settings page.
+    private void AddOpacity(string title, int initial, Action<int> change)
+    {
+        var shortcut = new ToolStripMenuItem(title) { Tag = "\uE790" };
+        var model = AppearanceMenu(title, Array.ConvertAll(TextOpacities, p => p + "%"), initial, index =>
+        {
+            change(index);
+            for (int i = 0; i < shortcut.DropDownItems.Count; i++)
+                ((ToolStripMenuItem)shortcut.DropDownItems[i]).Checked = i == index;
+        });
+        foreach (ToolStripMenuItem item in model.DropDownItems)
+        {
+            var choice = item;
+            shortcut.DropDownItems.Add(new ToolStripMenuItem(choice.Text, null, delegate { choice.PerformClick(); })
+                { Checked = choice.Checked });
+        }
+        menu.Appearance.Add(model);
+        menu.Items.Insert(menu.Items.IndexOf(menu.Settings), shortcut);
     }
 
     private ToolStripMenuItem AppearanceMenu(string label, string[] values, int selected, Action<int> select,
@@ -317,10 +342,10 @@ internal sealed class Overlay : Form
             {
                 EnableStartupOnce();
                 if (key == null) return;
+                Shortcuts.Load(key);
                 object storedSize = key.GetValue("TextSize", 1);
                 int size = storedSize is int ? (int)storedSize : 1;
                 if (size >= 0 && size < TextScales.Length) textSize = size;
-                UseSettingsGlass = !object.Equals(key.GetValue("SettingsGlass"), 0);
                 int shadow = key.GetValue("ShadowStyle") as int? ?? 1;
                 if (shadow >= 0 && shadow <= 2) shadowStyle = shadow;
                 Caption.Stroke = object.Equals(key.GetValue("CaptionStroke"), 1);
@@ -331,8 +356,8 @@ internal sealed class Overlay : Form
                 CustomText = CaptionInk.Read(key, "CustomText", CustomText);
                 int color = key.GetValue("TextColor") as int? ?? 0;
                 if (color >= 0 && color <= TextColors.Length) textColor = color;
-                int opaque = Array.IndexOf(TextOpacities, key.GetValue("TextOpacity") as int? ?? 100);
-                if (opaque >= 0) textOpacity = opaque;
+                textOpacity = OpacityIndex(key.GetValue("TextOpacity"));
+                backOpacity = OpacityIndex(key.GetValue("BackgroundOpacity"));
                 // 1, 3 or 5. Older versions read anything other than 1 as three rows.
                 syncedLyrics.RowCount = key.GetValue("LyricRows") as int? ?? 3;
                 // KaraokeMode: 0 off, 1 timed only, 2 with estimates. Without it, the
@@ -408,7 +433,6 @@ internal sealed class Overlay : Form
                 key.SetValue("LyricProvider", syncedLyrics.Provider);
                 key.SetValue("Translation", syncedLyrics.Translation);
                 key.SetValue("TextSize", textSize);
-                key.SetValue("SettingsGlass", UseSettingsGlass ? 1 : 0);
                 key.SetValue("ShadowStyle", shadowStyle);
                 key.SetValue("TextColor", textColor);
                 key.SetValue("CaptionStroke", Caption.Stroke ? 1 : 0);
@@ -418,6 +442,7 @@ internal sealed class Overlay : Form
                 key.SetValue("CaptionOutline", Caption.Outline.ToString());
                 key.SetValue("CustomText", CustomText.ToString());
                 key.SetValue("TextOpacity", TextOpacities[textOpacity]);
+                key.SetValue("BackgroundOpacity", TextOpacities[backOpacity]);
             }
         }
         catch (UnauthorizedAccessException) { }
@@ -445,27 +470,95 @@ internal sealed class Overlay : Form
         catch (System.IO.IOException) { }
     }
 
+    private bool SetMouseHook(bool enable)
+    {
+        mousePressed = false;
+        if (enable)
+        {
+            if (mouseHook == IntPtr.Zero)
+                mouseHook = Native.SetWindowsHookEx(14, mouseCallback, Native.GetModuleHandle(null), 0);
+            return mouseHook != IntPtr.Zero;
+        }
+        if (mouseHook != IntPtr.Zero && Native.UnhookWindowsHookEx(mouseHook)) mouseHook = IntPtr.Zero;
+        return mouseHook == IntPtr.Zero;
+    }
+
+    private void SaveShortcuts()
+    {
+        if (testSource != IntPtr.Zero) return;
+        try
+        {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey))
+                Shortcuts.Save(key);
+            return;
+        }
+        catch (UnauthorizedAccessException) { }
+        catch (System.Security.SecurityException) { }
+        catch (System.IO.IOException) { }
+        Hint("無法儲存快捷鍵", "變更僅在本次執行有效。");
+    }
+
+    internal string ChangeShortcut(int action, int value)
+    {
+        string error = Shortcuts.Change(action, value);
+        if (error != null) return error;
+        if (action == ShortcutMap.Edit) { mousePressed = false; editGeneration++; }
+        SaveShortcuts();
+        RefreshEditCommands();
+        return null;
+    }
+
+    private void RefreshEditCommands()
+    {
+        menu.LockEdit.Checked = Shortcuts.Locked;
+        menu.MoveLyrics.Enabled = !Shortcuts.Locked;
+        menu.MoveLyrics.ToolTipText = Shortcuts.Describe(ShortcutMap.Edit);
+        menu.LockEdit.ToolTipText = Shortcuts.Describe(ShortcutMap.Lock);
+        menu.OverlayControls.DropDownItems[1].ToolTipText = Shortcuts.Describe(5);
+        menu.OverlayControls.DropDownItems[2].ToolTipText = Shortcuts.Describe(6);
+    }
+
+    internal void ToggleEditLock()
+    {
+        mousePressed = false;
+        editGeneration++;
+        if (!Shortcuts.SetLocked(!Shortcuts.Locked))
+            Hint("已解鎖", "調整快捷鍵無法啟用，請在設定中重新指定。");
+        if (Shortcuts.Locked && activeGuide != null) activeGuide.DialogResult = DialogResult.Cancel;
+        SaveShortcuts();
+        RefreshEditCommands();
+        if (settingsWindow != null && !settingsWindow.IsDisposed) settingsWindow.RefreshLock();
+    }
+
     private IntPtr HandleMouseHook(int code, IntPtr message, IntPtr data)
     {
-        if (code >= 0)
+        int key = Shortcuts.MouseKey;
+        if (code >= 0 && key != 0)
         {
-            const int middleDown = 0x0207, middleUp = 0x0208;
-            if (message.ToInt64() == middleDown && Visible && !adjusting && !lyricHitArea.IsEmpty)
+            int msg = message.ToInt32();
+            int side = msg == 0x20b || msg == 0x20c ? Marshal.ReadInt32(data, 8) >> 16 : 0;
+            if (ShortcutMap.Matches(key, msg, side, false))
             {
-                // A low-level mouse message starts with its screen coordinates.
-                var cursor = new Point(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4));
-                if (lyricHitArea.Contains(cursor))
+                mousePressed = false;
+                if (Visible && !adjusting && !lyricHitArea.IsEmpty)
                 {
-                    middlePressed = true;
-                    return new IntPtr(1);
+                    var cursor = new Point(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4));
+                    mousePressed = Shortcuts.CanPress(cursor, lyricHitArea, DesktopUpdates.ForegroundIsFullscreen);
+                    if (mousePressed) return new IntPtr(1);
                 }
             }
-            if (message.ToInt64() == middleUp && middlePressed)
+            if (mousePressed && ShortcutMap.Matches(key, msg, side, true))
             {
-                middlePressed = false;
-                if (Visible && IsHandleCreated && !IsDisposed)
-                    BeginInvoke(new Action(delegate { if (Visible) PlaceOverlay(); }));
-                return new IntPtr(1);
+                mousePressed = false;
+                if (Visible && IsHandleCreated && !IsDisposed && !DesktopUpdates.ForegroundIsFullscreen())
+                {
+                    int generation = editGeneration;
+                    BeginInvoke(new Action(delegate
+                    {
+                        if (Visible && generation == editGeneration && !DesktopUpdates.ForegroundIsFullscreen()) PlaceOverlay();
+                    }));
+                    return new IntPtr(1);
+                }
             }
         }
         return Native.CallNextHookEx(mouseHook, code, message, data);
@@ -493,7 +586,7 @@ internal sealed class Overlay : Form
 
     protected override void WndProc(ref Message message)
     {
-        if (message.Msg == 0x0312) HandleHotkey(message.WParam.ToInt32());
+        if (message.Msg == 0x0312) HandleHotkey(Shortcuts.ActionFor(message.WParam.ToInt32()));
         base.WndProc(ref message);
         const int displayChange = 0x007e, compositionChange = 0x031e, powerBroadcast = 0x0218;
         if (message.Msg == displayChange || message.Msg == compositionChange ||
@@ -507,6 +600,8 @@ internal sealed class Overlay : Form
 
     private async void HandleHotkey(int id)
     {
+        if (id == ShortcutMap.Lock) { ToggleEditLock(); return; }
+        if (id == ShortcutMap.Edit) { PlaceOverlay(); return; }
         if (id == 1) { ToggleVisibility(); return; }
         if (id == 5) { ShiftLyrics(SyncedLyrics.OffsetStep); return; }
         if (id == 6) { ShiftLyrics(-SyncedLyrics.OffsetStep); return; }
@@ -518,7 +613,7 @@ internal sealed class Overlay : Form
 
     private void ShowHelp()
     {
-        using (var help = new HelpDialog()) help.ShowDialog();
+        using (var help = new HelpDialog(Shortcuts)) help.ShowDialog();
     }
 
     // delta 0 resets this song. Positive shows the lyrics earlier.
@@ -534,13 +629,6 @@ internal sealed class Overlay : Form
         if (Math.Abs(value) < 0.05) return "已回到原本的時間";
         return (value > 0 ? "這首歌的歌詞提早 " : "這首歌的歌詞延後 ") +
             Math.Abs(value).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " 秒";
-    }
-
-    internal bool UseSettingsGlass { get; private set; }
-    internal void SetSettingsGlass(bool enabled)
-    {
-        UseSettingsGlass = enabled;
-        SaveAppearance();
     }
 
     private SettingsWindow settingsWindow;
@@ -811,10 +899,9 @@ internal sealed class Overlay : Form
         if (!Visible || (!hasFrame && shownFrame == null)) return;
         float scale = TextScales[textSize];
         Bitmap visibleFrame = opacity == 0 ? null : shownFrame;
-        // The chosen opacity scales the fade, so fading in and out keeps working.
-        var shown = (byte)(opacity * TextOpacities[textOpacity] / 100);
+        // Only the animation fade applies to the complete composited surface.
         retryFrame = !LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
-            scale, shadowStyle == 1, true, shown, syncedLyrics.Centered, 0xffffff, CurrentStyle());
+            scale, shadowStyle == 1, true, opacity, syncedLyrics.Centered, 0xffffff, CurrentStyle(), TextOpacities[textOpacity]);
         if (retryFrame) return;
         hasFrame = visibleFrame != null;
         if (!hasFrame)
@@ -837,7 +924,7 @@ internal sealed class Overlay : Form
 
     internal void PlaceOverlay()
     {
-        if (adjusting || IsDisposed) return;
+        if (Shortcuts.Locked || adjusting || IsDisposed) return;
         Rectangle original = Bounds;
         bool originalAlignment = syncedLyrics.Centered;
         int originalRows = syncedLyrics.RowCount;
@@ -852,6 +939,7 @@ internal sealed class Overlay : Form
             using (var guide = new PlacementGuide(original, MinimumSize, originalAlignment, originalRows,
                 originalTranslation != SyncedLyrics.OriginalOnly))
             {
+                activeGuide = guide;
                 guide.PreviewChanged += delegate
                 {
                     // Preview with the translations already loaded; a reload waits for Apply.
@@ -871,6 +959,7 @@ internal sealed class Overlay : Form
         }
         finally
         {
+            activeGuide = null;
             bool reload = applied && originalTranslation != syncedLyrics.Translation;
             bool restyled = originalRows != syncedLyrics.RowCount || reload;
             if (!applied)
@@ -933,11 +1022,9 @@ internal sealed class Overlay : Form
         syncedLyrics.Resync();
         timer.Stop();
         timer.Dispose();
-        if (mouseHook != IntPtr.Zero) Native.UnhookWindowsHookEx(mouseHook);
+        Shortcuts.Stop();
         ClearFrame();
         animation.Dispose();
-        for (int i = 0; i < hotkeys.Length; i++)
-            if (hotkeys[i]) Native.UnregisterHotKey(Handle, i + 1);
         updates.Dispose();
         tray.Visible = false;
         tray.Dispose();
