@@ -1193,7 +1193,19 @@ internal static partial class OverlayUpdateTests
                         (caption.Height * 4 / 3) / 2, caption.Height / 2));
                     else command(system);
                 };
+                var surface = System.Windows.Forms.Application.OpenForms.OfType<SettingsBlur>().SingleOrDefault();
+                Func<bool> aligned = () => surface == null || (surface.Visible && !surface.IsDisposed &&
+                    surface.Bounds == window.RectangleToScreen(window.ClientRectangle));
+                Assert(window.BlurActive == (surface != null) && aligned(), "settings blur surface follows the client area");
+                if (surface != null)
+                {
+                    var original = window.Bounds;
+                    window.Bounds = new Rectangle(original.Left + 12, original.Top + 8, original.Width - 42, original.Height - 32);
+                    Assert(aligned(), "settings blur follows moving and resizing");
+                    window.Bounds = original;
+                }
                 click(1, 0xf030);
+                Assert(aligned(), "settings blur follows maximize");
                 Assert(window.WindowState == System.Windows.Forms.FormWindowState.Maximized, "caption maximize");
                 Assert(window.HasSystemCaption != caption.Visible, "maximize preserves exactly one caption");
                 Assert(!caption.Visible || captionHit(caption.Width / 2, 1) == 2, "maximized caption has no resize zone");
@@ -1203,12 +1215,16 @@ internal static partial class OverlayUpdateTests
                     captionHit(caption.Width / 2, 1) == 12), "restored caption is flush and resizable");
                 click(2, 0xf020);
                 Assert(window.WindowState == System.Windows.Forms.FormWindowState.Minimized, "caption minimize");
+                Assert(surface == null || !surface.Visible, "minimize hides settings blur");
                 command(0xf120);
+                Assert(aligned(), "settings blur restored with window");
                 click(0, 0xf060);
                 Assert(window.IsDisposed, "caption close");
+                Assert(surface == null || surface.IsDisposed, "closing settings releases the blur surface");
                 await System.Threading.Tasks.Task.Delay(10);
                 overlay.MenuView.Settings.PerformClick();
                 Assert(overlay.OpenSettings() != window, "the tray opens a fresh window after the old one closed");
+                Assert(surface == null || overlay.OpenSettings().BlurActive, "settings blur can reopen on the same UI thread");
                 overlay.OpenSettings().Close();
                 overlay.Close();
             }

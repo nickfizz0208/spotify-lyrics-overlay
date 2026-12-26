@@ -227,7 +227,7 @@ internal sealed class BlurLab : Form
         catch (Exception ex) { Console.WriteLine("PROBE failed " + ex); Environment.ExitCode = 1; Close(); }
     }
 
-    private static Bitmap Capture(Control control, Size size)
+    private static Bitmap CaptureHeading(Control control, Size size)
     {
         var result = new Bitmap(size.Width, size.Height);
         using (var g = Graphics.FromImage(result))
@@ -246,13 +246,13 @@ internal sealed class BlurLab : Form
         heading.Refresh();
         await Task.Delay(250);
         DwmFlush();
-        using (var reference = Capture(heading, size))
+        using (var reference = CaptureHeading(heading, size))
         {
             heading.Text = text;
             heading.Refresh();
             await Task.Delay(250);
             DwmFlush();
-            using (var actual = Capture(heading, size))
+            using (var actual = CaptureHeading(heading, size))
             using (var mask = new Bitmap(size.Width, size.Height))
             {
                 using (var device = heading.CreateGraphics())
