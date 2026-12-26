@@ -183,16 +183,23 @@ internal sealed class BlurLab : Form
             window.Activate();
             Console.WriteLine("PROBE OS transparency preference {0}", Microsoft.Win32.Registry.GetValue(
                 @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", "unspecified"));
-            foreach (int opacity in new[] { 75, 40 })
+            // Avoid measuring the startup transition or the previous test scene.
+            panel.Tag = Color.Black;
+            panel.Refresh();
+            await Task.Delay(1500);
+            DwmFlush();
+            foreach (int opacity in UiTheme.Levels)
             {
                 var selector = window.Content.Controls.OfType<SettingsWindow.Card>().First().Rows.Single(r => r.Title == "毛玻璃透明度");
                 ((SettingsWindow.Segmented)selector.Control).Choose(Array.IndexOf(UiTheme.Levels, opacity));
+                window.Refresh();
+                await Task.Delay(450);
                 double[] means = new double[3];
                 for (int i = 0; i < 3; i++)
                 {
                     panel.Tag = i == 1 ? Color.White : Color.Black;
                     panel.Refresh();
-                    await Task.Delay(400);
+                    await Task.Delay(650);
                     DwmFlush();
                     var p = window.PointToScreen(new Point(window.ClientSize.Width / 2 - 32,
                         window.Content.Top == 0 ? -SystemInformation.CaptionHeight / 2 : window.Content.Top / 2));
@@ -203,6 +210,10 @@ internal sealed class BlurLab : Form
                         for (int x = 0; x < 64; x++) means[i] += patch.GetPixel(x, 2).G / 64.0;
                     }
                 }
+                double delta = means[1] - Math.Max(means[0], means[2]);
+                bool stable = Math.Abs(means[0] - means[2]) <= 3;
+                Console.WriteLine("PROBE tint {0} background response {1}", opacity, !stable ? "inconclusive" :
+                    (delta > 3 ? "detected" : "flat"));
                 Console.WriteLine("PROBE caption " + opacity + " active={0} black/white/black {1:F1}/{2:F1}/{3:F1}, client inset {4}",
                     window.GlassActive, means[0], means[1], means[2], window.Content.Top);
             }
@@ -322,10 +333,39 @@ internal sealed class BlurLab : Form
         }
     }
 
+    // Optional WDDM counters, scoped to this process and its desktop compositor.
+    // Missing counters are not evidence that the GPU was idle.
+    private static PerformanceCounter[] GpuCounters(Process process)
+    {
+        var counters = new System.Collections.Generic.List<PerformanceCounter>();
+        try
+        {
+            if (!PerformanceCounterCategory.Exists("GPU Engine")) return counters.ToArray();
+            var ids = new System.Collections.Generic.List<int> { process.Id };
+            foreach (var dwm in Process.GetProcessesByName("dwm"))
+                using (dwm) { if (dwm.SessionId == process.SessionId) ids.Add(dwm.Id); }
+            foreach (var name in new PerformanceCounterCategory("GPU Engine").GetInstanceNames())
+            {
+                if (!ids.Any(id => name.StartsWith("pid_" + id + "_", StringComparison.Ordinal))) continue;
+                var c = new PerformanceCounter("GPU Engine", "Utilization Percentage", name, true);
+                counters.Add(c);
+                c.NextValue();
+            }
+            return counters.ToArray();
+        }
+        catch (Exception ex)
+        {
+            foreach (var counter in counters) counter.Dispose();
+            Console.WriteLine("PROBE counter setup unavailable " + ex.GetType().Name);
+            return new PerformanceCounter[0];
+        }
+    }
+
     private async Task Moves()
     {
         using (var process = Process.GetCurrentProcess())
         {
+            var gpu = GpuCounters(process);
             var cpu = process.TotalProcessorTime;
             var elapsed = Stopwatch.StartNew();
             long worst = 0;
@@ -340,6 +380,13 @@ internal sealed class BlurLab : Form
             }
             Console.WriteLine("PROBE {0}, 60 moves, wall {1} ms, CPU {2:F0} ms, max step {3} ms incl 16ms timer",
                 composition ? "composition" : "fallback", elapsed.ElapsedMilliseconds, (process.TotalProcessorTime - cpu).TotalMilliseconds, worst);
+            try
+            {
+                if (gpu.Length == 0) Console.WriteLine("PROBE GPU unavailable");
+                else Console.WriteLine("PROBE highest mean GPU engine (app or DWM) {0:F2}%", gpu.Max(c => c.NextValue()));
+            }
+            catch (Exception ex) { Console.WriteLine("PROBE GPU unavailable " + ex.GetType().Name); }
+            finally { foreach (var c in gpu) c.Dispose(); }
         }
     }
 
