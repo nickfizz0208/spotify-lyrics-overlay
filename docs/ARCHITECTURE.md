@@ -4,7 +4,7 @@
 
 ## 介面主題
 
-`UiTheme` 集中管理主色調和壓克力底色，主機碼使用 `AccentRgb`、`GlassOpacity`。兩者與字幕配色及透明度獨立。設定視窗始終使用單一系統標題列，啟用壓克力時用 `DwmExtendFrameIntoClientArea` 延伸上緣，停用時清除延伸範圍。選色與快捷鍵對話框共用 `GlassDialog`。
+`UiTheme` 集中管理主色調和壓克力底色，主機碼使用 `AccentRgb`、`GlassOpacity`。兩者與字幕配色及透明度獨立。啟用壓克力時移除 `WS_CAPTION`，保留調整大小邊框，透過 Buffered Paint 的預乘 Alpha 緩衝區畫標題列。停用時還原系統標題列。選色與快捷鍵對話框共用 `GlassDialog`。
 
 ## 從畫面追到資料來源
 

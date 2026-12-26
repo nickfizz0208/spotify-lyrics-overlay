@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -182,20 +183,10 @@ internal sealed class BlurLab : Form
             window.Activate();
             Console.WriteLine("PROBE OS transparency preference {0}", Microsoft.Win32.Registry.GetValue(
                 @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", "unspecified"));
-            foreach (string mode in new[] { "baseline", "full", "transient", "default-colour", "plain-transient", "light" })
+            foreach (int opacity in new[] { 75, 40 })
             {
-                var frame = new Native.Rect { Left = -1 };
-                int attr = 3;
-                if (mode == "full") DwmExtendFrameIntoClientArea(window.Handle, ref frame);
-                if (mode == "transient") Console.WriteLine("PROBE transient HRESULT 0x{0:X8}",
-                    DwmSetWindowAttribute(window.Handle, 38, ref attr, 4));
-                if (mode == "default-colour") { attr = -1; DwmSetWindowAttribute(window.Handle, 35, ref attr, 4); }
-                if (mode == "plain-transient")
-                {
-                    SettingsGlass.Apply(window.Handle, false);
-                    DwmSetWindowAttribute(window.Handle, 38, ref attr, 4);
-                }
-                if (mode == "light") { attr = 0; DwmSetWindowAttribute(window.Handle, 20, ref attr, 4); }
+                var selector = window.Content.Controls.OfType<SettingsWindow.Card>().First().Rows.Single(r => r.Title == "毛玻璃透明度");
+                ((SettingsWindow.Segmented)selector.Control).Choose(Array.IndexOf(UiTheme.Levels, opacity));
                 double[] means = new double[3];
                 for (int i = 0; i < 3; i++)
                 {
@@ -204,7 +195,7 @@ internal sealed class BlurLab : Form
                     await Task.Delay(400);
                     DwmFlush();
                     var p = window.PointToScreen(new Point(window.ClientSize.Width / 2 - 32,
-                        -SystemInformation.CaptionHeight / 2));
+                        window.Content.Top == 0 ? -SystemInformation.CaptionHeight / 2 : window.Content.Top / 2));
                     using (var patch = new Bitmap(64, 4))
                     {
                         using (var g = Graphics.FromImage(patch))
@@ -212,7 +203,7 @@ internal sealed class BlurLab : Form
                         for (int x = 0; x < 64; x++) means[i] += patch.GetPixel(x, 2).G / 64.0;
                     }
                 }
-                Console.WriteLine("PROBE native caption " + mode + " active={0} black/white/black {1:F1}/{2:F1}/{3:F1}, client inset {4}",
+                Console.WriteLine("PROBE caption " + opacity + " active={0} black/white/black {1:F1}/{2:F1}/{3:F1}, client inset {4}",
                     window.GlassActive, means[0], means[1], means[2], window.Content.Top);
             }
             window.Close();
