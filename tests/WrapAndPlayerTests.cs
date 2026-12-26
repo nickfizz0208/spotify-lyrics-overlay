@@ -1009,8 +1009,35 @@ internal static partial class OverlayUpdateTests
                     window.HasSystemCaption != caption.Visible && caption.Visible == window.GlassActive &&
                     window.Content.Top == (caption.Visible ? caption.Height : 0), "exactly one settings caption");
                 int inset = window.PointToScreen(Point.Empty).Y - window.Top;
-                Assert(!caption.Visible || inset < System.Windows.Forms.SystemInformation.CaptionHeight,
-                    "no extra non-client caption above acrylic strip, inset " + inset);
+                Assert(!caption.Visible || (inset == 0 && caption.PointToScreen(Point.Empty).Y == window.Top),
+                    "acrylic caption reaches the window top, inset " + inset);
+                Func<int, int, int> captionHit = (x, y) =>
+                {
+                    var screen = caption.PointToScreen(new Point(x, y));
+                    return SendMessage(window.Handle, 0x84, IntPtr.Zero,
+                        new IntPtr((screen.X & 65535) | (screen.Y << 16))).ToInt32();
+                };
+                if (caption.Visible)
+                {
+                    Assert(captionHit(1, 1) == 13 && captionHit(caption.Width / 2, 1) == 12 &&
+                        captionHit(caption.Width - 2, 1) == 14, "acrylic top edge and corners resize");
+                    Assert(captionHit(caption.Width - 12, caption.Height / 2) == 1, "close button stays clickable");
+                    if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
+                    {
+                        window.Refresh();
+                        await System.Threading.Tasks.Task.Delay(350);
+                        using (var captionSample = new Bitmap(32, 16))
+                        {
+                            using (var graphics = Graphics.FromImage(captionSample))
+                                graphics.CopyFromScreen(window.Left + window.Width / 2, window.Top, 0, 0, captionSample.Size);
+                            int darkest = 255;
+                            for (int y = 2; y < 7; y++)
+                                darkest = Math.Min(darkest, (int)Enumerable.Range(0, captionSample.Width).Average(x => captionSample.GetPixel(x, y).G));
+                            Console.WriteLine("Caption top rows 2-6 min green {0}, row 15 green {1}", darkest, captionSample.GetPixel(16, 15).G);
+                            Assert(darkest > 0, "no solid black strip above the caption");
+                        }
+                    }
+                }
                 Assert(cards[0].Rows.Select(r => r.Title).SkipWhile(t => t != "背景底色").Take(4)
                     .SequenceEqual(new[] { "背景底色", "底色形狀", "底色透明度", "歌詞透明度" }), "group background settings");
                 foreach (string option in new[] { "字幕描邊", "背景底色" })
@@ -1151,8 +1178,11 @@ internal static partial class OverlayUpdateTests
                 click(1, 0xf030);
                 Assert(window.WindowState == System.Windows.Forms.FormWindowState.Maximized, "caption maximize");
                 Assert(window.HasSystemCaption != caption.Visible, "maximize preserves exactly one caption");
+                Assert(!caption.Visible || captionHit(caption.Width / 2, 1) == 2, "maximized caption has no resize zone");
                 click(1, 0xf120);
                 Assert(window.WindowState == System.Windows.Forms.FormWindowState.Normal, "caption restore");
+                Assert(!caption.Visible || (caption.PointToScreen(Point.Empty).Y == window.Top &&
+                    captionHit(caption.Width / 2, 1) == 12), "restored caption is flush and resizable");
                 click(2, 0xf020);
                 Assert(window.WindowState == System.Windows.Forms.FormWindowState.Minimized, "caption minimize");
                 command(0xf120);

@@ -74,6 +74,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             SetStyle(ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
         }
 
+        internal int TopResizeHeight;
         private int ButtonWidth { get { return Height * 4 / 3; } }
         private int Hit(Point p)
         {
@@ -86,6 +87,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             // WM_NCHITTEST uses signed screen coordinates, including on secondary displays.
             var point = PointToClient(new Point(unchecked((int)coordinates.ToInt64())));
             if (!ClientRectangle.Contains(point)) return 0;
+            if (point.Y < TopResizeHeight)
+            {
+                if (point.X < TopResizeHeight) return 13; // HTTOPLEFT
+                if (point.X >= Width - TopResizeHeight) return 14; // HTTOPRIGHT
+                return 12; // HTTOP
+            }
             return Hit(point) < 0 ? 2 : 1; // HTCAPTION or HTCLIENT
         }
         private int hover = -1;
@@ -97,9 +104,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); }
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == 0x84 && CaptionHit(m.LParam) == 2)
+            if (m.Msg == 0x84 && CaptionHit(m.LParam) > 1)
             {
-                m.Result = new IntPtr(-1); // HTTRANSPARENT lets the form handle HTCAPTION
+                m.Result = new IntPtr(-1); // let the form handle dragging and resizing
                 return;
             }
             base.WndProc(ref m);
@@ -400,6 +407,26 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x83 && GlassActive && !HasSystemCaption) // WM_NCCALCSIZE
+        {
+            // Both RECT and NCCALCSIZE_PARAMS start with the proposed window RECT.
+            // Keep Windows' other three edges and its maximized work-area inset.
+            int top = Marshal.ReadInt32(m.LParam, sizeof(int));
+            base.WndProc(ref m);
+            titleBar.TopResizeHeight = 0;
+            const int minimized = 0x20000000, maximized = 0x01000000;
+            if ((ReadStyle(m.HWnd, -16) & (minimized | maximized)) == 0)
+            {
+                int inset = Marshal.ReadInt32(m.LParam, sizeof(int)) - top;
+                if (inset > 0)
+                {
+                    titleBar.TopResizeHeight = inset;
+                    Marshal.WriteInt32(m.LParam, sizeof(int), top);
+                    m.Result = IntPtr.Zero;
+                }
+            }
+            return;
+        }
         base.WndProc(ref m);
         if (m.Msg == 0x84 && titleBar != null && titleBar.IsHandleCreated && titleBar.Visible)
         {
