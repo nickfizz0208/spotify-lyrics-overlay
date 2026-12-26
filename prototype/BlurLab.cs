@@ -31,6 +31,8 @@ internal sealed class BlurLab : Form
     private readonly InkLayer labels = new InkLayer();
     private readonly bool measure;
     private bool composition;
+    private bool hideInk;
+    [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref Native.Rect margins);
 
     private sealed class InkLayer : Form
     {
@@ -70,6 +72,8 @@ internal sealed class BlurLab : Form
         int on = 1;
         int hr = DwmSetWindowAttribute(Handle, 17, ref on, 4);
         Console.WriteLine("PROBE host flag HRESULT 0x{0:X8}, attempting brush regardless", hr);
+        var frame = new Native.Rect { Left = -1 };
+        Console.WriteLine("PROBE extended frame 0x{0:X8}", DwmExtendFrameIntoClientArea(Handle, ref frame));
         compositor = new Compositor();
         target = ((IDesktop)(object)compositor).CreateDesktopWindowTarget(Handle, true);
         backdrop = compositor.CreateHostBackdropBrush();
@@ -94,6 +98,8 @@ internal sealed class BlurLab : Form
         if (target != null) target.Root = null;
         int off = 0;
         if (available) DwmSetWindowAttribute(Handle, 17, ref off, 4);
+        var frame = new Native.Rect();
+        if (available) DwmExtendFrameIntoClientArea(Handle, ref frame);
         bool acrylic = available && SettingsGlass.Apply(Handle, true);
         BackColor = acrylic ? Color.Black : SettingsWindow.Surface;
         Text = acrylic ? "備援 · Windows Acrylic" : "備援 · 純色";
@@ -113,6 +119,11 @@ internal sealed class BlurLab : Form
     {
         g.CompositingMode = CompositingMode.SourceOver;
         using (var tint = new SolidBrush(Color.FromArgb(108, SettingsWindow.Surface))) g.FillRectangle(tint, ClientRectangle);
+        if (!hideInk) DrawInk(g);
+    }
+
+    private void DrawInk(Graphics g)
+    {
         using (var font = new Font(SettingsWindow.FontName, 10.5f, FontStyle.Bold))
         {
             SettingsGlass.DrawInk(g, "設定    字幕描邊    歌詞透明度", font, new Rectangle(24, 18, 460, 38), Color.White, TextFormatFlags.VerticalCenter);
@@ -130,7 +141,7 @@ internal sealed class BlurLab : Form
         try
         {
             bool available = SettingsGlass.Available();
-            Console.WriteLine("PROBE OS {0}, acrylic eligible {1}", Environment.OSVersion, available);
+            Console.WriteLine("PROBE acrylic eligible {0}", available);
             if (available)
             {
                 try { Connect(); }
@@ -150,37 +161,115 @@ internal sealed class BlurLab : Form
         catch (Exception ex) { Console.WriteLine("PROBE failed " + ex); Environment.ExitCode = 1; Close(); }
     }
 
-    // Sample only the synthetic pattern under this window. No images are saved.
+    // Only sample rectangles inside the synthetic test scene. Never persist images.
+    private async Task<Bitmap> Sample(Rectangle rect)
+    {
+        await Task.Delay(240);
+        DwmFlush();
+        var bitmap = new Bitmap(rect.Width, rect.Height);
+        using (var g = Graphics.FromImage(bitmap))
+            g.CopyFromScreen(PointToScreen(rect.Location), Point.Empty, rect.Size);
+        return bitmap;
+    }
+
+    private async Task<double> Pattern(string name)
+    {
+        using (var sample = await Sample(new Rectangle(68, 190, 384, 24)))
+        {
+            double sum = 0, squares = 0;
+            for (int x = 0; x < sample.Width; x++)
+            {
+                int value = sample.GetPixel(x, 12).G;
+                sum += value;
+                squares += value * value;
+            }
+            double mean = sum / sample.Width;
+            double sd = Math.Sqrt(Math.Max(0, squares / sample.Width - mean * mean));
+            Console.WriteLine("PROBE {0} mean {1:F2} deviation {2:F2}", name, mean, sd);
+            return sd;
+        }
+    }
+
+    // Compare the displayed text to one source-over pass on a copy of the
+    // same background. A second glyph, opaque surround or lost alpha changes pixels.
+    private async Task CheckInk()
+    {
+        var rect = new Rectangle(0, 0, 480, 112);
+        hideInk = true;
+        SelectLevel(selected);
+        using (var reference = await Sample(rect))
+        {
+            hideInk = false;
+            SelectLevel(selected);
+            using (var actual = await Sample(rect))
+            using (var mask = new Bitmap(rect.Width, rect.Height))
+            {
+                using (var g = Graphics.FromImage(mask)) DrawInk(g);
+                using (var g = Graphics.FromImage(reference)) DrawInk(g);
+                int edges = 0, mismatch = 0, halos = 0;
+                for (int y = 0; y < rect.Height; y++)
+                    for (int x = 0; x < rect.Width; x++)
+                    {
+                        var a = actual.GetPixel(x, y);
+                        var b = reference.GetPixel(x, y);
+                        int alpha = mask.GetPixel(x, y).A;
+                        int error = Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
+                        if (alpha == 0 && error > 8) halos++;
+                        if (alpha > 0 && alpha < 255)
+                        {
+                            edges++;
+                            if (error > 8) mismatch++;
+                        }
+                    }
+                Console.WriteLine("PROBE ink edge mismatches {0}/{1}, outside changes {2}", mismatch, edges, halos);
+            }
+        }
+    }
+
     private async Task Measure()
     {
         double previous = double.MaxValue;
-        bool separated = true;
-        for (int i = 0; i < (composition ? 4 : 1); i++)
+        bool separated = composition;
+        if (composition)
         {
-            SelectLevel(i);
-            await Task.Delay(240);
-            DwmFlush();
-            using (var sample = new Bitmap(384, 24))
+            using (var white = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255)))
             {
-                using (var g = Graphics.FromImage(sample))
-                    g.CopyFromScreen(PointToScreen(new Point(68, 190)), Point.Empty, sample.Size);
-                double sum = 0, squares = 0;
-                for (int x = 0; x < sample.Width; x++)
+                sprite.Brush = white;
+                await Pattern("solid white");
+                sprite.Brush = backdrop;
+                double raw = await Pattern("raw host");
+                if (raw < 1)
                 {
-                    int value = sample.GetPixel(x, 12).G;
-                    sum += value;
-                    squares += value * value;
+                    Console.WriteLine("PROBE testing host with system acrylic underlay");
+                    SettingsGlass.Apply(Handle, true);
+                    await Pattern("host with underlay");
                 }
-                double mean = sum / sample.Width;
-                double sd = Math.Sqrt(Math.Max(0, squares / sample.Width - mean * mean));
-                Console.WriteLine("PROBE level {0} mean {1:F2} deviation {2:F2}", i + 1, mean, sd);
-                separated &= mean > 12 && previous - sd > 1;
+            }
+            for (int i = 0; i < 4; i++)
+            {
+                SelectLevel(i);
+                double sd = await Pattern("level " + (i + 1));
+                separated &= previous - sd > 1 && (i != 0 || sd > 3);
                 previous = sd;
             }
         }
-        Console.WriteLine("PROBE four levels " + (composition && separated ? "distinct" : "NOT verified"));
-        if (composition && !separated) { Fallback(true); SelectLevel(0); }
-        var process = Process.GetCurrentProcess();
+        Console.WriteLine("PROBE four levels " + (separated ? "distinct" : "NOT verified"));
+        await CheckInk();
+        await Moves();
+        if (composition)
+        {
+            Fallback(true);
+            SelectLevel(0);
+            await Pattern("acrylic fallback");
+            await CheckInk();
+            await Moves();
+        }
+    }
+
+    private async Task Moves()
+    {
+        using (var process = Process.GetCurrentProcess())
+        {
         var cpu = process.TotalProcessorTime;
         var elapsed = Stopwatch.StartNew();
         long worst = 0;
@@ -195,6 +284,7 @@ internal sealed class BlurLab : Form
         }
         Console.WriteLine("PROBE {0}, 60 moves, wall {1} ms, CPU {2:F0} ms, max step {3} ms incl 16ms timer",
             composition ? "composition" : "fallback", elapsed.ElapsedMilliseconds, (process.TotalProcessorTime - cpu).TotalMilliseconds, worst);
+        }
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)

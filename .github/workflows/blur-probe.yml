@@ -1,0 +1,32 @@
+name: Independent desktop blur test
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'prototype/**'
+      - '.github/workflows/blur-probe.yml'
+      - 'Build.ps1'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and isolate the single EXE
+        shell: powershell
+        run: |
+          .\Build.ps1 -BlurLab
+          New-Item -Type Directory -Path lab
+          Copy-Item dist\BlurLab.exe lab\
+          Set-Location lab
+          .\BlurLab.exe --measure
+          if ($LASTEXITCODE) { throw 'Blur probe failed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: BlurLab-only
+          path: lab/BlurLab.exe
+          if-no-files-found: error
