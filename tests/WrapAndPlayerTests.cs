@@ -1004,10 +1004,13 @@ internal static partial class OverlayUpdateTests
                         "acrylic tint alpha " + UiTheme.Levels[level]);
                 }
                 glass.Choose(2);
+                var caption = Descendants(window).OfType<SettingsWindow.GlassTitle>().Single();
                 Assert(window.ControlBox && window.MaximizeBox && window.MinimizeBox &&
-                    window.FormBorderStyle == System.Windows.Forms.FormBorderStyle.Sizable &&
-                    window.Content.Top == 0 && !window.Controls.Cast<System.Windows.Forms.Control>().Any(c =>
-                        c.Dock == System.Windows.Forms.DockStyle.Top), "one native settings caption, no second client strip");
+                    window.HasSystemCaption != caption.Visible && caption.Visible == window.GlassActive &&
+                    window.Content.Top == (caption.Visible ? caption.Height : 0), "exactly one settings caption");
+                int inset = window.PointToScreen(Point.Empty).Y - window.Top;
+                Assert(!caption.Visible || inset < System.Windows.Forms.SystemInformation.CaptionHeight,
+                    "no extra non-client caption above acrylic strip, inset " + inset);
                 Assert(cards[0].Rows.Select(r => r.Title).SkipWhile(t => t != "背景底色").Take(4)
                     .SequenceEqual(new[] { "背景底色", "底色形狀", "底色透明度", "歌詞透明度" }), "group background settings");
                 foreach (string option in new[] { "字幕描邊", "背景底色" })
@@ -1134,20 +1137,27 @@ internal static partial class OverlayUpdateTests
                     "searching finds settings by name");
                 window.ShowSearch("翻譯");
                 Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Any(r => r.Title == "繁中翻譯"), "searching also matches choices and hints");
-                var drag = new Point(window.Left + window.Width / 2, window.PointToScreen(Point.Empty).Y -
-                    System.Windows.Forms.SystemInformation.CaptionHeight / 2);
+                var drag = new Point(window.Left + window.Width / 2, window.PointToScreen(Point.Empty).Y +
+                    (caption.Visible ? caption.Height / 2 : -System.Windows.Forms.SystemInformation.CaptionHeight / 2));
                 Assert(SendMessage(window.Handle, 0x84, IntPtr.Zero, new IntPtr((drag.X & 65535) | (drag.Y << 16))).ToInt32() == 2,
-                    "native settings caption accepts dragging");
+                    "settings caption accepts dragging");
                 Action<int> command = code => SendMessage(window.Handle, 0x112, new IntPtr(code), IntPtr.Zero);
-                command(0xf030);
-                Assert(window.WindowState == System.Windows.Forms.FormWindowState.Maximized, "native maximize");
+                Action<int, int> click = (button, system) =>
+                {
+                    if (caption.Visible) caption.InvokeAt(new Point(caption.Width - (2 * button + 1) *
+                        (caption.Height * 4 / 3) / 2, caption.Height / 2));
+                    else command(system);
+                };
+                click(1, 0xf030);
+                Assert(window.WindowState == System.Windows.Forms.FormWindowState.Maximized, "caption maximize");
+                Assert(window.HasSystemCaption != caption.Visible, "maximize preserves exactly one caption");
+                click(1, 0xf120);
+                Assert(window.WindowState == System.Windows.Forms.FormWindowState.Normal, "caption restore");
+                click(2, 0xf020);
+                Assert(window.WindowState == System.Windows.Forms.FormWindowState.Minimized, "caption minimize");
                 command(0xf120);
-                Assert(window.WindowState == System.Windows.Forms.FormWindowState.Normal, "native restore");
-                command(0xf020);
-                Assert(window.WindowState == System.Windows.Forms.FormWindowState.Minimized, "native minimize");
-                command(0xf120);
-                command(0xf060);
-                Assert(window.IsDisposed, "native close");
+                click(0, 0xf060);
+                Assert(window.IsDisposed, "caption close");
                 await System.Threading.Tasks.Task.Delay(10);
                 overlay.MenuView.Settings.PerformClick();
                 Assert(overlay.OpenSettings() != window, "the tray opens a fresh window after the old one closed");

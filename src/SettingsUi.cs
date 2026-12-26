@@ -58,20 +58,170 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private bool editingInk;
     internal bool GlassActive { get; private set; }
     private bool applyingGlass;
-    // Only DWM draws the caption, including its buttons and drag region.
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FrameMargins { internal int Left, Right, Top, Bottom; }
+    private readonly GlassTitle titleBar = new GlassTitle();
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
+        int x, int y, int width, int height, int flags);
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmExtendFrameIntoClientArea(IntPtr window, ref FrameMargins margins);
-
-    private void ExtendCaption(bool enabled)
+    // Keep the system resize frame and delegate caption dragging to Windows.
+    internal sealed class GlassTitle : Control
     {
-        // Join the native frame to the acrylic surface without reserving a second row.
-        var margins = new FrameMargins { Top = enabled ? 1 : 0 };
-        try { DwmExtendFrameIntoClientArea(Handle, ref margins); }
-        catch (DllNotFoundException) { }
-        catch (EntryPointNotFoundException) { }
+        internal GlassTitle()
+        {
+            Visible = false;
+            Dock = DockStyle.Top;
+            Height = 36;
+            BackColor = Surface;
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+        }
+
+        private int ButtonWidth { get { return Height * 4 / 3; } }
+        private int Hit(Point p)
+        {
+            if (!ClientRectangle.Contains(p)) return -1;
+            int button = (Width - 1 - p.X) / Math.Max(1, ButtonWidth);
+            return button < 3 ? button : -1;
+        }
+        internal int CaptionHit(IntPtr coordinates)
+        {
+            // WM_NCHITTEST uses signed screen coordinates, including on secondary displays.
+            var point = PointToClient(new Point(unchecked((int)coordinates.ToInt64())));
+            if (!ClientRectangle.Contains(point)) return 0;
+            return Hit(point) < 0 ? 2 : 1; // HTCAPTION or HTCLIENT
+        }
+        private int hover = -1;
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int hit = Hit(e.Location);
+            if (hover != hit) { hover = hit; Invalidate(); }
+        }
+        protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); }
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x84 && CaptionHit(m.LParam) == 2)
+            {
+                m.Result = new IntPtr(-1); // HTTRANSPARENT lets the form handle HTCAPTION
+                return;
+            }
+            base.WndProc(ref m);
+        }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) InvokeAt(e.Location);
+        }
+        internal void InvokeAt(Point location)
+        {
+            var form = FindForm();
+            switch (Hit(location))
+            {
+                case 0: form.Close(); break;
+                case 1: form.WindowState = form.WindowState == FormWindowState.Maximized ?
+                    FormWindowState.Normal : FormWindowState.Maximized; break;
+                case 2: form.WindowState = FormWindowState.Minimized; break;
+            }
+        }
+        [DllImport("uxtheme.dll")] private static extern int BufferedPaintInit();
+        [DllImport("uxtheme.dll")] private static extern int BufferedPaintUnInit();
+        [DllImport("uxtheme.dll")] private static extern IntPtr BeginBufferedPaint(IntPtr dc,
+            ref Native.Rect bounds, int format, IntPtr options, out IntPtr bufferDC);
+        [DllImport("uxtheme.dll")] private static extern int GetBufferedPaintBits(IntPtr buffer, out IntPtr bits, out int stride);
+        [DllImport("uxtheme.dll")] private static extern int EndBufferedPaint(IntPtr buffer, bool update);
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            // Paint premultiplied pixels directly into a top-down DIB. Never
+            // flatten a transparent caption onto a black WinForms back buffer.
+            if (Width < 1 || Height < 1) return;
+            if (BufferedPaintInit() >= 0)
+            {
+                try { if (PaintAlpha(e.Graphics)) return; }
+                finally { BufferedPaintUnInit(); }
+            }
+            e.Graphics.Clear(Surface);
+            DrawCaption(e.Graphics);
+        }
+
+        private bool PaintAlpha(Graphics output)
+        {
+            var bounds = new Native.Rect { Right = Width, Bottom = Height };
+            float dpi = output.DpiX;
+            IntPtr dc = output.GetHdc();
+            try
+            {
+                IntPtr temp, bits;
+                int stride;
+                IntPtr buffer = BeginBufferedPaint(dc, ref bounds, 2, IntPtr.Zero, out temp);
+                if (buffer == IntPtr.Zero) return false;
+                bool drawn = false;
+                int status;
+                try
+                {
+                    if (GetBufferedPaintBits(buffer, out bits, out stride) < 0 || bits == IntPtr.Zero || stride < Width) return false;
+                    using (var image = new Bitmap(Width, Height, stride * 4, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, bits))
+                    {
+                        image.SetResolution(dpi, dpi);
+                        using (var g = Graphics.FromImage(image))
+                        {
+                            g.Clear(Color.Transparent);
+                            DrawCaption(g);
+                        }
+                    }
+                    drawn = true;
+                }
+                finally { status = EndBufferedPaint(buffer, drawn); }
+                return status >= 0;
+            }
+            finally { output.ReleaseHdc(dc); }
+        }
+
+        private void DrawCaption(Graphics g)
+        {
+            var form = FindForm();
+            int inset = Height / 4;
+            if (form.Icon != null) g.DrawIcon(form.Icon, new Rectangle(inset, inset, Height / 2, Height / 2));
+            SettingsGlass.DrawInk(g, form.Text, Font, new Rectangle(Height, 0, Width - Height - 3 * ButtonWidth, Height),
+                Ink, TextFormatFlags.VerticalCenter);
+            if (hover >= 0)
+                using (var b = new SolidBrush(hover == 0 ? Color.Firebrick : Raised))
+                    g.FillRectangle(b, Width - (hover + 1) * ButtonWidth, 0, ButtonWidth, Height);
+            int x = Width - ButtonWidth / 2, y = Height / 2, d = Math.Max(4, Height / 7);
+            using (var pen = new Pen(Ink, Math.Max(1f, Height / 36f)))
+            {
+                g.DrawLine(pen, x - d, y - d, x + d, y + d);
+                g.DrawLine(pen, x - d, y + d, x + d, y - d);
+                x -= ButtonWidth;
+                if (form.WindowState == FormWindowState.Maximized)
+                {
+                    g.DrawRectangle(pen, x - d, y - d + 3, d * 2 - 3, d * 2 - 3);
+                    g.DrawLines(pen, new[] { new Point(x-d+3,y-d+3), new Point(x-d+3,y-d),
+                        new Point(x+d,y-d), new Point(x+d,y+d-3), new Point(x+d-3,y+d-3) });
+                }
+                else g.DrawRectangle(pen, x - d, y - d, d * 2, d * 2);
+                x -= ButtonWidth;
+                g.DrawLine(pen, x - d, y, x + d, y);
+            }
+        }
+    }
+
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int ReadStyle(IntPtr hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static extern int WriteStyle(IntPtr hwnd, int index, int style);
+
+    internal bool HasSystemCaption { get { return (ReadStyle(Handle, -16) & 0xc00000) == 0xc00000; } }
+
+    private void SyncCaption()
+    {
+        const int style = -16, caption = 0xc00000; // WS_CAPTION, retain WS_THICKFRAME
+        int current = ReadStyle(Handle, style);
+        int desired = GlassActive ? current & ~caption : current | caption;
+        if (desired != current)
+        {
+            WriteStyle(Handle, style, desired);
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x37);
+        }
+        titleBar.Visible = !HasSystemCaption;
     }
 
     private void UpdateGlass(bool force = false)
@@ -84,7 +234,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             if (!force && enable == GlassActive) return;
             bool ok = SettingsGlass.Apply(Handle, enable);
             GlassActive = enable && ok;
-            ExtendCaption(GlassActive);
+            SyncCaption();
             Invalidate(true);
         }
         finally { applyingGlass = false; }
@@ -168,6 +318,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         content.Layout += delegate { Stack(); };
         Controls.Add(content);
         Controls.Add(sidebar);
+        Controls.Add(titleBar);
         ShowCategory(0);
     }
 
@@ -250,6 +401,11 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
+        if (m.Msg == 0x84 && titleBar != null && titleBar.IsHandleCreated && titleBar.Visible)
+        {
+            int hit = titleBar.CaptionHit(m.LParam);
+            if (hit != 0) m.Result = new IntPtr(hit);
+        }
         // Composition, system preferences or terminal session changed.
         if (overlay != null && (m.Msg == 0x031E || m.Msg == 0x001A || m.Msg == 0x02B1)) UpdateGlass(true);
     }
