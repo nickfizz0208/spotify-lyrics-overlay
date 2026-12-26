@@ -47,6 +47,8 @@ using System.Reflection;
     $sources = $core + @(
         'src\SpotifyLyricsOverlay.cs'
         'src\LyricsFrame.cs'
+        'src\CaptionStyle.cs'
+        'src\InkDialog.cs'
         'src\SyncedLyrics.cs'
         'src\MediaSessions.cs'
         'src\LineWrap.cs'
@@ -64,6 +66,7 @@ using System.Reflection;
         'src\HelpUi.cs'
         'src\SearchUi.cs'
         'src\SettingsUi.cs'
+        'src\SettingsGlass.cs'
     )
     $icon = @(
         '/win32icon:src\SpotifyLyricsOverlay.ico'

@@ -801,6 +801,28 @@ internal sealed partial class SyncedLyrics
         return mask != null && mask.Line == Lines[index] && mask.Advance(frame, LyricPosition(latestTrack, now));
     }
 
+    // Settings-only layout. Keep the real primary renderer, including wrap,
+    // KTV and translation, without changing RowCount or playback state.
+    internal bool HasPreviewLine { get { return Lines != null && index >= 0 && index < Lines.Count; } }
+    internal string PreviewNext
+    {
+        get
+        {
+            if (!HasPreviewLine) return "The tide is turning";
+            return index + 1 < Lines.Count && VisibleUntil(Lines, index, latestTrack.Length) >= Lines[index + 1].Seconds
+                ? Lines[index + 1].Text : "";
+        }
+    }
+    internal Bitmap RenderMiniature(Size size, float scale)
+    {
+        if (!HasPreviewLine)
+            return RenderRows(size, new[] { "Morning by the sea" }, scale, false, LatinFont,
+                Translation == OriginalOnly ? null : "海邊的清晨");
+        Line line = Lines[index];
+        return RenderRows(size, new[] { line.Text }, scale, false, lyricFont, CurrentTranslation,
+            Karaoke && (line.Words != null || EstimateKaraoke) ? line : null);
+    }
+
     internal Bitmap RenderPreview(Size size, float textScale)
     {
         var sample = new[] { "前兩句歌詞", "音樂開始播放", "歌詞會顯示在這裡", "下一句接著出現", "再下一句歌詞" };
@@ -881,7 +903,7 @@ internal sealed partial class SyncedLyrics
                 using (var secondary = intro || bilingual ? new Font(intro ? family : ChineseFont, Math.Max(1, (int)Math.Round(pixels * 0.78)),
                     weight, GraphicsUnit.Pixel) : null)
                 {
-                    float longest = 0;
+                    float longest = 0, originalWidth = 0;
                     string[] rows = null, translated = null;
                     if (intro)
                     {
@@ -891,6 +913,7 @@ internal sealed partial class SyncedLyrics
                     else
                     {
                         rows = Wrapped(text[center], primary, measure, format, wrap, room, ref longest);
+                        originalWidth = longest;
                         if (bilingual) translated = Wrapped(translation, secondary, measure, format, wrap, room, ref longest);
                         // Neighbours never force the current line smaller. They are elided instead.
                         for (int i = 0; i < text.Length; i++)
@@ -939,8 +962,14 @@ internal sealed partial class SyncedLyrics
                         continue;
                     }
                     var frame = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
-                    if (!intro && !single)
-                        LyricsFrame.SetRows(frame, slot, primary.Size, context.Size, Centered, count);
+                    if (!intro)
+                    {
+                        int w = Math.Min(width, (int)Math.Ceiling(originalWidth) + 12);
+                        int inset = Math.Max(0, (int)Math.Round((slot - lineHeight) / 2) - 2);
+                        var plate = new Rectangle(Centered ? (width - w) / 2 : 0, center * slot + inset,
+                            w, slot + wrapExtra - inset * 2 - (bilingual ? 2 : 0));
+                        LyricsFrame.SetRows(frame, slot, primary.Size, single ? primary.Size : context.Size, Centered, count, plate);
+                    }
                     var bands = new List<Rectangle>();
                     using (var graphics = Graphics.FromImage(frame))
                     using (var dim = new SolidBrush(Color.FromArgb(intro ? 190 : 158, Color.White)))
