@@ -1,5 +1,6 @@
 [CmdletBinding()]
 param(
+    [switch]$BlurLab,
     [switch]$Test,
     [switch]$Package,
     [switch]$PublishedSmoke,
@@ -77,6 +78,17 @@ using System.Reflection;
     $exe = 'dist\SpotifyLyricsOverlay.exe'
     & $compiler $options /target:winexe "/out:$exe" $references $icon $sources
     if ($LASTEXITCODE) { throw "C# compilation failed with exit code $LASTEXITCODE." }
+
+    if ($BlurLab -or ($Test -and $env:GITHUB_EVENT_NAME -eq 'pull_request')) {
+        $lab = 'dist\BlurLab.exe'
+        $extra = 'UI','System' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
+        & $compiler $options /target:exe "/out:$lab" $references $extra $sources $icon /main:BlurLab 'prototype\BlurEffect.cs' 'prototype\BlurLab.cs'
+        if ($LASTEXITCODE) { throw 'Blur lab compilation failed' }
+        if ($Test) {
+            & $lab --measure
+            if ($LASTEXITCODE) { throw 'Blur lab execution failed' }
+        }
+    }
 
     if ($AuthenticodeCertificateThumbprint) {
         $certificate = Get-Item -LiteralPath "Cert:\CurrentUser\My\$AuthenticodeCertificateThumbprint"
