@@ -1780,6 +1780,31 @@ zh|王心凌|月光|214".Split('\n');
         // Saved lyrics and timing offsets go to a throwaway folder, never the user's.
         SyncedLyrics.StoreRoot = Path.Combine(Path.GetTempPath(), "SpotifyLyricsOverlayTests-" + Guid.NewGuid().ToString("N"));
         if (args.Length == 1 && args[0] == "--check-karaoke") return CheckLiveKaraoke();
+        if (args.Length == 1 && args[0] == "--check-misses")
+        {
+            foreach (int id in new[] { 159, 162, 208, 218, 313, 316, 355, 357, 358, 367, 372, 377, 385, 391, 388, 392, 397, 399, 398, 115, 200 })
+            {
+                var item = CatalogCases[id].Trim().Split('|');
+                var t = Sample(item[2], 35, DateTimeOffset.UtcNow, int.Parse(item[3]));
+                t.Artist = item[1]; t.Album = "";
+                int seconds = SyncedLyrics.ProbeMetadata(id, t);
+                if (seconds > 0)
+                {
+                    t.Duration = seconds;
+                    RunWindowsForms(async delegate
+                    {
+                        var player = new SyncedLyrics(null, key => null) { UseDisk = false, Translation = 1 };
+                        t.Updated = DateTimeOffset.UtcNow;
+                        await player.ApplyTrack(t);
+                        Console.WriteLine("RECHECK {0} {1} {2} {3} {4}", id, seconds, player.HasLyrics,
+                            player.HasLyrics && player.Lines.Any(row => row.Chinese != null),
+                            player.HasLyrics && player.Lines.Any(row => row.Words != null));
+                    });
+                }
+                Thread.Sleep(500);
+            }
+            return 0;
+        }
         if (args.Length == 1 && args[0] == "--measure-matrix") return MeasureMatrix();
         if (args.Length == 1 && args[0] == "--measure-catalog") return MeasureLiveCatalog(true);
         if (args.Length == 1 && args[0] == "--measure-languages") return MeasureLiveCatalog(false, true);
@@ -1837,5 +1862,32 @@ zh|王心凌|月光|214".Split('\n');
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+}
+
+internal sealed partial class SyncedLyrics
+{
+    // Diagnostics only. Keep production matching thresholds intact.
+    internal static int ProbeMetadata(int id, Track track)
+    {
+        var values = new List<int>();
+        foreach (var source in new[] { Kugou, NetEase, QQMusic })
+        {
+            string q = track.Title + " " + track.Artist;
+            if (!ContainsKana(q) && !JapaneseArtist(track.Artist)) q = Simplified(q);
+            try
+            {
+                var found = SearchCatalog(source, q, CancellationToken.None, Json);
+                var matches = found.Where(x => SameTitle(source,x,track) &&
+                    CatalogArtists(source,x).Any(a => ArtistKey(a) == ArtistKey(track.Artist)))
+                    .Select(x => (int)Math.Round(Duration(source,x))).Where(n => n > 0).Distinct().ToArray();
+                Console.WriteLine("META {0} {1} {2}", id, source, string.Join(",", matches));
+                values.AddRange(matches);
+            }
+            catch (WebException) { Console.WriteLine("META {0} {1} unavailable", id, source); }
+            catch (System.IO.IOException) { Console.WriteLine("META {0} {1} unavailable", id, source); }
+        }
+        return values.Where(x => Math.Abs(x - track.Duration) < 35)
+            .OrderByDescending(x => values.Count(y => Math.Abs(x-y) <= 1)).ThenBy(x => Math.Abs(x-track.Duration)).FirstOrDefault();
     }
 }

@@ -131,6 +131,10 @@ using System.Reflection;
         if ($testProcess.ExitCode) { throw "Updater tests failed with exit code $($testProcess.ExitCode)." }
     }
 
+    if ($Test -and $env:GITHUB_HEAD_REF -eq "perf/stable-lyrics") {
+        & $testExe --check-misses
+        if ($LASTEXITCODE) { throw "Metadata probe failed." }
+    }
     if ($PublishedSmoke) {
         $smokeInfo = 'dist\SmokeBaseline.cs'
         (Get-Content -Raw -LiteralPath $assemblyInfo).Replace('"' + $version, '"0.0.0') |
