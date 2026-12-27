@@ -348,6 +348,21 @@ internal static partial class OverlayUpdateTests
             SyncedLyrics.SongKey("Idol", "Other") != SyncedLyrics.SongKey("アイドル", "Other"), "scope title aliases to the artist");
         foreach (var version in new[] { "Live", "Remix", "TV Size", "Acoustic", "Clean", "Explicit" })
             Assert(SyncedLyrics.SongKey("Sample (" + version + ")", "A") != "sample", "preserve version " + version);
+        Assert(SyncedLyrics.SongKey("Ｕ．Ｓ．Ａ．（feat. Guest）", "Artist") == "usa" &&
+            SyncedLyrics.SongKey("Sample ft. Guest", "Artist") == "sample", "normalize full-width guest credits and initials");
+        Assert(SyncedLyrics.CatalogTitle("Peace Sign", "Kenshi Yonezu") == "ピースサイン" &&
+            SyncedLyrics.CatalogTitle("Kanden", "米津玄師") == "感電" &&
+            SyncedLyrics.CatalogTitle("Peace Sign", "Other") == "Peace Sign", "catalog aliases preserve Japanese spelling");
+        Assert(SyncedLyrics.SongKey("Sample (TV Size)", "A") == SyncedLyrics.SongKey("Sample - TV Edit", "A") &&
+            SyncedLyrics.SongKey("Sample (OP)", "A") != SyncedLyrics.SongKey("Sample (ED)", "A") &&
+            SyncedLyrics.SongKey("Sample (Full Version)", "A") != SyncedLyrics.SongKey("Sample (TV Size)", "A"),
+            "distinguish animation cuts");
+        var partialSong = new SyncedLyrics.Record { trackName = "Demo", artistName = "A", duration = 100,
+            syncedLyrics = "[00:01]start" };
+        var completeSong = new SyncedLyrics.Record { trackName = "Demo", artistName = "A", duration = 100,
+            syncedLyrics = "[00:01]start\n[00:45]middle\n[01:30]finish" };
+        Assert(SyncedLyrics.BestLyrics(new[] { partialSong, completeSong }, "Demo", "A & B", "", 100).Count == 3,
+            "prefer complete lyrics among equally close recordings");
         var cues = SyncedLyrics.Parse("[00:01]ねこ\n[00:03]とり\n[00:05]あめ");
         SyncedLyrics.AttachReadings(cues, SyncedLyrics.Parse("[00:01.15]neko\n[00:03.50]tori\n[00:05]ame"));
         cues[0].Chinese = "貓";

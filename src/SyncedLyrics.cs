@@ -587,7 +587,7 @@ internal sealed partial class SyncedLyrics
                 }
             string content = sample.ToString();
             lyricFont = ChooseFont(content);
-            japaneseSong = ContainsKana(content);
+            japaneseSong = ContainsKana(content) || JapaneseArtist(artist);
         }
         Lines = lyrics;
         index = nextIndex;
@@ -668,7 +668,7 @@ internal sealed partial class SyncedLyrics
             if (exactLyrics != null) return exactLyrics;
         }
 
-        string searchByArtist = "/search?" + titleQuery + "&artist_name=";
+        string searchByArtist = "/search?track_name=" + Uri.EscapeDataString(CatalogTitle(track.Title, lead)) + "&artist_name=";
         var candidates = search(searchByArtist + Uri.EscapeDataString(artist));
         token.ThrowIfCancellationRequested();
         var lyrics = BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length);
@@ -717,24 +717,54 @@ internal sealed partial class SyncedLyrics
     private static string SearchTitle(string title)
     {
         // Remove a trailing guest credit only. Preserve live/remix and TV edits.
-        return Regex.Replace(title ?? "", @"\s*[\(\[]\s*(?:feat\.?|ft\.?|with)\s+[^()\[\]]+[\)\]]\s*$",
+        string normalized = (title ?? "").Normalize(NormalizationForm.FormKC);
+        normalized = Regex.Replace(normalized, @"\s+(?:feat\.?|ft\.?)\s+[^()\[\]–—-]+$", "",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return Regex.Replace(normalized, @"\s*[\(\[]\s*(?:feat\.?|ft\.?|with)\s+[^()\[\]]+[\)\]]\s*$",
             "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Trim();
     }
 
     internal static string SongKey(string title, string artist)
     {
-        string key = NormalizeMetadata(Regex.Replace(SearchTitle(title), @"(?<=\p{L})['’ʼ](?=\p{L})", ""));
+        string clean = Regex.Replace(SearchTitle(title), @"\b(?:[A-Za-z]\.){2,}", m => m.Value.Replace(".", ""));
+        string key = NormalizeMetadata(Regex.Replace(clean, @"(?<=\p{L})['’ʼ](?=\p{L})", ""));
         string lead = ArtistKey(ArtistSeparator.Split(artist ?? "")[0]);
+        // Keep TV edits, opening/ending cuts and alternate recordings distinct.
+        key = Regex.Replace(key, @"\btv (?:size|edit|ver|version)\b", "tv size");
+        key = Regex.Replace(key, @"\b(?:opening|op) (?:theme|ver|version)$", "op");
+        key = Regex.Replace(key, @"\b(?:ending|ed) (?:theme|ver|version)$", "ed");
+        key = Regex.Replace(key, @"\bfull (?:ver|version|size)$", "full");
         if (lead == "yoasobi")
         {
             if (key == "idol" || key == "aidoru" || key == "あいどる") return "アイドル";
-            if (key == "yoru ni kakeru" || key == "yorunikakeru" || key == "よるにかける") return "夜に駆ける";
+            if (key == "gunjou" || key == "gunjo") return "群青";
+            if (key == "kaibutsu") return "怪物";
+            if (key == "yuusha" || key == "yusha") return "勇者";
+            if (key == "shukufuku") return "祝福";
+            if (key == "tabun") return "たぶん";
+            if (key == "yoru ni kakeru" || key == "yorunikakeru" || key == "よるにかける") return NormalizeMetadata("夜に駆ける");
         }
         if (lead == "sakanaction")
         {
             if (key == "shin takarajima" || key == "しんたからじま") return NormalizeMetadata("新宝島");
             if (key == "kaiju" || key == "かいじゅう") return NormalizeMetadata("怪獣");
         }
+        if (lead == "kenshi yonezu")
+        {
+            if (key == "peace sign" || key == "piisu sain") return "ピースサイン";
+            if (key == "kanden") return NormalizeMetadata("感電");
+            if (key == "uma to shika") return NormalizeMetadata("馬と鹿");
+        }
+        return key;
+    }
+
+    internal static string CatalogTitle(string title, string artist)
+    {
+        string clean = SearchTitle(title);
+        string key = SongKey(clean, artist);
+        if (NameScript(key) == "Latin" || key == NormalizeMetadata(clean)) return clean;
+        foreach (var original in new[] { "夜に駆ける", "新宝島", "怪獣", "感電", "馬と鹿" })
+            if (key == NormalizeMetadata(original)) return original;
         return key;
     }
 
@@ -745,6 +775,12 @@ internal sealed partial class SyncedLyrics
         if (name == "米津玄師" || name == "米津玄师" || name == "yonezu kenshi") return "kenshi yonezu";
         if (name == "宇多田ヒカル" || name == "utada hikaru") return "hikaru utada";
         return name;
+    }
+
+    private static bool JapaneseArtist(string artist)
+    {
+        string key = ArtistKey(ArtistSeparator.Split(artist ?? "")[0]);
+        return key == "yoasobi" || key == "kenshi yonezu" || key == "sakanaction" || key == "hikaru utada";
     }
 
     private static bool SpecificAlbum(string album, string title)
@@ -795,12 +831,31 @@ internal sealed partial class SyncedLyrics
             .OrderByDescending(match => match.SameAlbum)
             .ThenByDescending(match => match.SameArtist)
             .ThenBy(match => duration > 0 ? Math.Abs(match.Record.duration - duration) : 0);
+        // Compare completeness only within the best metadata tier.
+        List<Line> best = null;
+        double bestScore = -1;
+        bool sameAlbum = false, sameArtist = false;
+        double bestDelta = 0;
         foreach (var match in matching)
         {
+            double delta = duration > 0 ? Math.Abs(match.Record.duration - duration) : 0;
+            if (best != null && (match.SameAlbum != sameAlbum || match.SameArtist != sameArtist ||
+                delta > bestDelta + 0.5)) break;
             List<Line> lyrics = Parse(match.Record.syncedLyrics);
-            if (lyrics != null && (duration <= 0 || lyrics[lyrics.Count - 1].Seconds <= duration + 3)) return lyrics;
+            if (lyrics == null || (duration > 0 && lyrics.Last().Seconds > duration + 3)) continue;
+            var sung = lyrics.Where(x => !string.IsNullOrWhiteSpace(x.Text)).ToList();
+            if (sung.Count == 0) continue;
+            if (best == null) bestDelta = delta;
+            double span = sung.Last().Seconds - sung[0].Seconds;
+            double score = Math.Min(1, span / Math.Max(1, duration)) * 60 +
+                Math.Min(20, sung.Count) + 20 * TimedShare(lyrics) - delta;
+            if (score <= bestScore) continue;
+            best = lyrics;
+            bestScore = score;
+            sameAlbum = match.SameAlbum;
+            sameArtist = match.SameArtist;
         }
-        return null;
+        return best;
     }
 
     public sealed class Record

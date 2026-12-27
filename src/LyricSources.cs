@@ -208,7 +208,9 @@ internal sealed partial class SyncedLyrics
         if (track.Length <= 0 || script == null) return none;
         var close = found.Where(song => SameTitle(source, song, track) &&
             Math.Abs(Duration(source, song) - track.Length) <= 2 &&
-            CatalogArtists(source, song).All(a => NameScript(NormalizeMetadata(a)) != script)).ToList();
+            CatalogArtists(source, song).Any() &&
+            CatalogArtists(source, song).All(a => NameScript(NormalizeMetadata(a)) != null &&
+                NameScript(NormalizeMetadata(a)) != script)).ToList();
         var names = close.Select(song => string.Join("/", CatalogArtists(source, song).Select(ArtistKey).OrderBy(a => a)))
             .Distinct().ToList();
         return names.Count == 1 ? close.OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).ToList() : none;
@@ -289,15 +291,17 @@ internal sealed partial class SyncedLyrics
         if (send == null) send = Json;
         string artist = ArtistSeparator.Split(track.Artist)[0].Trim();
         string lead = ArtistKey(artist);
-        string title = SearchTitle(track.Title);
-        string alias = SongKey(title, artist);
-        if (lead == "yoasobi" && (alias == "アイドル" || alias == "夜に駆ける")) title = alias;
-        if (lead == "sakanaction" && alias == NormalizeMetadata("新宝島")) title = "新宝島";
-        if (lead == "sakanaction" && alias == NormalizeMetadata("怪獣")) title = "怪獣";
+        string title = CatalogTitle(track.Title, artist);
         string query = title + " " + (lead == "sakanaction" ? "サカナクション" : artist);
         // Japanese titles keep their kanji; Chinese ones are searched in Simplified.
-        if (!ContainsKana(query)) query = Simplified(query);
+        if (!ContainsKana(query) && !JapaneseArtist(artist)) query = Simplified(query);
         var found = SearchCatalog(source, query, token, send).ToList();
+        if (found.Count == 0 && title != track.Title && JapaneseArtist(artist))
+        {
+            token.ThrowIfCancellationRequested();
+            query = track.Title + " " + artist;
+            found = SearchCatalog(source, query, token, send).ToList();
+        }
         var matched = found.Where(song => Matches(source, song, track, artist))
             .OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).ToList();
         if (matched.Count == 0) matched = CrossScriptMatches(source, found, track, artist);
@@ -469,11 +473,13 @@ internal sealed partial class SyncedLyrics
                     return job.GetAwaiter().GetResult();
                 });
                 token.ThrowIfCancellationRequested();
-                var netease = jobs[NetEase];
-                if (netease.Status == TaskStatus.RanToCompletion) MatchTiming(selected, netease.Result);
                 foreach (int id in AutomaticOrder)
                     if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion)
-                        FillExtras(selected, jobs[id].Result, translation != OriginalOnly);
+                    {
+                        var other = jobs[id].Result;
+                        MatchTiming(selected, other);
+                        FillExtras(selected, other, translation != OriginalOnly);
+                    }
                 return selected;
             }
             finally

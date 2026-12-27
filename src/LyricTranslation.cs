@@ -86,7 +86,7 @@ internal sealed partial class SyncedLyrics
     internal async Task TranslateMissing(List<Line> rows, CancellationToken token,
         Func<string[], CancellationToken, string, string[]> translate)
     {
-        bool japanese = rows.Any(row => ContainsKana(row.Text));
+        bool japanese = (Lines == rows && japaneseSong) || rows.Any(row => ContainsKana(row.Text));
         int start = index < 0 || index >= rows.Count ? 0 : index;
         var pending = rows.Skip(start).Concat(rows.Take(start))
             .Where(x => x.Source != 0 && x.Chinese == null && x.Text.Length > 0 && x.Text.Length <= 300)

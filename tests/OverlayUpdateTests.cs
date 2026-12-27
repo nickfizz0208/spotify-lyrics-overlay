@@ -1044,7 +1044,7 @@ internal static partial class OverlayUpdateTests
         };
         RunWindowsForms(async delegate
         {
-            foreach (var t in tracks.Skip(languages ? 30 : 0))
+            foreach (var t in tracks)
             {
                 var engine = new SyncedLyrics(null, key => null) { UseDisk = false };
                 using (var overlay = new Overlay(new IntPtr(1), new string[0], engine))
