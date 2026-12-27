@@ -124,6 +124,71 @@ internal static class Romanization
         return sb.ToString();
     }
 
+    // Loaded once on demand on the reading worker. Keep imported lyrics local.
+    private static readonly Lazy<Dictionary<string, string>> Readings =
+        new Lazy<Dictionary<string, string>>(LoadReadings);
+
+    private static Dictionary<string, string> LoadReadings()
+    {
+        var map = new Dictionary<string, string>(56000, StringComparer.Ordinal);
+        using (var stream = typeof(Romanization).Assembly.GetManifestResourceStream("JapaneseReadings.txt"))
+        {
+            if (stream == null) return map;
+            using (var input = new System.IO.StreamReader(stream, Encoding.UTF8))
+            {
+                string row;
+                while ((row = input.ReadLine()) != null)
+                {
+                    int at = row.IndexOf(' ');
+                    if (at > 0) map[row.Substring(0, at)] = row.Substring(at + 1);
+                }
+            }
+        }
+        // Prefer independent words to counters and suffixes in song text.
+        foreach (string pair in "風かぜ 星ほし 光ひかり 時とき 雨あめ 空そら 月つき 日ひ 手て 音おと 声こえ 道みち 花はな 色いろ 目め 生なま 夢ゆめ 誰だれ 何なに".Split())
+            map[pair.Substring(0, 1)] = pair.Substring(1);
+        return map;
+    }
+
+    internal static string OfflineJapanese(string text)
+    {
+        var map = Readings.Value;
+        var kana = new StringBuilder();
+        bool afterWord = false;
+        for (int i = 0; i < text.Length;)
+        {
+            // Keep okurigana in the match. A stem ending in small tsu must
+            // stay attached to the next syllable for consonant doubling.
+            char c = text[i];
+            string reading = null;
+            int length = 0;
+            if (c >= '㐀' && c <= '鿿')
+            {
+                for (length = Math.Min(9, text.Length - i); length > 0; length--)
+                    if (map.TryGetValue(text.Substring(i, length), out reading)) break;
+            }
+            if (length > 0)
+            {
+                if (kana.Length > 0 && char.IsLetterOrDigit(kana[kana.Length - 1]) &&
+                    kana[kana.Length - 1] != 'っ') kana.Append(' ');
+                kana.Append(reading);
+                afterWord = true;
+                i += length;
+                continue;
+            }
+            if (afterWord && kana[kana.Length - 1] != 'っ' && (c == 'は' || c == 'へ' || c == 'を' || c == 'が'))
+            {
+                kana.Append(' ').Append(c == 'は' ? 'わ' : c == 'へ' ? 'え' : c);
+            }
+            else kana.Append(c);
+            afterWord = false;
+            i++;
+        }
+        // Retain an unknown character in place instead of losing the entire cue.
+        string result = ReadKana(kana.ToString()).Trim();
+        return Regex.IsMatch(result, "[a-zA-Z]") && result != text ? result : null;
+    }
+
     private static string Japanese(string text)
     {
         // Only resolve ambiguous readings when the adjacent inflection is known.
@@ -164,11 +229,15 @@ internal static class Romanization
             try { result = Japanese(result); }
             catch (Exception error)
             {
-                if (!(error is System.Runtime.InteropServices.ExternalException || error is ArgumentException ||
-                    error is InvalidOperationException || error is NotSupportedException || error is TypeLoadException ||
-                    error is UnauthorizedAccessException || error is System.IO.FileNotFoundException)) throw;
+                // Windows language packs are optional. A failed activation or
+                // missing dependency must not mark a cue permanently unreadable.
+                if (error is OutOfMemoryException) throw;
+                System.Diagnostics.Debug.WriteLine(error.GetType().Name);
+                result = null;
             }
-            if (string.IsNullOrWhiteSpace(result) || Regex.IsMatch(result, @"[ぁ-ヺ]")) result = ReadKana(fallback);
+            if (string.IsNullOrWhiteSpace(result) || Han(result) || Regex.IsMatch(result, @"[ぁ-ヺ]") ||
+                !Regex.IsMatch(result, "[a-zA-Z]"))
+                return Han(fallback) ? OfflineJapanese(fallback) : ReadKana(fallback);
         }
         return Han(result) || string.IsNullOrWhiteSpace(result) || result == input ? null : result;
     }

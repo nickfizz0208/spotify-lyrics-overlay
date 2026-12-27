@@ -342,7 +342,14 @@ internal static partial class OverlayUpdateTests
         Assert(Romanization.ConvertLine("오늘 Love", false) == "oneul Love", "keep mixed English");
         Assert(Romanization.ConvertLine("晴天", false) == null && Romanization.ConvertLine("English", true) == null,
             "no duplicate text on Chinese or English cues");
-        Console.WriteLine("Analyzer Japanese Han available={0}", Romanization.ConvertLine("電車が走る", true) != null);
+        Assert(Romanization.ConvertLine("電車が走る", true) != null, "Japanese without a language pack");
+        Assert(Romanization.OfflineJapanese("小さく丸まって").Replace(" ", "") == "chiisakumarumatte",
+            "adjective and gemination across a dictionary boundary");
+        Assert(Romanization.OfflineJapanese("なにを怖がってるの").Replace(" ", "") == "naniokowagatteruno",
+            "kana prefix and conjugated kanji on an offline cue");
+        Assert(Romanization.OfflineJapanese("理屈と張り付いた").Replace(" ", "") == "rikutsutoharitsuita",
+            "compound nouns and inflections use embedded readings");
+        Assert(Romanization.OfflineJapanese("龘と電車").Contains("densha"), "an unknown name keeps the remaining reading");
         Assert(SyncedLyrics.SongKey("Can’t (feat. Guest)", "A") == SyncedLyrics.SongKey("Cant", "A") &&
             SyncedLyrics.SongKey("Idol", "YOASOBI") == SyncedLyrics.SongKey("アイドル", "YOASOBI") &&
             SyncedLyrics.SongKey("Idol", "Other") != SyncedLyrics.SongKey("アイドル", "Other"), "scope title aliases to the artist");
@@ -440,8 +447,8 @@ internal static partial class OverlayUpdateTests
             Assert(reader.CurrentReading == "annyeonghaseyo" && practice[1].Reading != null, "precompute next line locally");
             reader.Tick(start.AddSeconds(8));
             for (int wait = 0; wait < 100 && practice[2].Reading == null; wait++) await Task.Delay(20);
-            Assert(reader.CurrentReading != null || Romanization.ConvertLine(practice[2].Text, true) == null,
-                "Japanese analysis is usable on the background thread when supported");
+            Assert(!string.IsNullOrWhiteSpace(reader.CurrentReading),
+                "Japanese analysis always yields a reading on the background thread");
             reader.Tick(start.AddSeconds(12));
             Assert(reader.CurrentReading == null, "English rows clear the preceding reading");
             var burst = SyncedLyrics.Parse(string.Join("\n", Enumerable.Range(0, 32)
@@ -470,9 +477,10 @@ internal static partial class OverlayUpdateTests
                     var roman = settings.Single(x => x.Text == "日韓羅馬拼音");
                     Assert(!engine.Romanize && engine.CurrentReading == null, "romanization defaults off");
                     engine.Translation = SyncedLyrics.ExistingTranslation;
-                    rows[1].Reading = "yokaze ga hoho o naderu";
+                    Assert(rows[1].Reading == null, "cache-like row starts without a reading");
                     roman.PerformClick();
-                    Assert(engine.CurrentReading == rows[1].Reading && engine.CurrentTranslation == rows[1].Chinese,
+                    for (int wait = 0; wait < 100 && engine.CurrentReading == null; wait++) await Task.Delay(20);
+                    Assert(engine.CurrentReading != null && engine.CurrentReading == rows[1].Reading && engine.CurrentTranslation == rows[1].Chinese,
                         "show reading and translation without seeking");
                     using (var three = engine.Render(new Size(820, 310), 1))
                         Assert(three != null, "render original with reading and translation");
