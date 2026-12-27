@@ -959,6 +959,464 @@ internal static partial class OverlayUpdateTests
         });
     }
 
+    // Fixed metadata fixtures. Durations are approximate and may differ between editions.
+    // The probe writes aggregate cue counts, never lyric text or request URLs.
+    private static readonly string[] CatalogCases = @"en|Ed Sheeran|Shape of You|234
+en|The Weeknd|Blinding Lights|200
+en|BTS|Dynamite|199
+en|Ed Sheeran|Perfect|263
+en|Ed Sheeran|Bad Habits|231
+en|Ed Sheeran|Photograph|258
+en|Ed Sheeran|Thinking Out Loud|282
+en|Adele|Someone Like You|285
+en|Adele|Hello|295
+en|Adele|Rolling in the Deep|228
+en|Adele|Easy On Me|224
+en|Coldplay|Yellow|267
+en|Coldplay|The Scientist|309
+en|Coldplay|Fix You|295
+en|Coldplay|Viva La Vida|242
+en|OneRepublic|Counting Stars|257
+en|OneRepublic|Apologize|208
+en|Imagine Dragons|Believer|204
+en|Imagine Dragons|Thunder|187
+en|Imagine Dragons|Demons|177
+en|Justin Bieber|Love Yourself|234
+en|Justin Bieber|Sorry|201
+en|Justin Bieber|What Do You Mean?|206
+en|Harry Styles|As It Was|167
+en|Harry Styles|Watermelon Sugar|174
+en|Miley Cyrus|Flowers|200
+en|Dua Lipa|Levitating|203
+en|Dua Lipa|Don't Start Now|183
+en|Billie Eilish|bad guy|194
+en|Taylor Swift|Blank Space|231
+en|Taylor Swift|Style|231
+en|Taylor Swift|Shake It Off|219
+en|Taylor Swift|Love Story|235
+en|Taylor Swift|You Belong With Me|231
+en|Taylor Swift|Cruel Summer|178
+en|Taylor Swift|Anti-Hero|201
+en|Taylor Swift|cardigan|239
+en|Taylor Swift|Lover|221
+en|Taylor Swift|Delicate|232
+en|Taylor Swift|Wildest Dreams|220
+en|Bruno Mars|Grenade|222
+en|Bruno Mars|Just the Way You Are|221
+en|Bruno Mars|Marry You|230
+en|Bruno Mars|The Lazy Song|189
+en|Bruno Mars|Count on Me|197
+en|Bruno Mars|When I Was Your Man|214
+en|Bruno Mars|Locked out of Heaven|233
+en|Bruno Mars|Treasure|178
+en|Bruno Mars|24K Magic|226
+en|Bruno Mars|That's What I Like|207
+en|Coldplay|Clocks|307
+en|Coldplay|Paradise|278
+en|Coldplay|A Sky Full of Stars|268
+en|Coldplay|Adventure of a Lifetime|263
+en|Coldplay|In My Place|226
+en|Coldplay|Sparks|227
+en|Coldplay|Trouble|271
+en|Coldplay|Speed of Sound|288
+en|Coldplay|Magic|285
+en|Coldplay|Hymn for the Weekend|258
+en|Ed Sheeran|Shivers|208
+en|Ed Sheeran|Castle on the Hill|261
+en|Ed Sheeran|Galway Girl|171
+en|Ed Sheeran|Happier|208
+en|Ed Sheeran|Dive|239
+en|Ed Sheeran|Supermarket Flowers|221
+en|Ed Sheeran|The A Team|258
+en|Ed Sheeran|Lego House|185
+en|Ed Sheeran|I See Fire|300
+en|Ed Sheeran|Afterglow|185
+en|Adele|Skyfall|286
+en|Adele|Set Fire to the Rain|242
+en|Adele|When We Were Young|291
+en|Adele|Send My Love (To Your New Lover)|223
+en|Adele|All I Ask|272
+en|Adele|Chasing Pavements|211
+en|Adele|Make You Feel My Love|212
+en|Adele|Rumour Has It|223
+en|Adele|Turning Tables|250
+en|Adele|Water Under the Bridge|240
+en|Maroon 5|Sugar|235
+en|Maroon 5|Maps|190
+en|Maroon 5|Animals|231
+en|Maroon 5|Memories|189
+en|Maroon 5|This Love|206
+en|Maroon 5|She Will Be Loved|257
+en|Maroon 5|Sunday Morning|244
+en|Maroon 5|Payphone|231
+en|Maroon 5|One More Night|219
+en|Maroon 5|Daylight|226
+en|Imagine Dragons|Radioactive|187
+en|Imagine Dragons|Whatever It Takes|201
+en|Imagine Dragons|Natural|189
+en|Imagine Dragons|Bones|165
+en|Imagine Dragons|It's Time|240
+en|Imagine Dragons|On Top of the World|192
+en|Imagine Dragons|Bad Liar|261
+en|Imagine Dragons|Walking the Wire|232
+en|Imagine Dragons|Sharks|191
+en|Imagine Dragons|Wrecked|244
+ja|YOASOBI|アイドル|213
+ja|YOASOBI|夜に駆ける|261
+ja|YOASOBI|群青|248
+ja|YOASOBI|怪物|206
+ja|YOASOBI|勇者|194
+ja|YOASOBI|祝福|196
+ja|YOASOBI|ハルジオン|198
+ja|YOASOBI|たぶん|258
+ja|Kenshi Yonezu|Lemon|256
+ja|Kenshi Yonezu|KICK BACK|193
+ja|米津玄師|ピースサイン|237
+ja|米津玄師|馬と鹿|265
+ja|米津玄師|感電|264
+ja|米津玄師|アイネクライネ|289
+ja|サカナクション|新宝島|305
+ja|サカナクション|怪獣|256
+ja|宇多田ヒカル|First Love|258
+ja|椎名林檎|丸ノ内サディスティック|236
+ja|Official髭男dism|Pretender|326
+ja|Official髭男dism|Subtitle|305
+ja|Official髭男dism|ミックスナッツ|213
+ja|King Gnu|白日|275
+ja|King Gnu|逆夢|307
+ja|LiSA|紅蓮華|238
+ja|LiSA|炎|275
+ja|Aimer|残響散歌|185
+ja|Aimer|カタオモイ|208
+ja|Ado|踊|208
+ja|Ado|うっせぇわ|202
+ja|Ado|新時代|226
+ja|YOASOBI|あの夢をなぞって|241
+ja|YOASOBI|アンコール|271
+ja|YOASOBI|優しい彗星|216
+ja|YOASOBI|三原色|224
+ja|YOASOBI|大正浪漫|166
+ja|YOASOBI|ツバメ|217
+ja|YOASOBI|好きだ|217
+ja|YOASOBI|セブンティーン|199
+ja|YOASOBI|海のまにまに|256
+ja|YOASOBI|もしも命が描けたら|202
+ja|米津玄師|灰色と青|332
+ja|米津玄師|LOSER|244
+ja|米津玄師|Flamingo|196
+ja|米津玄師|orion|281
+ja|米津玄師|海の幽霊|234
+ja|米津玄師|春雷|289
+ja|米津玄師|Pale Blue|295
+ja|米津玄師|M八七|263
+ja|米津玄師|地球儀|274
+ja|米津玄師|さよーならまたいつか！|202
+ja|あいみょん|マリーゴールド|306
+ja|あいみょん|裸の心|296
+ja|あいみょん|君はロックを聴かない|246
+ja|あいみょん|愛を伝えたいだとか|235
+ja|あいみょん|ハルノヒ|326
+ja|あいみょん|今夜このまま|238
+ja|あいみょん|桜が降る夜は|272
+ja|あいみょん|双葉|278
+ja|あいみょん|愛の花|242
+ja|あいみょん|貴方解剖純愛歌 ～死ね～|266
+ja|藤井風|きらり|231
+ja|藤井風|死ぬのがいいわ|185
+ja|藤井風|青春病|249
+ja|藤井風|何なんw|320
+ja|藤井風|優しさ|240
+ja|藤井風|帰ろう|286
+ja|藤井風|旅路|277
+ja|藤井風|まつり|226
+ja|藤井風|花|247
+ja|藤井風|満ちてゆく|311
+ja|宇多田ヒカル|Automatic|328
+ja|宇多田ヒカル|光|302
+ja|宇多田ヒカル|Flavor Of Life|289
+ja|宇多田ヒカル|Beautiful World|317
+ja|宇多田ヒカル|花束を君に|278
+ja|宇多田ヒカル|真夏の通り雨|338
+ja|宇多田ヒカル|初恋|281
+ja|宇多田ヒカル|One Last Kiss|249
+ja|宇多田ヒカル|君に夢中|258
+ja|宇多田ヒカル|道|216
+ja|ヨルシカ|ただ君に晴れ|199
+ja|ヨルシカ|だから僕は音楽を辞めた|242
+ja|ヨルシカ|言って。|243
+ja|ヨルシカ|花に亡霊|241
+ja|ヨルシカ|春泥棒|290
+ja|ヨルシカ|晴る|270
+ja|ヨルシカ|左右盲|266
+ja|ヨルシカ|アルジャーノン|252
+ja|ヨルシカ|又三郎|229
+ja|ヨルシカ|雨とカプチーノ|269
+ja|スピッツ|チェリー|261
+ja|スピッツ|ロビンソン|259
+ja|スピッツ|空も飛べるはず|270
+ja|スピッツ|楓|323
+ja|スピッツ|春の歌|283
+ja|スピッツ|美しい鰭|210
+ja|スピッツ|魔法のコトバ|249
+ja|スピッツ|渚|283
+ja|スピッツ|青い車|298
+ja|スピッツ|スターゲイザー|251
+ko|태연|사계|189
+ko|태연|I|206
+ko|태연|Fine|209
+ko|태연|11:11|223
+ko|태연|INVU|205
+ko|태연|Weekend|234
+ko|태연|그대라는 시|210
+ko|태연|만약에|265
+ko|태연|불티|218
+ko|태연|To. X|170
+ko|아이유|밤편지|253
+ko|아이유|좋은 날|233
+ko|아이유|너랑 나|239
+ko|아이유|팔레트|217
+ko|아이유|금요일에 만나요|218
+ko|아이유|이름에게|289
+ko|아이유|무릎|282
+ko|아이유|마음|167
+ko|아이유|가을 아침|223
+ko|아이유|겨울잠|262
+ko|방탄소년단|봄날|274
+ko|방탄소년단|피 땀 눈물|217
+ko|방탄소년단|작은 것들을 위한 시|229
+ko|방탄소년단|불타오르네|203
+ko|방탄소년단|상남자|230
+ko|방탄소년단|하루만|240
+ko|방탄소년단|전하지 못한 진심|242
+ko|방탄소년단|달려라 방탄|204
+ko|방탄소년단|쩔어|240
+ko|방탄소년단|잠시|202
+ko|NewJeans|Ditto|185
+ko|NewJeans|Hype Boy|179
+ko|NewJeans|Attention|180
+ko|NewJeans|Cookie|235
+ko|NewJeans|Hurt|177
+ko|NewJeans|OMG|212
+ko|NewJeans|Super Shy|155
+ko|NewJeans|ETA|151
+ko|NewJeans|How Sweet|219
+ko|NewJeans|Bubble Gum|200
+ko|BLACKPINK|How You Like That|182
+ko|BLACKPINK|Pink Venom|187
+ko|BLACKPINK|Shut Down|176
+ko|BLACKPINK|Kill This Love|191
+ko|BLACKPINK|As If It's Your Last|213
+ko|BLACKPINK|Playing With Fire|197
+ko|BLACKPINK|Stay|230
+ko|BLACKPINK|Lovesick Girls|192
+ko|BLACKPINK|Forever Young|237
+ko|BLACKPINK|Pretty Savage|199
+ko|TWICE|Cheer Up|208
+ko|TWICE|TT|214
+ko|TWICE|Likey|207
+ko|TWICE|What is Love?|208
+ko|TWICE|Fancy|213
+ko|TWICE|Feel Special|206
+ko|TWICE|I CAN'T STOP ME|205
+ko|TWICE|Alcohol-Free|211
+ko|TWICE|Talk that Talk|177
+ko|TWICE|YES or YES|238
+ko|Red Velvet|Psycho|211
+ko|Red Velvet|Bad Boy|211
+ko|Red Velvet|Red Flavor|191
+ko|Red Velvet|Russian Roulette|211
+ko|Red Velvet|Peek-A-Boo|189
+ko|Red Velvet|Feel My Rhythm|210
+ko|Red Velvet|Queendom|181
+ko|Red Velvet|Dumb Dumb|203
+ko|Red Velvet|Ice Cream Cake|191
+ko|Red Velvet|Power Up|202
+ko|aespa|Black Mamba|175
+ko|aespa|Next Level|221
+ko|aespa|Savage|238
+ko|aespa|Girls|241
+ko|aespa|Spicy|197
+ko|aespa|Drama|215
+ko|aespa|Supernova|178
+ko|aespa|Armageddon|197
+ko|aespa|Whiplash|183
+ko|aespa|Welcome To MY World|206
+ko|IVE|ELEVEN|178
+ko|IVE|LOVE DIVE|178
+ko|IVE|After LIKE|177
+ko|IVE|I AM|183
+ko|IVE|Kitsch|195
+ko|IVE|Either Way|167
+ko|IVE|Off The Record|188
+ko|IVE|Baddie|154
+ko|IVE|HEYA|189
+ko|IVE|Accendio|193
+ko|SEVENTEEN|아주 NICE|192
+ko|SEVENTEEN|울고 싶지 않아|203
+ko|SEVENTEEN|예쁘다|207
+ko|SEVENTEEN|만세|187
+ko|SEVENTEEN|박수|168
+ko|SEVENTEEN|고맙다|213
+ko|SEVENTEEN|어쩌나|195
+ko|SEVENTEEN|손오공|200
+ko|SEVENTEEN|음악의 신|205
+ko|SEVENTEEN|독 : Fear|175
+zh|周杰倫|晴天|269
+zh|周杰倫|七里香|299
+zh|周杰倫|稻香|223
+zh|周杰倫|青花瓷|239
+zh|周杰倫|夜曲|226
+zh|周杰倫|簡單愛|270
+zh|周杰倫|擱淺|240
+zh|周杰倫|安靜|334
+zh|周杰倫|告白氣球|215
+zh|周杰倫|說好的幸福呢|256
+zh|五月天|溫柔|269
+zh|五月天|倔強|262
+zh|五月天|知足|256
+zh|五月天|突然好想你|299
+zh|五月天|我不願讓你一個人|265
+zh|五月天|後來的我們|346
+zh|五月天|派對動物|216
+zh|五月天|乾杯|290
+zh|五月天|如煙|313
+zh|五月天|你不是真正的快樂|299
+zh|林俊傑|江南|267
+zh|林俊傑|曹操|242
+zh|林俊傑|一千年以後|227
+zh|林俊傑|她說|320
+zh|林俊傑|修煉愛情|287
+zh|林俊傑|可惜沒如果|298
+zh|林俊傑|不為誰而作的歌|265
+zh|林俊傑|那些你很冒險的夢|245
+zh|林俊傑|背對背擁抱|235
+zh|林俊傑|小酒窩|218
+zh|孫燕姿|遇見|209
+zh|孫燕姿|天黑黑|238
+zh|孫燕姿|開始懂了|273
+zh|孫燕姿|我懷念的|289
+zh|孫燕姿|綠光|192
+zh|孫燕姿|逆光|294
+zh|孫燕姿|我要的幸福|214
+zh|孫燕姿|雨天|240
+zh|孫燕姿|第一天|263
+zh|孫燕姿|風箏|276
+zh|蔡依林|倒帶|265
+zh|蔡依林|說愛你|225
+zh|蔡依林|日不落|225
+zh|蔡依林|舞孃|186
+zh|蔡依林|看我72變|225
+zh|蔡依林|愛情三十六計|216
+zh|蔡依林|天空|282
+zh|蔡依林|妥協|263
+zh|蔡依林|大藝術家|196
+zh|蔡依林|玫瑰少年|233
+zh|田馥甄|小幸運|265
+zh|田馥甄|你就不要想起我|280
+zh|田馥甄|寂寞寂寞就好|278
+zh|田馥甄|魔鬼中的天使|239
+zh|田馥甄|還是要幸福|286
+zh|田馥甄|無人知曉|275
+zh|田馥甄|渺小|281
+zh|田馥甄|日常|211
+zh|田馥甄|愛了很久的朋友|252
+zh|田馥甄|懸日|272
+zh|陳奕迅|十年|205
+zh|陳奕迅|好久不見|249
+zh|陳奕迅|愛情轉移|259
+zh|陳奕迅|淘汰|285
+zh|陳奕迅|孤勇者|256
+zh|陳奕迅|你的背包|239
+zh|陳奕迅|紅玫瑰|240
+zh|陳奕迅|我們|266
+zh|陳奕迅|陪你度過漫長歲月|242
+zh|陳奕迅|不要說話|285
+zh|張惠妹|聽海|321
+zh|張惠妹|我可以抱你嗎|296
+zh|張惠妹|三天三夜|261
+zh|張惠妹|人質|228
+zh|張惠妹|如果你也聽說|313
+zh|張惠妹|記得|287
+zh|張惠妹|我要快樂|252
+zh|張惠妹|趁早|287
+zh|張惠妹|剪愛|285
+zh|張惠妹|解脫|286
+zh|梁靜茹|勇氣|239
+zh|梁靜茹|可惜不是你|285
+zh|梁靜茹|會呼吸的痛|274
+zh|梁靜茹|暖暖|243
+zh|梁靜茹|情歌|260
+zh|梁靜茹|分手快樂|282
+zh|梁靜茹|小手拉大手|247
+zh|梁靜茹|崇拜|241
+zh|梁靜茹|燕尾蝶|267
+zh|梁靜茹|愛久見人心|279
+zh|王心凌|愛你|219
+zh|王心凌|睫毛彎彎|219
+zh|王心凌|當你|251
+zh|王心凌|第一次愛的人|237
+zh|王心凌|彩虹的微笑|170
+zh|王心凌|我會好好的|269
+zh|王心凌|大眠|240
+zh|王心凌|心電心|215
+zh|王心凌|那年夏天寧靜的海|246
+zh|王心凌|月光|214".Split('\n');
+
+    private static async Task ProbeLane(int lane)
+    {
+        var engine = new SyncedLyrics(null, key => null) { UseDisk = false, Romanize = true,
+            Translation = SyncedLyrics.ExistingTranslation };
+        for (int i = lane; i < CatalogCases.Length; i += 2)
+        {
+            var item = CatalogCases[i].Trim().Split('|');
+            var track = Sample(item[2], 30 + (i % 4) * 5, DateTimeOffset.UtcNow, int.Parse(item[3]));
+            track.Artist = item[1];
+            track.Album = "";
+            var watch = Stopwatch.StartNew();
+            long first = -1;
+            Action onChange = () =>
+            {
+                if (first < 0 && engine.HasLyrics && engine.Lines.Count > 0) first = watch.ElapsedMilliseconds;
+            };
+            engine.Changed += onChange;
+            try
+            {
+                await engine.ApplyTrack(track);
+                if (engine.HasPreviewLine)
+                {
+                    double at = SyncedLyrics.VisibleUntil(engine.Lines, engine.LineIndex, track.Duration);
+                    engine.Tick(track.PositionTime.AddSeconds(at - track.Anchor + 0.01));
+                }
+                var lines = engine.Lines ?? new List<SyncedLyrics.Line>();
+                var sung = lines.Where(x => !string.IsNullOrWhiteSpace(x.Text)).ToList();
+                int eligible = 0, ready = 0;
+                if (item[0] == "ja" || item[0] == "ko")
+                {
+                    bool japanese = item[0] == "ja";
+                    foreach (var line in sung.Where(x => System.Text.RegularExpressions.Regex.IsMatch(x.Text,
+                        japanese ? "[ぁ-ヺ一-龥]" : "[가-힣]")).Take(12))
+                    {
+                        eligible++;
+                        if (!string.IsNullOrWhiteSpace(line.Reading ?? Romanization.ConvertLine(line.Text, japanese))) ready++;
+                    }
+                }
+                Console.WriteLine("MATRIX {0} {1} {2} {3} {4} {5} {6} {7}", i, item[0], first,
+                    sung.Count, sung.Count(x => x.Chinese != null), sung.Count(x => x.Words != null), eligible, ready);
+            }
+            finally { engine.Changed -= onChange; }
+            await Task.Delay(450);
+        }
+    }
+
+    private static int MeasureMatrix()
+    {
+        if (CatalogCases.Length != 400 || CatalogCases.Distinct().Count() != 400 ||
+            CatalogCases.GroupBy(x => x.Split('|')[0]).Any(g => g.Count() != 100))
+            throw new InvalidDataException("Expected four groups of 100 tracks");
+        RunWindowsForms(async delegate { await Task.WhenAll(ProbeLane(0), ProbeLane(1)); });
+        return 0;
+    }
+
     // Opt-in live probe. Fixed public metadata only. Never log lyrics or request URLs.
     private static int MeasureLiveCatalog(bool direct, bool languages = false)
     {
@@ -1322,6 +1780,7 @@ internal static partial class OverlayUpdateTests
         // Saved lyrics and timing offsets go to a throwaway folder, never the user's.
         SyncedLyrics.StoreRoot = Path.Combine(Path.GetTempPath(), "SpotifyLyricsOverlayTests-" + Guid.NewGuid().ToString("N"));
         if (args.Length == 1 && args[0] == "--check-karaoke") return CheckLiveKaraoke();
+        if (args.Length == 1 && args[0] == "--measure-matrix") return MeasureMatrix();
         if (args.Length == 1 && args[0] == "--measure-catalog") return MeasureLiveCatalog(true);
         if (args.Length == 1 && args[0] == "--measure-languages") return MeasureLiveCatalog(false, true);
         if (args.Length == 1 && args[0] == "--measure-auto") return MeasureLiveCatalog(false);
