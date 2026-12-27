@@ -959,6 +959,82 @@ internal static partial class OverlayUpdateTests
         });
     }
 
+    // Opt-in live probe. Fixed public metadata only. Never log lyrics or request URLs.
+    private static int MeasureLiveCatalog()
+    {
+        var tracks = new[] {
+            new SyncedLyrics.Track { Title = "Shape of You", Artist = "Ed Sheeran", Album = "÷", Duration = 234 },
+            new SyncedLyrics.Track { Title = "晴天", Artist = "周杰倫", Album = "葉惠美", Duration = 269 },
+            new SyncedLyrics.Track { Title = "アイドル", Artist = "YOASOBI", Album = "アイドル", Duration = 213 },
+            new SyncedLyrics.Track { Title = "Dynamite", Artist = "BTS", Album = "BE", Duration = 199 },
+            new SyncedLyrics.Track { Title = "Blinding Lights", Artist = "The Weeknd", Album = "After Hours", Duration = 200 },
+            new SyncedLyrics.Track { Title = "七里香", Artist = "周杰倫", Album = "七里香", Duration = 299 }
+        };
+        RunWindowsForms(async delegate
+        {
+            foreach (var t in tracks)
+            {
+                var engine = new SyncedLyrics(null, key => null) { UseDisk = false };
+                using (var overlay = new Overlay(new IntPtr(1), new string[0], engine))
+                {
+                    overlay.Show();
+                    engine.Provider = SyncedLyrics.Automatic;
+                    engine.Translation = SyncedLyrics.ExistingTranslation;
+                    t.Playing = true;
+                    t.Position = 45;
+                    t.Rate = 1;
+                    t.Updated = DateTimeOffset.UtcNow;
+                    var clock = new Stopwatch();
+                    long first = -1;
+                    engine.Changed += delegate
+                    {
+                        if (first >= 0 || !engine.HasLyrics || engine.Lines.Count == 0) return;
+                        first = clock.ElapsedMilliseconds;
+                        Console.WriteLine("COLD auto {0} first={1}ms source={2} visible={3} index={4}",
+                            t.Title, first, engine.Lines[0].Source, overlay.HasVisibleLyrics, engine.LineIndex);
+                    };
+                    clock.Start();
+                    await engine.ApplyTrack(t);
+                    Console.WriteLine("COLD end {0} total={1}ms first={2} final={3} status={4}",
+                        t.Title, clock.ElapsedMilliseconds, first, engine.HasLyrics ? engine.Lines[0].Source : -1,
+                        engine.Status);
+                    overlay.Close();
+                }
+                await Task.Delay(500);
+            }
+        });
+        foreach (int id in SyncedLyrics.AutomaticOrder)
+        {
+            foreach (var t in tracks.Take(4))
+            {
+                using (var stop = new CancellationTokenSource(15000))
+                {
+                    long first = -1;
+                    var clock = Stopwatch.StartNew();
+                    try
+                    {
+                        var rows = SyncedLyrics.ProviderLyrics(id, t, stop.Token, null, 0,
+                            lines => { if (first < 0) first = clock.ElapsedMilliseconds; });
+                        if (rows != null && first < 0) first = clock.ElapsedMilliseconds;
+                        Console.WriteLine("COLD direct {0} {1} first={2} total={3}ms", id, t.Title, first, clock.ElapsedMilliseconds);
+                    }
+                    catch (Exception err)
+                    {
+                        var web = err as WebException;
+                        var response = web == null ? null : web.Response as HttpWebResponse;
+                        int code = response == null ? 0 : (int)response.StatusCode;
+                        Console.WriteLine("COLD direct {0} {1} first={2} total={3}ms error={4} http={5}",
+                            id, t.Title, first, clock.ElapsedMilliseconds,
+                            web == null ? err.GetType().Name : web.Status.ToString(), code);
+                        if (code == 429 || err is RequestStatusException || code == 403) break;
+                    }
+                }
+                Thread.Sleep(500);
+            }
+        }
+        return 0;
+    }
+
     private static int CheckLiveCatalog()
     {
         // Exercise real LRCLIB results without logging or bundling lyric text.
@@ -1146,6 +1222,7 @@ internal static partial class OverlayUpdateTests
         // Saved lyrics and timing offsets go to a throwaway folder, never the user's.
         SyncedLyrics.StoreRoot = Path.Combine(Path.GetTempPath(), "SpotifyLyricsOverlayTests-" + Guid.NewGuid().ToString("N"));
         if (args.Length == 1 && args[0] == "--check-karaoke") return CheckLiveKaraoke();
+        if (args.Length == 1 && args[0] == "--measure-catalog") return MeasureLiveCatalog();
         if (args.Length == 1 && args[0] == "--check-catalog") return CheckLiveCatalog();
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-lyrics")
