@@ -21,7 +21,7 @@ internal sealed class BlurLab : Form
     [DllImport("coremessaging.dll")] private static extern int CreateDispatcherQueueController(Options options, out IntPtr queue);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
     [DllImport("dwmapi.dll")] private static extern int DwmFlush();
-    private readonly float[] levels = { 1, 6, 16, 32 };
+    private readonly float[] levels = UiTheme.BlurRadii;
     private int selected;
     private IntPtr queue;
     private Compositor compositor;
@@ -79,21 +79,6 @@ internal sealed class BlurLab : Form
         };
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Policy { internal int State, Flags, Tint, Animation; }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct AccentData { internal int Attribute; internal IntPtr Data; internal UIntPtr Length; }
-    [DllImport("user32.dll")] private static extern bool SetWindowCompositionAttribute(IntPtr window, ref AccentData data);
-
-    // Experimental Win32 host backdrop opt-in. A successful call alone is insufficient.
-    private static unsafe bool EnableHost(IntPtr window)
-    {
-        var policy = new Policy { State = 5 };
-        var data = new AccentData { Attribute = 19, Data = (IntPtr)(&policy), Length = (UIntPtr)sizeof(Policy) };
-        try { return SetWindowCompositionAttribute(window, ref data); }
-        catch (EntryPointNotFoundException) { return false; }
-    }
-
     private static void Dimensions(Visual visual, string name, params object[] values)
     {
         var property = typeof(Visual).GetProperty(name);
@@ -106,7 +91,7 @@ internal sealed class BlurLab : Form
         int on = 1;
         int hr = DwmSetWindowAttribute(Handle, 17, ref on, 4);
         Console.WriteLine("PROBE host flag HRESULT 0x{0:X8}, attempting brush regardless", hr);
-        if (hr < 0) Console.WriteLine("PROBE host policy " + EnableHost(Handle));
+        if (hr < 0) Console.WriteLine("PROBE host policy " + SettingsGlass.EnableHost(Handle));
         compositor = new Compositor();
         target = ((IDesktop)(object)compositor).CreateDesktopWindowTarget(Handle, false);
         backdrop = compositor.CreateBackdropBrush();
@@ -317,6 +302,9 @@ internal sealed class BlurLab : Form
                 await CheckHeading(window);
             }
             Console.WriteLine("PROBE integrated four levels " + distinct);
+            RequireInCI(distinct, "four distinct settings blur levels");
+            await Moves(window, "integrated");
+            double lastDelta = -10;
             foreach (int opacity in UiTheme.Levels)
             {
                 var selector = window.Content.Controls.OfType<SettingsWindow.Card>().First().Rows.Single(r => r.Title == "毛玻璃透明度");
@@ -343,6 +331,9 @@ internal sealed class BlurLab : Form
                 bool stable = Math.Abs(means[0] - means[2]) <= 3;
                 Console.WriteLine("PROBE tint {0} background response {1}", opacity, !stable ? "inconclusive" :
                     (delta > 3 ? "detected" : "flat"));
+                RequireInCI(stable && (opacity == 100 ? Math.Abs(delta) <= 3 : delta > lastDelta + 3),
+                    "independent settings tint " + opacity);
+                lastDelta = delta;
                 Console.WriteLine("PROBE caption " + opacity + " active={0} black/white/black {1:F1}/{2:F1}/{3:F1}, client inset {4}",
                     window.GlassActive, means[0], means[1], means[2], window.Content.Top);
             }
@@ -401,6 +392,12 @@ internal sealed class BlurLab : Form
         }
     }
 
+    private static void RequireInCI(bool result, string description)
+    {
+        if (!result && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
+            throw new InvalidOperationException(description);
+    }
+
     private static void CompareInk(Bitmap actual, Bitmap reference, Bitmap mask, string route)
     {
         int edges = 0, mismatch = 0, halos = 0;
@@ -419,6 +416,7 @@ internal sealed class BlurLab : Form
                 }
             }
         Console.WriteLine("PROBE " + route + " ink edge mismatches {0}/{1}, outside changes {2}", mismatch, edges, halos);
+        if (route == "integrated") RequireInCI(edges > 0 && mismatch == 0 && halos == 0, "settings heading pixels");
     }
 
     private async Task<bool> Sweep(string route, CompositionBrush source)
@@ -524,7 +522,7 @@ internal sealed class BlurLab : Form
         if (composition)
         {
             separated = await TestSource(Owner, "desktop visual", backdrop);
-            if (!separated && EnableHost(Handle))
+            if (!separated && SettingsGlass.EnableHost(Handle))
                 separated = await TestSource(Owner, "desktop visual policy", backdrop);
         }
         Console.WriteLine("PROBE desktop result " + (separated ? "distinct" : "NOT verified"));
@@ -542,7 +540,7 @@ internal sealed class BlurLab : Form
                 SelectLevel(i);
                 await CheckInk();
             }
-            await Moves();
+            await Moves(this, "composition");
         }
         if (composition)
         {
@@ -561,7 +559,7 @@ internal sealed class BlurLab : Form
         Console.WriteLine("PROBE fallback label visible={0} aligned={1}", labels.Visible, labels.Bounds == RectangleToScreen(ClientRectangle));
         await Pattern("fallback");
         await CheckInk();
-        await Moves();
+        await Moves(this, "fallback");
     }
 
     // Optional WDDM counters, scoped to this process and its desktop compositor.
@@ -592,7 +590,7 @@ internal sealed class BlurLab : Form
         }
     }
 
-    private async Task Moves()
+    private static async Task Moves(Form window, string route)
     {
         using (var process = Process.GetCurrentProcess())
         {
@@ -600,17 +598,17 @@ internal sealed class BlurLab : Form
             var cpu = process.TotalProcessorTime;
             var elapsed = Stopwatch.StartNew();
             long worst = 0;
-            int origin = Left;
+            int origin = window.Left;
             for (int i = 0; i < 60; i++)
             {
                 long start = elapsed.ElapsedMilliseconds;
-                Left = origin + (i <= 30 ? i : 60 - i);
+                window.Left = origin + (i <= 30 ? i : 60 - i);
                 DwmFlush();
                 await Task.Delay(16);
                 worst = Math.Max(worst, elapsed.ElapsedMilliseconds - start);
             }
             Console.WriteLine("PROBE {0}, 60 moves, wall {1} ms, CPU {2:F0} ms, max step {3} ms incl 16ms timer",
-                composition ? "composition" : "fallback", elapsed.ElapsedMilliseconds, (process.TotalProcessorTime - cpu).TotalMilliseconds, worst);
+                route, elapsed.ElapsedMilliseconds, (process.TotalProcessorTime - cpu).TotalMilliseconds, worst);
             try
             {
                 if (gpu.Length == 0) Console.WriteLine("PROBE GPU unavailable");

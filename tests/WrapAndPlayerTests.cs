@@ -1224,8 +1224,19 @@ internal static partial class OverlayUpdateTests
                 await System.Threading.Tasks.Task.Delay(10);
                 overlay.MenuView.Settings.PerformClick();
                 Assert(overlay.OpenSettings() != window, "the tray opens a fresh window after the old one closed");
-                Assert(surface == null || overlay.OpenSettings().BlurActive, "settings blur can reopen on the same UI thread");
-                overlay.OpenSettings().Close();
+                var reopenedSettings = overlay.OpenSettings();
+                Assert(surface == null || reopenedSettings.BlurActive, "settings blur can reopen on the same UI thread");
+                if (reopenedSettings.BlurActive)
+                {
+                    var lost = System.Windows.Forms.Application.OpenForms.OfType<SettingsBlur>().Single();
+                    lost.Dispose();
+                    reopenedSettings.Left += 4;
+                    reopenedSettings.ShowSearch("模糊度");
+                    var choice = Descendants(reopenedSettings.Content).OfType<SettingsWindow.Segmented>().Single();
+                    Assert(!reopenedSettings.BlurActive && !choice.Enabled && reopenedSettings.Visible,
+                        "lost blur surface falls back without a dead selector");
+                }
+                reopenedSettings.Close();
                 overlay.Close();
             }
         });

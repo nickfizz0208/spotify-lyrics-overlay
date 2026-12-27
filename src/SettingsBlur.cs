@@ -62,12 +62,17 @@ internal sealed class SettingsBlur : Form
         base.WndProc(ref m);
     }
 
+    internal static bool EffectsEnabled()
+    {
+        try { return new Windows.UI.ViewManagement.UISettings().AdvancedEffectsEnabled; }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); return false; }
+    }
+
     internal static SettingsBlur TryCreate(Form window)
     {
         SettingsBlur surface = null;
         try
         {
-            if (!new Windows.UI.ViewManagement.UISettings().AdvancedEffectsEnabled) return null;
             surface = new SettingsBlur();
             surface.Connect();
             surface.RefreshTheme();
@@ -106,7 +111,8 @@ internal sealed class SettingsBlur : Form
             Application.ThreadExit += ReleaseQueue;
         }
         int on = 1;
-        DwmSetWindowAttribute(Handle, 17, ref on, 4);
+        if (DwmSetWindowAttribute(Handle, 17, ref on, 4) < 0)
+            SettingsGlass.EnableHost(Handle); // older Windows can still support visual backdrops
         compositor = new Compositor();
         target = ((IDesktop)(object)compositor).CreateDesktopWindowTarget(Handle, false);
         source = compositor.CreateBackdropBrush();
@@ -148,7 +154,8 @@ internal sealed class SettingsBlur : Form
 
     internal void Follow(Form window)
     {
-        if (placing || IsDisposed) return;
+        if (placing) return;
+        if (IsDisposed) throw new ObjectDisposedException("SettingsBlur");
         placing = true;
         try
         {

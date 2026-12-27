@@ -6,6 +6,8 @@
 
 `UiTheme` 集中管理主色調和壓克力底色，主機碼使用 `AccentRgb`、`GlassOpacity`。兩者與字幕配色及透明度獨立。啟用壓克力時移除 `WS_CAPTION`，保留調整大小邊框，透過 Buffered Paint 的預乘 Alpha 緩衝區畫標題列。停用時還原系統標題列。選色與快捷鍵對話框共用 `GlassDialog`。
 
+設定主視窗的 `GlassBlur` 為 0 到 3，對應高斯模糊標準差 1、6、16、32。缺少此值或值無效時使用 1（標準）。`SettingsBlur` 在設定視窗正下方維護一個不接收焦點的背景視窗。它使用 `WS_EX_NOREDIRECTIONBITMAP` 與 `CreateBackdropBrush` 取得桌面背景，先模糊再套用獨立的 `GlassOpacity` 色罩。文字和按鈕留在上層 WinForms 視窗。背景跟著用戶端範圍移動或隱藏，主視窗控制代碼銷毀時釋放。無法建立 Composition 或更新效果時，使用原有 Acrylic 或純色。正式程式不需要擷取螢幕，也不載入 Win2D。
+
 ## 從畫面追到資料來源
 
 | 現象 | 從哪裡開始 | 下一步 |

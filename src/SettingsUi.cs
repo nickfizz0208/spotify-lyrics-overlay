@@ -59,6 +59,14 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     internal bool GlassActive { get; private set; }
     private bool applyingGlass, blurFailed;
     private SettingsBlur blur;
+    private Row blurRow;
+
+    private void RefreshBlurChoice()
+    {
+        if (blurRow == null || blurRow.IsDisposed) return;
+        blurRow.Control.Enabled = BlurActive;
+        blurRow.SetHint(BlurActive ? "調整設定視窗後方的模糊程度" : "目前環境無法調整模糊度");
+    }
     internal bool BlurActive { get { return blur != null; } }
 
     private void ReleaseBlur()
@@ -80,11 +88,13 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         if (blur == null) return;
         try { blur.Follow(this); }
-        catch (Exception)
+        catch (Exception ex)
         {
+            Debug.WriteLine(ex);
             blurFailed = true;
             ReleaseBlur();
             GlassActive = SettingsGlass.Apply(Handle, true);
+            RefreshBlurChoice();
             SyncCaption();
             Invalidate(true);
         }
@@ -271,14 +281,18 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             bool enable = SettingsGlass.Available();
             if (!force && enable == GlassActive) return;
-            if (!enable) ReleaseBlur();
+            if (!enable || !SettingsBlur.EffectsEnabled()) ReleaseBlur();
             else if (!blurFailed)
             {
-                if (blur == null) blur = SettingsBlur.TryCreate(this);
+                if (blur == null)
+                {
+                    if (GlassActive) SettingsGlass.Apply(Handle, false);
+                    blur = SettingsBlur.TryCreate(this);
+                }
                 else
                 {
                     try { blur.RefreshTheme(); }
-                    catch (Exception) { ReleaseBlur(); }
+                    catch (Exception ex) { Debug.WriteLine(ex); ReleaseBlur(); }
                 }
                 blurFailed = blur == null;
             }
@@ -286,6 +300,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             GlassActive = enable && ok;
             SyncCaption();
             PositionBlur();
+            RefreshBlurChoice();
             Invalidate(true);
         }
         finally { applyingGlass = false; }
@@ -432,6 +447,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         lyrics.Changed += RefreshPreview;
     }
 
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        PositionBlur();
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         Application.RemoveMessageFilter(this);
@@ -478,9 +499,14 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             int hit = titleBar.CaptionHit(m.LParam);
             if (hit != 0) m.Result = new IntPtr(hit);
         }
-        if (m.Msg == 0x47 || m.Msg == 0x18 || m.Msg == 0x06) PositionBlur();
+        // WM_WINDOWPOSCHANGED and WM_ACTIVATE keep the surface immediately below this form.
+        if (m.Msg == 0x47 || m.Msg == 0x06) PositionBlur();
         // Composition, system preferences or terminal session changed.
-        if (overlay != null && (m.Msg == 0x031E || m.Msg == 0x001A || m.Msg == 0x02B1)) UpdateGlass(true);
+        if (overlay != null && (m.Msg == 0x031E || m.Msg == 0x001A || m.Msg == 0x02B1))
+        {
+            blurFailed = false;
+            UpdateGlass(true);
+        }
     }
 
     // Changes made from hotkeys or the tray while the window is open show up here.
@@ -647,6 +673,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 
     private void DisposeContent()
     {
+        blurRow = null;
         var old = content.Controls.Cast<Control>().Where(c => c != bar).ToList();
         foreach (var control in old) { content.Controls.Remove(control); control.Dispose(); }
     }
@@ -783,8 +810,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 overlay.SaveAppearance();
                 return UiTheme.Blur;
             });
-            choices.Enabled = BlurActive;
-            card.AddRow(new Row("毛玻璃模糊度", BlurActive ? "調整設定視窗後方的模糊程度" : "目前環境無法調整模糊度", choices));
+            blurRow = new Row("毛玻璃模糊度", "", choices);
+            RefreshBlurChoice();
+            card.AddRow(blurRow);
         }
     }
 
@@ -1022,7 +1050,13 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         internal readonly string Title;
         internal readonly Control Control;
-        private readonly string hint;
+        private string hint;
+        internal void SetHint(string value)
+        {
+            if (hint == value) return;
+            hint = value;
+            Invalidate();
+        }
         internal bool Last;
         internal Row(string title, string hint, Control control)
         {
@@ -1108,9 +1142,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             for (int i = 0; i < Options.Length; i++)
             {
                 var box = new Rectangle(x, 3, widths[i], Height - 6);
-                if (i == Selected) Rounded(g, box, box.Height / 2f, Accent);
+                if (i == Selected) Rounded(g, box, box.Height / 2f, Enabled ? Accent : Raised);
                 else if (i == hover) Rounded(g, box, box.Height / 2f, Raised);
-                SettingsGlass.DrawText(g, Options[i], Font, box, i == Selected ? UiTheme.Contrast : Ink,
+                SettingsGlass.DrawText(g, Options[i], Font, box, !Enabled ? Muted : i == Selected ? UiTheme.Contrast : Ink,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 x += widths[i];
             }

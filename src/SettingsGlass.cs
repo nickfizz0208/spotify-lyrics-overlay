@@ -136,13 +136,19 @@ internal static class SettingsGlass
 
     internal static uint Gradient { get { return ((uint)((UiTheme.Opacity * 255 + 50) / 100) << 24) | 0x1a1818u; } }
 
-    internal static unsafe bool Apply(IntPtr hwnd, bool enabled)
+    internal static bool Apply(IntPtr hwnd, bool enabled)
     {
-        var policy = new AccentPolicy
-        {
-            State = enabled ? ACCENT_ENABLE_ACRYLICBLURBEHIND : 0,
-            GradientColor = enabled ? Gradient : 0u // ABGR
-        };
+        return SetAccent(hwnd, enabled ? ACCENT_ENABLE_ACRYLICBLURBEHIND : 0, enabled ? Gradient : 0u);
+    }
+
+    internal static bool EnableHost(IntPtr hwnd)
+    {
+        return SetAccent(hwnd, 5, 0); // ACCENT_ENABLE_HOSTBACKDROP
+    }
+
+    private static unsafe bool SetAccent(IntPtr hwnd, int state, uint color)
+    {
+        var policy = new AccentPolicy { State = state, GradientColor = color };
         var data = new CompositionData { Attribute = WCA_ACCENT_POLICY,
             Data = (IntPtr)(&policy), Size = (UIntPtr)sizeof(AccentPolicy) };
         try { return SetWindowCompositionAttribute(hwnd, ref data); }
