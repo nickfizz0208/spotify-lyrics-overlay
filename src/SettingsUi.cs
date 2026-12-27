@@ -489,8 +489,10 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             // Keep the active non-client palette on older Windows without
             // changing actual activation, focus or native resize hit testing.
             m.WParam = new IntPtr(1);
+            m.LParam = new IntPtr(-1); // do not paint the native sizing strip over GlassTitle
             base.WndProc(ref m);
             SyncFrameColor();
+            titleBar.Invalidate();
             return;
         }
         if (m.Msg == 0x83 && GlassActive && !HasSystemCaption) // WM_NCCALCSIZE
@@ -520,7 +522,11 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             if (hit != 0) m.Result = new IntPtr(hit);
         }
         // WM_WINDOWPOSCHANGED and WM_ACTIVATE keep the surface immediately below this form.
-        if (m.Msg == 0x47 || m.Msg == 0x06) PositionBlur();
+        if (m.Msg == 0x47 || m.Msg == 0x06)
+        {
+            PositionBlur();
+            if (GlassActive && titleBar != null && titleBar.IsHandleCreated) titleBar.Invalidate();
+        }
         // Composition, system preferences or terminal session changed.
         if (overlay != null && (m.Msg == 0x031E || m.Msg == 0x001A || m.Msg == 0x02B1))
         {

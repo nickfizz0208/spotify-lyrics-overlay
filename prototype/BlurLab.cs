@@ -307,6 +307,19 @@ internal sealed class BlurLab : Form
                     Console.WriteLine("FOCUS side {0} changed {1} white {2} count {3}", side, changed, white, length - 32);
                     failed += changed + white;
                 }
+                for (int y = 1; y < 9; y++)
+                {
+                    Color a = active.GetPixel(w / 2, y), b = inactive.GetPixel(w / 2, y);
+                    Console.WriteLine("FOCUS top {0} green {1}/{2}", y, a.G, b.G);
+                    for (int x = 16; x < w - 16; x++)
+                    {
+                        var c = active.GetPixel(x, y);
+                        var d = inactive.GetPixel(x, y);
+                        if (c.GetBrightness() > .8f || d.GetBrightness() > .8f ||
+                            c.GetBrightness() < .02f || d.GetBrightness() < .02f ||
+                            Math.Abs(c.GetBrightness() - d.GetBrightness()) > .02f) failed++;
+                    }
+                }
                 if (failed > 0) throw new InvalidOperationException("Frame changes on deactivation");
             }
         }
