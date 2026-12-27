@@ -207,7 +207,7 @@ internal sealed partial class SyncedLyrics
         if (rows == null || source == null || rows == source) return;
         foreach (var row in rows)
         {
-            if (row.Text.Length == 0 || (row.Chinese != null && row.Reading != null)) continue;
+            if (row.Text.Length == 0 || ((!translations || row.Chinese != null) && row.Reading != null && !row.ReadingChecked)) continue;
             int i = FindLine(source, row.Seconds);
             if (i + 1 < source.Count && (i < 0 || source[i+1].Seconds - row.Seconds < row.Seconds - source[i].Seconds)) i++;
             if (i < 0 || Math.Abs(source[i].Seconds - row.Seconds) > 0.35) continue;
@@ -216,7 +216,11 @@ internal sealed partial class SyncedLyrics
             string key = Compact(row.Text);
             if (key.Length == 0 || key != Compact(other.Text)) continue;
             if (translations && row.Chinese == null) row.Chinese = other.Chinese;
-            if (row.Reading == null && !other.ReadingChecked) row.Reading = other.Reading;
+            if ((row.Reading == null || row.ReadingChecked) && other.Reading != null && !other.ReadingChecked)
+            {
+                row.Reading = other.Reading;
+                row.ReadingChecked = false;
+            }
         }
     }
 
@@ -250,7 +254,7 @@ internal sealed partial class SyncedLyrics
     // another provider returned the same recording almost fully timed, show that
     // version. The provider search already matched title, artist and length, and
     // the two must also cover the same span. Translations move over by timestamp.
-    internal static List<Line> PreferTimed(List<Line> chosen, List<Line> timed)
+    internal static List<Line> PreferTimed(List<Line> chosen, List<Line> timed, bool translations = true)
     {
         if (chosen == null || timed == null || chosen == timed) return chosen;
         if (TimedShare(chosen) >= 0.8 || TimedShare(timed) < 0.9) return chosen;
@@ -260,7 +264,8 @@ internal sealed partial class SyncedLyrics
         // Same recording: most chosen lines start within a second of a timed line.
         int aligned = a.Count(x => b.Any(y => Math.Abs(y.Seconds - x.Seconds) <= 1.0));
         if (aligned < a.Count * 0.7) return chosen;
-        FillExtras(timed, chosen);
+        FillExtras(timed, chosen, translations);
+        if (!translations) return timed;
         foreach (var row in timed)
         {
             if (row.Chinese != null || row.Text.Trim().Length == 0) continue;

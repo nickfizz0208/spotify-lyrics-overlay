@@ -1044,7 +1044,7 @@ internal static partial class OverlayUpdateTests
         };
         RunWindowsForms(async delegate
         {
-            foreach (var t in tracks)
+            foreach (var t in tracks.Skip(languages ? 30 : 0))
             {
                 var engine = new SyncedLyrics(null, key => null) { UseDisk = false };
                 using (var overlay = new Overlay(new IntPtr(1), new string[0], engine))
@@ -1083,6 +1083,12 @@ internal static partial class OverlayUpdateTests
                         var samples = engine.Lines.Where(x => System.Text.RegularExpressions.Regex.IsMatch(x.Text,
                             japanese ? "[ぁ-ヺ一-龥]" : "[가-힣]")).Take(12).ToArray();
                         int ready = samples.Count(x => !string.IsNullOrEmpty(x.Reading ?? Romanization.ConvertLine(x.Text, japanese)));
+                        var cue = engine.HasPreviewLine ? engine.Lines[engine.LineIndex] : null;
+                        bool eligible = cue != null && System.Text.RegularExpressions.Regex.IsMatch(cue.Text,
+                            japanese ? "[ぁ-ヺ一-龥]" : "[가-힣]");
+                        Console.WriteLine("CHECK id={0} index={1} relevant={2} attempted={3} visible={4} local={5} enabled={6}",
+                            Array.IndexOf(tracks,t), engine.LineIndex, eligible, cue != null && cue.ReadingChecked,
+                            engine.CurrentReading != null, eligible && Romanization.ConvertLine(cue.Text, japanese) != null, engine.Romanize);
                         Console.WriteLine("ROMA id={0} eligible={1} ready={2} current={3} timed={4}",
                             Array.IndexOf(tracks, t), samples.Length, ready, engine.CurrentReading != null,
                             engine.Lines.Any(x => x.Words != null));

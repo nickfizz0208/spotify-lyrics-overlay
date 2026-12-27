@@ -338,6 +338,7 @@ internal static partial class OverlayUpdateTests
         Assert(Romanization.ReadKana("がっこう キャット コーヒー") == "gakkou kyatto koohii", "kana clusters, stops and long vowels");
         Assert(Romanization.ConvertLine("안녕하세요", false) == "annyeonghaseyo" &&
             Romanization.ConvertLine("한국어 같이 좋아", false) == "hangugeo gachi joa", "Korean liaison and palatalization");
+        Assert(Romanization.ConvertLine("많아 싫어", false) == "mana sireo", "weak h before vowels");
         Assert(Romanization.ConvertLine("오늘 Love", false) == "oneul Love", "keep mixed English");
         Assert(Romanization.ConvertLine("晴天", false) == null && Romanization.ConvertLine("English", true) == null,
             "no duplicate text on Chinese or English cues");
@@ -351,11 +352,28 @@ internal static partial class OverlayUpdateTests
         SyncedLyrics.AttachReadings(cues, SyncedLyrics.Parse("[00:01.15]neko\n[00:03.50]tori\n[00:05]ame"));
         cues[0].Chinese = "貓";
         var other = SyncedLyrics.Parse("[00:01]ねこ！\n[00:03]とり\n[00:05]くも");
+        other[0].ReadingChecked = true;
+        other[0].Reading = "estimate";
+        SyncedLyrics.FillExtras(other, cues, false);
+        Assert(other[0].Reading == "neko" && !other[0].ReadingChecked && other[0].Chinese == null,
+            "a source reading replaces an estimate independently of translation");
         SyncedLyrics.FillExtras(other, cues);
         Assert(other[0].Reading == "neko" && other[0].Chinese == "貓" && cues[1].Reading == null &&
             other[2].Reading == null, "share readings and translations only on matching cues");
         RunWindowsForms(async delegate
         {
+            var practice = SyncedLyrics.Parse("[00:00]안녕하세요\n[00:04]キャット\n[00:08]電車が走る\n[00:12]English");
+            var reader = new SyncedLyrics((track, token) => practice, key => null) { Romanize = true };
+            var start = DateTimeOffset.UtcNow;
+            await reader.ApplyTrack(Sample("Practice", 1, start));
+            for (int wait = 0; wait < 100 && practice[1].Reading == null; wait++) await Task.Delay(20);
+            Assert(reader.CurrentReading == "annyeonghaseyo" && practice[1].Reading != null, "precompute next line locally");
+            reader.Tick(start.AddSeconds(8));
+            for (int wait = 0; wait < 100 && practice[2].Reading == null; wait++) await Task.Delay(20);
+            Assert(reader.CurrentReading != null || Romanization.ConvertLine(practice[2].Text, true) == null,
+                "Japanese analysis is usable on the background thread when supported");
+            reader.Tick(start.AddSeconds(12));
+            Assert(reader.CurrentReading == null, "English rows clear the preceding reading");
             var rows = SyncedLyrics.Parse("[00:00]街の灯りが揺れる\n[00:04]夜風が頬をなでる\n[00:10]遠くで電車が走る");
             rows[1].Chinese = "晚風輕拂臉頰";
             var engine = new SyncedLyrics((track, token) => rows, key => null);

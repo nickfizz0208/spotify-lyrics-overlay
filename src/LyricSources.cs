@@ -320,7 +320,8 @@ internal sealed partial class SyncedLyrics
         if (readings == null || !lines.Any(x => ContainsKana(x.Text) || Regex.IsMatch(x.Text, "[가-힣]"))) return;
         foreach (var line in lines)
         {
-            int i = Nearest(readings, line.Seconds);
+            int i = FindLine(readings, line.Seconds);
+            if (i + 1 < readings.Count && (i < 0 || readings[i+1].Seconds - line.Seconds < line.Seconds - readings[i].Seconds)) i++;
             if (i < 0 || Math.Abs(readings[i].Seconds - line.Seconds) > 0.35) continue;
             string value = readings[i].Text.Trim();
             if (value.Length > 0 && value.Length <= 1024 && Regex.IsMatch(value, "[a-zA-Z]") &&
@@ -530,6 +531,7 @@ internal sealed partial class SyncedLyrics
         }, variant);
         // The translation search may already have visited NetEase.
         MatchTiming(rows, netease);
+        FillExtras(rows, netease, Translation != OriginalOnly);
         return rows;
     }
 

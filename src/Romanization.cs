@@ -33,6 +33,8 @@ internal static class Romanization
                 {
                     carry = Link[tail];
                     end = Final[Remain[tail]];
+                    // Before a vowel, the h drops and the remaining consonant links.
+                    if (tail == 6 || tail == 15) { carry = tail == 6 ? 2 : 5; end = "_"; }
                     if (following / 28 % 21 == 20 && (tail == 7 || tail == 25))
                         carry = tail == 7 ? 12 : 14;
                 }
@@ -116,13 +118,14 @@ internal static class Romanization
         var parts = new List<string>();
         foreach (var word in words)
         {
-            var reading = word.YomiText;
+            var reading = Regex.IsMatch(word.DisplayText, "[A-Za-z]") && !Han(word.DisplayText)
+                ? word.DisplayText : word.YomiText;
             if (string.IsNullOrEmpty(reading)) reading = word.DisplayText;
             if (word.DisplayText == "は") reading = "わ";
             if (word.DisplayText == "へ") reading = "え";
             parts.Add(ReadKana(reading));
         }
-        return string.Join(" ", parts).Trim();
+        return Regex.Replace(string.Join(" ", parts), @"\s+", " ").Trim();
     }
 
     private static bool Han(string text) { return Regex.IsMatch(text, @"[\u3400-\u9fff]"); }
@@ -136,6 +139,7 @@ internal static class Romanization
         string result = korean ? Korean(input) : input;
         if (kana || japanese && Han(input))
         {
+            string fallback = result;
             try { result = Japanese(result); }
             catch (Exception error)
             {
@@ -143,7 +147,7 @@ internal static class Romanization
                     error is InvalidOperationException || error is NotSupportedException || error is TypeLoadException ||
                     error is UnauthorizedAccessException || error is System.IO.FileNotFoundException)) throw;
             }
-            if (string.IsNullOrWhiteSpace(result) || Regex.IsMatch(result, @"[ぁ-ヺ]")) result = ReadKana(input);
+            if (string.IsNullOrWhiteSpace(result) || Regex.IsMatch(result, @"[ぁ-ヺ]")) result = ReadKana(fallback);
         }
         return Han(result) || string.IsNullOrWhiteSpace(result) || result == input ? null : result;
     }
@@ -169,7 +173,11 @@ internal sealed partial class SyncedLyrics
             var row = rows[i];
             if (row.ReadingChecked || row.Reading != null) continue;
             row.ReadingChecked = true;
-            try { row.Reading = await Task.Run(() => Romanization.ConvertLine(row.Text, japanese)); }
+            try
+            {
+                var generated = await Task.Run(() => Romanization.ConvertLine(row.Text, japanese));
+                if (row.Reading == null) row.Reading = generated;
+            }
             catch (Exception e) { System.Diagnostics.Debug.WriteLine(e.GetType().Name); }
             if (stopped || !Romanize || Lines != rows) return;
             if (index == i && row.Reading != null && Changed != null) Changed();
