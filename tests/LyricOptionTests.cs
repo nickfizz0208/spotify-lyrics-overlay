@@ -373,10 +373,10 @@ internal static partial class OverlayUpdateTests
         Assert(SyncedLyrics.SongKey("Four Seasons", "Taeyeon") == SyncedLyrics.SongKey("사계", "태연") &&
             SyncedLyrics.CatalogTitle("Gurenge", "LiSA") == "紅蓮華", "Korean and Japanese recording aliases");
         Assert(Romanization.ConvertLine("놓는 같이 닫히다", false) == "nonneun gachi dachida", "Korean nasalization and palatalized h");
-        var plain = SyncedLyrics.Parse("[00:01]go, tomorrow now")[0];
-        var beats = KaraokeMask.Estimate(plain, 3);
+        var spoken = SyncedLyrics.Parse("[00:01]go, tomorrow now")[0];
+        var beats = KaraokeMask.Estimate(spoken, 3);
         Assert(beats.Length == 3 && beats[0].End < beats[1].Start &&
-            beats[1].End - beats[1].Start > beats[0].End - beats[0].Start && plain.Words == null,
+            beats[1].End - beats[1].Start > beats[0].End - beats[0].Start && spoken.Words == null,
             "English estimates use syllables and pauses without caching synthetic words");
         Assert(KaraokeMask.Estimate(SyncedLyrics.Parse("[00:01]きょう")[0], 3).Length == 2,
             "keep Japanese contracted sounds together");
