@@ -202,7 +202,7 @@ internal sealed partial class SyncedLyrics
     }
 
     // Only augment identical cues. Never wait for a slower catalog for extras.
-    internal static void FillExtras(List<Line> rows, List<Line> source)
+    internal static void FillExtras(List<Line> rows, List<Line> source, bool translations = true)
     {
         if (rows == null || source == null || rows == source) return;
         foreach (var row in rows)
@@ -215,7 +215,7 @@ internal sealed partial class SyncedLyrics
             if (other.Chinese == null && other.Reading == null) continue;
             string key = Compact(row.Text);
             if (key.Length == 0 || key != Compact(other.Text)) continue;
-            if (row.Chinese == null) row.Chinese = other.Chinese;
+            if (translations && row.Chinese == null) row.Chinese = other.Chinese;
             if (row.Reading == null && !other.ReadingChecked) row.Reading = other.Reading;
         }
     }
@@ -223,7 +223,6 @@ internal sealed partial class SyncedLyrics
     internal static void MatchTiming(List<Line> lines, List<Line> timed)
     {
         if (lines == null || timed == null || lines == timed) return;
-        FillExtras(lines, timed);
         foreach (Line line in timed)
             if (line.Words != null) AttachMatchedWords(lines, line.Seconds, line.Text, line.Words);
         // Providers split phrases differently: "Baby" + "Got me looking so crazy" in

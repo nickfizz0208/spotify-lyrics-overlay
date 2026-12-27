@@ -372,6 +372,7 @@ internal static partial class OverlayUpdateTests
                     var settings = menu.SettingItems.ToArray();
                     var roman = settings.Single(x => x.Text == "日韓羅馬拼音");
                     Assert(!engine.Romanize && engine.CurrentReading == null, "romanization defaults off");
+                    engine.Translation = SyncedLyrics.ExistingTranslation;
                     rows[1].Reading = "yokaze ga hoho o naderu";
                     roman.PerformClick();
                     Assert(engine.CurrentReading == rows[1].Reading && engine.CurrentTranslation == rows[1].Chinese,
@@ -380,7 +381,6 @@ internal static partial class OverlayUpdateTests
                         Assert(three != null, "render original with reading and translation");
                     engine.Translation = SyncedLyrics.OriginalOnly;
                     Assert(engine.CurrentReading != null && engine.CurrentTranslation == null, "reading works independently");
-                    engine.Translation = SyncedLyrics.ExistingTranslation;
                     roman.PerformClick();
                     Assert(!engine.Romanize && engine.CurrentReading == null && engine.Lines == rows, "hide reading in place");
                     var karaoke = settings.Single(x => x.Text == "KTV 逐字高亮");

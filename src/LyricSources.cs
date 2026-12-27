@@ -472,7 +472,7 @@ internal sealed partial class SyncedLyrics
                 if (netease.Status == TaskStatus.RanToCompletion) MatchTiming(selected, netease.Result);
                 foreach (int id in AutomaticOrder)
                     if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion)
-                        FillExtras(selected, jobs[id].Result);
+                        FillExtras(selected, jobs[id].Result, translation != OriginalOnly);
                 return selected;
             }
             finally
