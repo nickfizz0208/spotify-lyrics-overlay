@@ -40,6 +40,16 @@ internal static class Romanization
                     if (following / 28 % 21 == 20 && (tail == 7 || tail == 25))
                         carry = tail == 7 ? 12 : 14;
                 }
+                else if ((tail == 27 || tail == 6 || tail == 15) && next == 9)
+                {
+                    end = Final[Remain[tail]];
+                    carry = 10;
+                }
+                else if (tail == 27 && next == 2) end = "n";
+                else if (tail == 7 && next == 18 && following / 28 % 21 == 20)
+                {
+                    end = "_"; carry = 14;
+                }
                 else if ((tail == 27 || tail == 6 || tail == 15) && (next == 0 || next == 3 || next == 12))
                 {
                     carry = next == 0 ? 15 : next == 3 ? 16 : 14;
@@ -116,15 +126,23 @@ internal static class Romanization
 
     private static string Japanese(string text)
     {
+        // Only resolve ambiguous readings when the adjacent inflection is known.
+        text = text.Replace("明日も", "あしたも").Replace("今日も", "きょうも")
+            .Replace("生きる", "いきる").Replace("生まれ", "うまれ")
+            .Replace("人気者", "にんきもの");
         var words = Windows.Globalization.JapanesePhoneticAnalyzer.GetWords(text, false);
         var parts = new List<string>();
-        foreach (var word in words)
+        for (int i = 0; i < words.Count; i++)
         {
+            var word = words[i];
             var reading = Regex.IsMatch(word.DisplayText, "[A-Za-z]") && !Han(word.DisplayText)
                 ? word.DisplayText : word.YomiText;
             if (string.IsNullOrEmpty(reading)) reading = word.DisplayText;
-            if (word.DisplayText == "は") reading = "わ";
-            if (word.DisplayText == "へ") reading = "え";
+            if (i > 0 && Regex.IsMatch(words[i-1].DisplayText, @"[\p{L}\p{N}]$"))
+            {
+                if (word.DisplayText == "は") reading = "わ";
+                if (word.DisplayText == "へ") reading = "え";
+            }
             parts.Add(ReadKana(reading));
         }
         return Regex.Replace(string.Join(" ", parts), @"\s+", " ").Trim();
@@ -142,6 +160,7 @@ internal static class Romanization
         if (kana || japanese && Han(input))
         {
             string fallback = result;
+            if (!Han(result) && !Regex.IsMatch(result, "[はへ]")) return ReadKana(result);
             try { result = Japanese(result); }
             catch (Exception error)
             {
@@ -190,27 +209,36 @@ internal sealed partial class SyncedLyrics
         return completion.Task;
     }
 
+    // At most one request per overlay. Re-evaluate the live cue on completion
+    // instead of processing stale look-ahead work after a seek or track change.
+    private bool readingBusy;
     internal async void PrepareReading()
     {
-        if (!Romanize || !HasPreviewLine || stopped) return;
-        var rows = Lines;
-        bool japanese = japaneseSong;
-        int first = index;
-        for (int i = first; i < rows.Count && i <= first + 1; i++)
+        if (readingBusy || !Romanize || !HasPreviewLine || stopped) return;
+        readingBusy = true;
+        try
         {
-            var row = rows[i];
-            if (row.ReadingChecked || row.Reading != null) continue;
-            row.ReadingChecked = true;
-            try
+            while (Romanize && HasPreviewLine && !stopped)
             {
-                var pending = BackgroundReading(row.Text, japanese);
-                if (pending == null) { row.ReadingChecked = false; return; }
-                var generated = await pending;
-                if (row.Reading == null) row.Reading = generated;
+                var rows = Lines;
+                int i = index;
+                while (i < rows.Count && i <= index + 1 &&
+                    (rows[i].ReadingChecked || rows[i].Reading != null)) i++;
+                if (i >= rows.Count || i > index + 1) return;
+                var row = rows[i];
+                var pending = BackgroundReading(row.Text, japaneseSong);
+                if (pending == null) { await Task.Delay(50); continue; }
+                row.ReadingChecked = true;
+                try
+                {
+                    var generated = await pending;
+                    if (row.Reading == null) row.Reading = generated;
+                }
+                catch (Exception e) { System.Diagnostics.Debug.WriteLine(e.GetType().Name); }
+                if (!stopped && Romanize && Lines == rows && index == i && row.Reading != null && Changed != null)
+                    Changed();
             }
-            catch (Exception e) { System.Diagnostics.Debug.WriteLine(e.GetType().Name); }
-            if (stopped || !Romanize || Lines != rows) return;
-            if (index == i && row.Reading != null && Changed != null) Changed();
         }
+        finally { readingBusy = false; }
     }
 }

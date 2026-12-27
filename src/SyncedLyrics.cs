@@ -734,6 +734,12 @@ internal sealed partial class SyncedLyrics
         key = Regex.Replace(key, @"\b(?:opening|op) (?:theme|ver|version)$", "op");
         key = Regex.Replace(key, @"\b(?:ending|ed) (?:theme|ver|version)$", "ed");
         key = Regex.Replace(key, @"\bfull (?:ver|version|size)$", "full");
+        if (lead == "taeyeon" && (key == "four seasons" || key == "사계 four seasons")) return "사계";
+        if (lead == "iu" && key == "through the night") return "밤편지";
+        if (lead == "bts" && key == "spring day") return "봄날";
+        if (lead == "lisa" && key == "gurenge") return NormalizeMetadata("紅蓮華");
+        if (lead == "lisa" && key == "homura") return "炎";
+        if (lead == "king gnu" && key == "hakujitsu") return "白日";
         if (lead == "yoasobi")
         {
             if (key == "idol" || key == "aidoru" || key == "あいどる") return "アイドル";
@@ -763,14 +769,38 @@ internal sealed partial class SyncedLyrics
         string clean = SearchTitle(title);
         string key = SongKey(clean, artist);
         if (NameScript(key) == "Latin" || key == NormalizeMetadata(clean)) return clean;
-        foreach (var original in new[] { "夜に駆ける", "新宝島", "怪獣", "感電", "馬と鹿" })
+        foreach (var original in new[] { "夜に駆ける", "新宝島", "怪獣", "感電", "馬と鹿", "紅蓮華" })
             if (key == NormalizeMetadata(original)) return original;
         return key;
     }
 
+    private static readonly Dictionary<string,string> LocalNames = new Dictionary<string,string> {
+        { "kenshi yonezu", "米津玄師" }, { "hikaru utada", "宇多田ヒカル" },
+        { "sakanaction", "サカナクション" }, { "fujii kaze", "藤井風" },
+        { "sheena ringo", "椎名林檎" }, { "aimyon", "あいみょん" },
+        { "yorushika", "ヨルシカ" }, { "radwimps", "ラッドウィンプス" },
+        { "taeyeon", "태연" }, { "iu", "아이유" }, { "bts", "방탄소년단" },
+        { "blackpink", "블랙핑크" }, { "newjeans", "뉴진스" }, { "twice", "트와이스" },
+        { "aespa", "에스파" }, { "ive", "아이브" }, { "red velvet", "레드벨벳" },
+        { "le sserafim", "르세라핌" }, { "seventeen", "세븐틴" }, { "stray kids", "스트레이 키즈" }
+    };
+
+    private static string LocalArtist(string key)
+    {
+        string value;
+        return LocalNames.TryGetValue(key, out value) ? value : null;
+    }
+
+    private static readonly Dictionary<string,string> NameKeys =
+        LocalNames.ToDictionary(x => NormalizeMetadata(x.Value), x => x.Key);
+
     private static string ArtistKey(string value)
     {
         string name = NormalizeMetadata(value);
+        string canonical;
+        if (NameKeys.TryGetValue(name, out canonical)) return canonical;
+        if (name == "kaze fujii") return "fujii kaze";
+        if (name == "ringo sheena" || name == "shiina ringo") return "sheena ringo";
         if (name == "魚韻" || name == "鱼韵" || name == "サカナクション") return "sakanaction";
         if (name == "米津玄師" || name == "米津玄师" || name == "yonezu kenshi") return "kenshi yonezu";
         if (name == "宇多田ヒカル" || name == "utada hikaru") return "hikaru utada";
@@ -780,7 +810,9 @@ internal sealed partial class SyncedLyrics
     private static bool JapaneseArtist(string artist)
     {
         string key = ArtistKey(ArtistSeparator.Split(artist ?? "")[0]);
-        return key == "yoasobi" || key == "kenshi yonezu" || key == "sakanaction" || key == "hikaru utada";
+        string local = LocalArtist(key);
+        return key == "yoasobi" || key == "king gnu" ||
+            (local != null && (ContainsKana(local) || ContainsHan(local)));
     }
 
     private static bool SpecificAlbum(string album, string title)

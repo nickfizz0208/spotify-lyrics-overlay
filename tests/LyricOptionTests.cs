@@ -363,6 +363,23 @@ internal static partial class OverlayUpdateTests
             syncedLyrics = "[00:01]start\n[00:45]middle\n[01:30]finish" };
         Assert(SyncedLyrics.BestLyrics(new[] { partialSong, completeSong }, "Demo", "A & B", "", 100).Count == 3,
             "prefer complete lyrics among equally close recordings");
+        var sparse = SyncedLyrics.Parse("[00:01]one\n[00:02]two\n[00:03]three\n[00:04]four");
+        var rich = SyncedLyrics.Parse("[00:01]one\n[00:02]two\n[00:03]three\n[00:04]four");
+        sparse[0].Chinese = "一";
+        rich[1].Chinese = "二"; rich[2].Chinese = "三"; rich[3].Chinese = "四";
+        var selected = SyncedLyrics.FastSelection(SyncedLyrics.ExistingTranslation, CancellationToken.None,
+            (id, ct) => id == SyncedLyrics.Kugou ? sparse : id == SyncedLyrics.NetEase ? rich : null, (id, rowsFound) => {});
+        Assert(selected == rich && SyncedLyrics.TranslationShare(selected) == 1, "rank by coverage and fill complementary translations");
+        Assert(SyncedLyrics.SongKey("Four Seasons", "Taeyeon") == SyncedLyrics.SongKey("사계", "태연") &&
+            SyncedLyrics.CatalogTitle("Gurenge", "LiSA") == "紅蓮華", "Korean and Japanese recording aliases");
+        Assert(Romanization.ConvertLine("놓는 같이 닫히다", false) == "nonneun gachi dachida", "Korean nasalization and palatalized h");
+        var plain = SyncedLyrics.Parse("[00:01]go, tomorrow now")[0];
+        var beats = KaraokeMask.Estimate(plain, 3);
+        Assert(beats.Length == 3 && beats[0].End < beats[1].Start &&
+            beats[1].End - beats[1].Start > beats[0].End - beats[0].Start && plain.Words == null,
+            "English estimates use syllables and pauses without caching synthetic words");
+        Assert(KaraokeMask.Estimate(SyncedLyrics.Parse("[00:01]きょう")[0], 3).Length == 2,
+            "keep Japanese contracted sounds together");
         var rapid = SyncedLyrics.Parse("[00:01.00]あ\n[00:01.20]い\n[00:01.40]う");
         SyncedLyrics.AttachReadings(rapid, SyncedLyrics.Parse("[00:01.19]i"));
         SyncedLyrics.AttachTranslations(rapid, SyncedLyrics.Parse("[00:01.19]中間"));
