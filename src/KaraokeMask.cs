@@ -11,6 +11,9 @@ internal sealed class KaraokeMask
 {
     internal readonly SyncedLyrics.Line Line;
     private readonly Band[] bands;
+    private KaraokeMask readingMask;
+    internal bool HasReading { get { return readingMask != null; } }
+    private int color = 0xffffff;
     private readonly double end;
     private readonly float[] advances;
     private readonly SyncedLyrics.Word[] parts;
@@ -29,7 +32,7 @@ internal sealed class KaraokeMask
         get
         {
             foreach (var band in bands) if (band.HasInk && band.Edge < band.Last + Feather) return false;
-            return true;
+            return readingMask == null || readingMask.Complete;
         }
     }
 
@@ -82,6 +85,19 @@ internal sealed class KaraokeMask
         if (!mask.Capture(frame)) return;
         frame.Tag = mask;
         mask.Advance(frame, position);
+    }
+
+    // Reading text has its own wrap widths, but follows the same timed fraction.
+    internal void AttachReading(Bitmap frame, Rectangle[] areas, string text, int[] breaks,
+        Graphics measure, Font font, double position, int rgb)
+    {
+        if (areas.Length == 0) return;
+        float[] starts = RowStarts(text, breaks, areas.Length, measure, font);
+        if (starts == null) return;
+        var layer = new KaraokeMask(areas, starts, Line, end, null, null) { color = rgb };
+        if (!layer.Capture(frame)) return;
+        readingMask = layer;
+        layer.Sweep(frame, Fraction(position));
     }
 
     private static StringFormat Typographic()
@@ -240,6 +256,13 @@ internal sealed class KaraokeMask
     internal bool Advance(Bitmap frame, double position)
     {
         double progress = Fraction(position);
+        bool updated = Sweep(frame, progress);
+        if (readingMask != null) updated |= readingMask.Sweep(frame, progress);
+        return updated;
+    }
+
+    private bool Sweep(Bitmap frame, double progress)
+    {
         bool changed = false;
         foreach (var band in bands)
             if (band.HasInk) changed |= Advance(frame, band, (progress - band.Start) / band.Span);
@@ -271,7 +294,8 @@ internal sealed class KaraokeMask
                     int value = band.Coverage[y * width + x];
                     if (value == 0) continue;
                     uint* dst = (uint*)((byte*)bits.Scan0 + y * bits.Stride);
-                    dst[x - left] = (uint)((alpha * value + 127) / 255) * 0x01010101u;
+                    uint pixel = (uint)((alpha * value + 127) / 255) * 0x01010101u;
+                    dst[x - left] = color == 0xffffff ? pixel : LyricsFrame.Tint(pixel, color);
                 }
             }
         }

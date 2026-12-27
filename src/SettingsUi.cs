@@ -608,6 +608,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 blocks.Add(preview);
                 var appearance = SettingsCard(menu.Appearance.Items);
                 AddTheme(appearance, "");
+                AddPresentation(appearance, "");
                 blocks.Add(appearance);
                 break;
             case 1:
@@ -685,7 +686,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
         bool lockResult = "鎖定字幕編輯".Contains(query) || "遊戲模式".Contains(query);
-        bool themeResult = "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
+        bool themeResult = DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
         bool shortcutResult = "快捷鍵".Contains(query);
         var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !themeResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
         if (found.Count > 0) blocks.Add(SettingsCard(found));
@@ -693,6 +694,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             var theme = new Card();
             AddTheme(theme, query);
+            AddPresentation(theme, query);
             blocks.Add(theme);
         }
         if (lockResult) blocks.Add(LockCard());
@@ -799,6 +801,35 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         return !item.HasDropDownItems && (item.CheckOnClick || item.Text == "自動檢查更新" || item.Text == "開機自動啟動");
     }
 
+    private static readonly string[] DisplayNames = { "拼音大小", "拼音顏色", "拼音不透明度",
+        "譯文大小", "譯文顏色", "譯文不透明度", "切換動畫", "間奏倒數", "拼音同步高亮" };
+
+    private void AddPresentation(Card card, string query)
+    {
+        string[] sizes = { "65%", "78%", "92%" };
+        string[] colors = { "跟隨原文", "淺藍", "暖黃", "淡粉" };
+        string[] alpha = { "87%", "69%", "50%" };
+        string[] toggle = { "關閉", "開啟" };
+        string[][] options = { sizes, colors, alpha, sizes, colors, alpha,
+            new[] { "快速", "標準", "柔和" }, toggle, toggle };
+        for (int i = 0; i < DisplayNames.Length; i++)
+        {
+            int slot = i;
+            if (!DisplayNames[i].Contains(query)) continue;
+            string hint = i == 7 ? "長間奏結束前三秒顯示圓點" : i == 8 ? "跟隨原文高亮進度，依拼音寬度估算" :
+                i == 2 || i == 5 ? "再套用整體歌詞透明度" : null;
+            card.AddRow(new Row(DisplayNames[i], hint, new Segmented(options[i], lyrics.Presentation[i], choice =>
+            {
+                if (lyrics.Presentation[slot] == choice) return choice;
+                RememberAppearance();
+                lyrics.Presentation[slot] = choice;
+                overlay.RefreshPresentation();
+                if (preview != null) preview.Invalidate();
+                return choice;
+            })));
+        }
+    }
+
     private void AddPriority(Card card)
     {
         var order = lyrics.SourceOrder;
@@ -823,12 +854,14 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         var selected = menu.Appearance.Items.SelectMany(item => item.DropDownItems.OfType<ToolStripMenuItem>())
             .Where(choice => choice.Checked).ToArray();
+        var presentation = (int[])lyrics.Presentation.Clone();
         var text = overlay.CustomText;
         var outline = overlay.Caption.Outline;
         var back = overlay.Caption.Back;
         int theme = UiTheme.Rgb, opacity = UiTheme.Opacity, blurLevel = UiTheme.Blur;
         return delegate
         {
+            presentation.CopyTo(lyrics.Presentation, 0);
             UiTheme.Rgb = theme;
             UiTheme.Opacity = opacity;
             UiTheme.Blur = blurLevel;
@@ -837,6 +870,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             overlay.ApplyInk(1, outline);
             overlay.ApplyInk(2, back);
             foreach (var choice in selected) if (!choice.Checked) choice.PerformClick();
+            overlay.RefreshPresentation();
             menu.Invalidate();
         };
     }

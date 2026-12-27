@@ -287,14 +287,26 @@ internal sealed partial class SyncedLyrics
             var lines = new List<Line>();
             foreach (var row in stored.Lines)
             {
-                if (row.T == null || row.O <= 0) return null;
+                if (row == null || row.T == null || row.O < 1 || row.O > Kugou ||
+                    double.IsNaN(row.S) || double.IsInfinity(row.S) ||
+                    (lines.Count > 0 && row.S < lines[lines.Count - 1].Seconds)) return null;
                 var line = new Line { Seconds = row.S, Text = row.T, Chinese = row.C, Reading = row.R, Source = row.O };
                 if (row.W != null && row.W.Length > 0 && row.W.Length % 3 == 0)
                 {
                     line.Words = new Word[row.W.Length / 3];
                     for (int i = 0; i < line.Words.Length; i++)
                         line.Words[i] = new Word { Start = row.W[3 * i], End = row.W[3 * i + 1], Until = (int)row.W[3 * i + 2] };
-                    if (line.Words.Last().Until != line.Text.Length) line.Words = null;
+                    int last = 0;
+                    double start = double.NegativeInfinity;
+                    foreach (var part in line.Words)
+                    {
+                        if (double.IsNaN(part.Start) || double.IsInfinity(part.Start) ||
+                            double.IsNaN(part.End) || double.IsInfinity(part.End) ||
+                            part.Start < start || part.Until <= last || part.Until > line.Text.Length) return null;
+                        start = part.Start;
+                        last = part.Until;
+                    }
+                    if (last != line.Text.Length) return null;
                 }
                 lines.Add(line);
             }
@@ -305,6 +317,8 @@ internal sealed partial class SyncedLyrics
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
         catch (InvalidDataException) { return null; }
+        catch (FormatException) { return null; }
+        catch (OverflowException) { return null; }
         catch (ArgumentException) { return null; }
         catch (InvalidOperationException) { return null; }
     }
@@ -347,6 +361,17 @@ internal sealed partial class SyncedLyrics
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         catch (InvalidOperationException) { }
+    }
+
+    internal static void MaintainCache(string root)
+    {
+        try
+        {
+            var folder = Path.Combine(root, "Cache");
+            if (Directory.Exists(folder)) PruneStored(folder);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static void PruneStored(string folder)

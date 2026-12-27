@@ -19,6 +19,10 @@ internal static class Romanization
 
     private static string Korean(string text)
     {
+        // Keep normal Korean spacing. Recover common joins in unspaced cues.
+        text = Regex.Replace(text, "(나는|너는|내가|네가|우리의|너를|나를|오늘은|지금은)(?=[가-힣]{2})", "$1 ");
+        text = Regex.Replace(text, "(?<=[가-힣])(?=사랑해|보고싶어|괜찮아|기억해)", " ");
+        text = text.Replace("보고싶어", "보고 싶어");
         var result = new StringBuilder();
         int carry = -1;
         for (int i = 0; i < text.Length; i++)
@@ -152,6 +156,12 @@ internal static class Romanization
 
     internal static string OfflineJapanese(string text)
     {
+        // Apply productive counter, time and particle contexts before longest matching.
+        text = Regex.Replace(text, @"(?<=[0-9一二三四五六七八九十])時(?=半|頃|間|に|から|まで|$)", "じ");
+        text = Regex.Replace(text, @"何(?=時|度|回|年|分|人|で|だ)", "なん");
+        text = Regex.Replace(text, @"(?<![一-鿿])行(?=く|きたい|こう)", "い");
+        text = text.Replace("人気者", "にんきもの").Replace("一日中", "いちにちじゅう")
+            .Replace("大人", "おとな").Replace("明日も", "あした も");
         var map = Readings.Value;
         var kana = new StringBuilder();
         bool afterWord = false;
@@ -176,11 +186,15 @@ internal static class Romanization
                 i += length;
                 continue;
             }
-            if (afterWord && kana[kana.Length - 1] != 'っ' && (c == 'は' || c == 'へ' || c == 'を' || c == 'が'))
+            if (afterWord && kana[kana.Length - 1] != 'っ' && "はへをがにともの".IndexOf(c) >= 0)
             {
                 kana.Append(' ').Append(c == 'は' ? 'わ' : c == 'へ' ? 'え' : c);
             }
-            else kana.Append(c);
+            else
+            {
+                if (c == 'を' && kana.Length > 0 && kana[kana.Length - 1] != ' ') kana.Append(' ');
+                kana.Append(c);
+            }
             afterWord = false;
             i++;
         }
@@ -291,9 +305,9 @@ internal sealed partial class SyncedLyrics
             {
                 var rows = Lines;
                 int i = index;
-                while (i < rows.Count && i <= index + 1 &&
+                while (i < rows.Count && i <= index + 5 &&
                     (rows[i].ReadingChecked || rows[i].Reading != null)) i++;
-                if (i >= rows.Count || i > index + 1) return;
+                if (i >= rows.Count || i > index + 5) return;
                 var row = rows[i];
                 var pending = BackgroundReading(row.Text, japaneseSong);
                 if (pending == null) { await Task.Delay(50); continue; }

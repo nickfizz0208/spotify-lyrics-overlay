@@ -381,6 +381,24 @@ internal static partial class OverlayUpdateTests
             SyncedLyrics.SongKey("불티 (Live)", "태연") != SyncedLyrics.SongKey("Spark", "TAEYEON") &&
             SyncedLyrics.SongKey("Spark", "태연 (Cover Band)") != SyncedLyrics.SongKey("불티", "태연"),
             "recognize bilingual artist credits without ignoring conflicting credits or edits");
+        var rests = SyncedLyrics.Parse("[00:00]start\n[00:25]end");
+        Assert(SyncedLyrics.CountIn(rests, 1, 22.4, 40) == 3 && SyncedLyrics.CountIn(rests, 1, 24.2, 40) == 1 &&
+            SyncedLyrics.CountIn(rests, 1, 12, 40) == 0, "count only the last three seconds of a long break");
+        var repeated = SyncedLyrics.Parse("[00:01]repeat\n[00:03]repeat\n[00:06]repeat");
+        foreach (var cue in repeated) cue.Source = 1;
+        repeated[0].Chinese = "重複";
+        repeated[1].Chinese = "另一種說法";
+        Assert(!SyncedLyrics.FillRepeated(repeated) && repeated[2].Chinese == null, "do not guess conflicting translations");
+        repeated[1].Chinese = null;
+        Assert(SyncedLyrics.FillRepeated(repeated) && repeated[2].Chinese == "重複", "reuse consistent translations");
+        Assert(Romanization.ConvertLine("너를사랑해", false) == "neoreul saranghae", "split Korean phrases");
+        var smoothClock = new SpotifyTimeline();
+        var epoch = DateTimeOffset.UtcNow;
+        smoothClock.Accept(Sample("smooth", 10, epoch), epoch);
+        var corrected = Sample("smooth", 11.12, epoch.AddSeconds(1));
+        smoothClock.Accept(corrected, epoch.AddSeconds(1));
+        Assert(Math.Abs(corrected.PositionAt(epoch.AddSeconds(1)) - 11) < 0.001 &&
+            Math.Abs(corrected.PositionAt(epoch.AddSeconds(1.5)) - 11.62) < 0.001, "ease drift then converge");
         var fastCue = SyncedLyrics.Parse("[00:01]あした");
         var lateCue = SyncedLyrics.Parse("[00:01.05]あした");
         lateCue[0].Reading = "ashita";
@@ -439,6 +457,24 @@ internal static partial class OverlayUpdateTests
             other[2].Reading == null, "share readings and translations only on matching cues");
         RunWindowsForms(async delegate
         {
+            var switching = new SyncedLyrics((track, token) => SyncedLyrics.Parse("[00:00]Test cue"), key => null);
+            using (var overlay = new Overlay(new IntPtr(1), new string[0], switching))
+            {
+                overlay.Show();
+                try
+                {
+                    for (int n = 0; n < 100; n++)
+                    {
+                        var snapshotTime = DateTimeOffset.UtcNow;
+                        await switching.ApplyTrack(Sample("Switch " + n, 0.1, snapshotTime));
+                        if (n % 10 == 0) await Task.Delay(16);
+                    }
+                    await Task.Delay(350);
+                    Assert(switching.Title == "Switch 99" && switching.HasLyrics && switching.LineIndex == 0,
+                        "100 rapid track changes leave the final recording visible");
+                }
+                finally { overlay.Close(); }
+            }
             var practice = SyncedLyrics.Parse("[00:00]안녕하세요\n[00:04]キャット\n[00:08]電車が走る\n[00:12]English");
             var reader = new SyncedLyrics((track, token) => practice, key => null) { Romanize = true };
             var start = DateTimeOffset.UtcNow;
@@ -483,7 +519,12 @@ internal static partial class OverlayUpdateTests
                     Assert(engine.CurrentReading != null && engine.CurrentReading == rows[1].Reading && engine.CurrentTranslation == rows[1].Chinese,
                         "show reading and translation without seeking");
                     using (var three = engine.Render(new Size(820, 310), 1))
-                        Assert(three != null, "render original with reading and translation");
+                        {
+                            Assert(three != null, "render original with reading and translation");
+                            var sweep = three.Tag as KaraokeMask;
+                            Assert(sweep != null && sweep.HasReading, "reading and original share a sweep");
+                            Assert(sweep.Advance(three, 9.9) && sweep.Advance(three, 4.1), "reading sweep seeks both ways");
+                        }
                     engine.Translation = SyncedLyrics.OriginalOnly;
                     Assert(engine.CurrentReading != null && engine.CurrentTranslation == null, "reading works independently");
                     roman.PerformClick();

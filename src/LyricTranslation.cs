@@ -97,6 +97,21 @@ internal sealed partial class SyncedLyrics
 
     // Publish each batch back on the UI thread. Keep both the timing list and current
     // line identity stable so an arriving translation cannot restart the transition.
+    internal static bool FillRepeated(List<Line> rows)
+    {
+        bool changed = false;
+        foreach (var group in rows.Where(x => x.Source > 0 && !string.IsNullOrWhiteSpace(x.Text))
+            .GroupBy(x => x.Text.Trim(), StringComparer.Ordinal))
+        {
+            var known = group.Select(x => x.Chinese).Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct().Take(2).ToArray();
+            if (known.Length != 1) continue;
+            foreach (var line in group)
+                if (string.IsNullOrWhiteSpace(line.Chinese)) { line.Chinese = known[0]; changed = true; }
+        }
+        return changed;
+    }
+
     internal async Task TranslateMissing(List<Line> rows, CancellationToken token,
         Func<string[], CancellationToken, string, string[]> translate)
     {
@@ -136,7 +151,7 @@ internal sealed partial class SyncedLyrics
                 if (result == null || result.Length != batch.Length) continue;
                 for (int j = 0; j < batch.Length; j++)
                 {
-                    string text = result[j].Trim();
+                    string text = (result[j] ?? "").Trim();
                     if (text == batch[j] || !ContainsHan(text)) continue;
                     foreach (var line in groups[first + j]) line.Chinese = text;
                 }

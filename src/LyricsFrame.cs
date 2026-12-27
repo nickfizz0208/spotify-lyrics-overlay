@@ -256,7 +256,9 @@ internal static class LyricsFrame
                     alpha = (uint)Math.Max(0, Math.Min(255, (int)alpha + ((int)alpha * 4 - neighbors) / 12));
                     text = alpha * 0x01010101u;
                 }
-                if (alpha != 0) text = Tint(text, ink.At(px, frame));
+                // White glyph masks inherit the main colour. Coloured secondary
+                // glyphs already carry premultiplied RGB, even during a slide.
+                if (alpha != 0 && text == alpha * 0x01010101u) text = Tint(text, ink.At(px, frame));
                 if (alpha == 255 && textOpacity == 100) { row[x] = text; continue; }
                 if (alpha < 255 && stroke && x > 0 && x + 1 < width && y > 0 && y + 1 < height)
                 {
@@ -283,6 +285,21 @@ internal static class LyricsFrame
                 row[x] = text;
             }
         }
+    }
+
+    internal static Bitmap Snapshot(Size size, Bitmap before, Bitmap after, float progress, int direction, bool centered)
+    {
+        var result = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(result))
+        using (var attributes = new ImageAttributes())
+        {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            attributes.SetWrapMode(WrapMode.TileFlipXY);
+            DrawTransition(g, size, before, after, Fit(size, before, 1, true, centered),
+                Fit(size, after, 1, true, centered), progress, direction, true, attributes);
+        }
+        return result;
     }
 
     internal static void DrawTransition(Graphics graphics, Size size, Bitmap before, Bitmap after, Rectangle from,
