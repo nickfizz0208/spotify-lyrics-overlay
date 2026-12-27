@@ -338,6 +338,10 @@ internal static partial class OverlayUpdateTests
         Assert(sync.AcceptTimeline(previous), "accept the initial Spotify track");
         Assert(!sync.AcceptTimeline(null) && !sync.AcceptTimeline(next) && !sync.AcceptTimeline(next),
             "do not look up the new title with the previous song's timeline, even after a transient empty sample");
+        Assert(!sync.HasTrack && sync.Title == "Second" && sync.LineIndex == SyncedLyrics.Intro,
+            "show metadata without binding the previous duration to the new track");
+        using (var titleFrame = sync.Render(new System.Drawing.Size(600, 330), 1f))
+            Assert(titleFrame != null, "paint the new title while the timeline is stale");
         next.Updated = now;
         next.Position = 0;
         next.Duration = 210;
@@ -564,8 +568,12 @@ internal static partial class OverlayUpdateTests
                 Task old = sync.ApplyTrack(Sample("A", 160, now));
                 try
                 {
+                    Assert(sync.LineIndex == SyncedLyrics.Intro && sync.Title == "A" && !sync.HasLyrics,
+                        "metadata is visible synchronously before the first download completes");
                     Assert(await Task.Run(() => started.Wait(3000)), "first request starts on a worker");
                     Task current = sync.ApplyTrack(Sample("B", 1, now.AddMilliseconds(1), 210));
+                    Assert(sync.Title == "B" && sync.LineIndex == SyncedLyrics.Intro,
+                        "consecutive pending tracks immediately replace the title");
                     Assert(await Task.WhenAny(current, Task.Delay(3000)) == current,
                         "the next song does not wait behind a slow previous download");
                     await current;
@@ -590,6 +598,8 @@ internal static partial class OverlayUpdateTests
             await retry.ApplyTrack(Sample("Song", 1, now));
             await retry.ApplyTrack(Sample("Song", 1, now));
             Assert(attempts == 1 && !retry.HasLyrics, "do not repeat missing searches on every poll");
+            retry.Tick(DateTimeOffset.UtcNow.AddSeconds(7));
+            Assert(retry.LineIndex == SyncedLyrics.Hidden, "a missing lyric does not leave a permanent title");
             retry.Resync();
             await retry.ApplyTrack(Sample("Song", 1, now));
             Assert(attempts == 2 && retry.HasLyrics, "manual resync retries a miss without a restart");

@@ -86,7 +86,7 @@ internal static partial class OverlayUpdateTests
                     return kugou;
                 }
                 return netease;
-            }, (id, rows) => { if (id == SyncedLyrics.NetEase && rows == netease) ready.Set(); }, 10);
+            }, (id, rows) => { if (id == SyncedLyrics.NetEase && rows == netease) ready.Set(); });
             Assert(sawBackup && requests == 2 && result == kugou,
                 "slow Kugou allows an early NetEase frame without changing final priority");
         }
@@ -96,9 +96,27 @@ internal static partial class OverlayUpdateTests
         {
             Interlocked.Increment(ref hits);
             if (id == SyncedLyrics.Kugou) return kugou;
-            return originalShown ? qq : null;
-        }, (id, rows) => { if (rows == kugou) originalShown = true; }, 5000);
-        Assert(translatedChoice == qq && hits == 2, "original appears before translation search and fast matches stop lookahead");
+            return SpinWait.SpinUntil(() => Volatile.Read(ref originalShown), 3000) ? qq : null;
+        }, (id, rows) => { if (rows == kugou) Volatile.Write(ref originalShown, true); });
+        Assert(translatedChoice == qq && hits == 2, "original preview does not wait for translation and the first pair suffices");
+        using (var fallback = new ManualResetEventSlim())
+        {
+            int active = 0, excess = 0, callsMade = 0;
+            bool earlyFallback = false;
+            var chosen = SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, token, (id, ct) =>
+            {
+                Interlocked.Increment(ref callsMade);
+                if (Interlocked.Increment(ref active) > 2) Interlocked.Increment(ref excess);
+                try
+                {
+                    if (id == SyncedLyrics.Kugou) earlyFallback = fallback.Wait(4000);
+                    return id == SyncedLyrics.QQMusic ? qq : null;
+                }
+                finally { Interlocked.Decrement(ref active); }
+            }, (id, rows) => { if (id == SyncedLyrics.QQMusic) fallback.Set(); });
+            Assert(earlyFallback && chosen == qq && callsMade == 3 && excess == 0,
+                "a NetEase miss frees a slot for QQ before slow Kugou finishes");
+        }
         var log = new List<int>();
         var choice = SyncedLyrics.SelectLyrics(0, SyncedLyrics.OriginalOnly, id =>
         {

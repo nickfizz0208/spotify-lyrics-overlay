@@ -392,7 +392,7 @@ internal sealed partial class SyncedLyrics
                 var rows = fetch(source);
                 if (rows == null) continue;
                 // Chinese lyrics need no translation, so they never wait for another catalog.
-                if (translation == OriginalOnly || rows.Any(x => x.Chinese != null) || ChineseLyrics(rows)) return rows;
+                if (Preferred(rows, translation)) return rows;
                 if (original == null) original = rows;
             }
             catch (WebException ex) { failure = ex; }
@@ -402,10 +402,15 @@ internal sealed partial class SyncedLyrics
         return original;
     }
 
-    // One look-ahead at most. SelectLyrics still consumes results in priority
-    // order, even when the lower-priority provider supplied the first frame.
+    private static bool Preferred(List<Line> rows, int translation)
+    {
+        return translation == OriginalOnly || rows.Any(x => x.Chinese != null) || ChineseLyrics(rows);
+    }
+
+    // Race the first pair. Refill a free slot on a miss even if the higher
+    // priority provider is still blocked. Consume results in catalog order.
     internal static List<Line> FastSelection(int translation, CancellationToken token,
-        Func<int, CancellationToken, List<Line>> fetch, Action<int, List<Line>> preview, int delay = 350)
+        Func<int, CancellationToken, List<Line>> fetch, Action<int, List<Line>> preview)
     {
         using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
@@ -416,34 +421,56 @@ internal sealed partial class SyncedLyrics
                 if (rows != null && !ct.IsCancellationRequested) preview(id, rows);
                 return rows;
             }, ct);
-            Task<List<Line>> ahead = null;
+            var jobs = new Task<List<Line>>[AutomaticOrder.Length];
+            int next = 0;
+            Action launch = () =>
+            {
+                ct.ThrowIfCancellationRequested();
+                jobs[next] = start(AutomaticOrder[next]);
+                next++;
+            };
             List<Line> netease = null;
             try
             {
+                launch();
+                launch();
                 var selected = SelectLyrics(Automatic, translation, id =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    var current = ahead ?? start(id);
-                    ahead = null;
-                    int next = Array.IndexOf(AutomaticOrder, id) + 1;
-                    if (next < AutomaticOrder.Length && Task.WaitAny(new Task[] { current }, delay) < 0 &&
-                        !ct.IsCancellationRequested)
-                        ahead = start(AutomaticOrder[next]);
+                    int index = Array.IndexOf(AutomaticOrder, id);
+                    if (index == next) launch();
+                    var current = jobs[index];
+                    while (!current.IsCompleted && next < jobs.Length)
+                    {
+                        var other = jobs[next - 1];
+                        if (other != current)
+                        {
+                            Task.WaitAny(new Task[] { current, other }, ct);
+                            if (current.IsCompleted) break;
+                            if (other.Status == TaskStatus.RanToCompletion && other.Result != null &&
+                                Preferred(other.Result, translation)) break;
+                        }
+                        launch();
+                    }
                     var result = current.GetAwaiter().GetResult();
                     if (id == NetEase) netease = result;
                     return result;
                 });
                 token.ThrowIfCancellationRequested();
+                // A winning Kugou request can still use completed NetEase timing.
+                if (netease == null && jobs[1].Status == TaskStatus.RanToCompletion)
+                    netease = jobs[1].Result;
                 MatchTiming(selected, netease);
                 return selected;
             }
             finally
             {
-                if (ahead != null)
+                stop.Cancel();
+                foreach (var job in jobs)
                 {
-                    stop.Cancel();
-                    // Observe the speculative request before releasing its network slot.
-                    try { ahead.GetAwaiter().GetResult(); }
+                    if (job == null) continue;
+                    // Drain speculative requests before releasing the network slot.
+                    try { job.GetAwaiter().GetResult(); }
                     catch (OperationCanceledException) { }
                     catch (IOException) { }
                     catch (WebException) { }

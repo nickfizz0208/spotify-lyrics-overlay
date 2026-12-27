@@ -62,7 +62,7 @@ internal sealed class Overlay : Form
     private readonly Stopwatch fade = new Stopwatch();
     private const int FadeInMilliseconds = 330;
     private const int FadeOutMilliseconds = 440;
-    private const int ReplacementFadeMilliseconds = 170;
+    private const int TrackFadeMilliseconds = 100;
     private readonly SyncedLyrics syncedLyrics;
     private readonly IntPtr testSource;
     private readonly TrayMenu menu = new TrayMenu();
@@ -79,10 +79,11 @@ internal sealed class Overlay : Form
     private IntPtr mouseHook;
     private bool mousePressed, adjusting, showingPlacementSample;
     private Rectangle lyricHitArea;
-    private Bitmap shownFrame, previousFrame, queuedFrame;
+    private Bitmap shownFrame, previousFrame;
     private byte fadeFrom, fadeTarget;
     private int fadeDuration;
     private object shownSyncedTrack;
+    private string shownTitle, shownArtist;
     private string shownTranslation;
     private SyncedLyrics.Word[] shownWords;
     internal TrayMenu MenuView { get { return menu; } }
@@ -276,6 +277,7 @@ internal sealed class Overlay : Form
         animation.Interval = 16;
         animation.Tick += delegate { DrawFrame(); };
         syncedLyrics.Changed += UpdateSyncedFrame;
+        if (testSource == IntPtr.Zero) syncedLyrics.MediaWake = UpdateOverlay;
         timer.Start();
     }
 
@@ -778,7 +780,7 @@ internal sealed class Overlay : Form
         var now = DateTimeOffset.UtcNow;
         int delay = syncedLyrics.Tick(now);
         UpdateSyncedFrame();
-        if (queuedFrame == null && fadeTarget != 0 && shownFrame != null && shownFrame.Tag is KaraokeMask)
+        if (fadeTarget != 0 && shownFrame != null && shownFrame.Tag is KaraokeMask)
         {
             // The media session still has its own 300 ms throttle. Reuse the glyphs
             // and only present a new surface when the highlight has actually moved.
@@ -810,7 +812,6 @@ internal sealed class Overlay : Form
         animation.Stop();
         fade.Reset();
         fadeTarget = 0;
-        DiscardQueuedFrame();
         ReplaceFrame(null, 0);
         lyricHitArea = Rectangle.Empty;
         shownSyncedLine = SyncedLyrics.Hidden;
@@ -831,7 +832,8 @@ internal sealed class Overlay : Form
         if (IsDisposed) return;
         if (menu.Visible) UpdateTrayStatus();
         if (!Visible || adjusting) return;
-        bool changedTrack = shownSyncedTrack != syncedLyrics.Lines;
+        bool newSong = shownTitle != syncedLyrics.Title || shownArtist != syncedLyrics.Artist;
+        bool changedTrack = newSong || shownSyncedTrack != syncedLyrics.Lines;
         // While a video plays, present the lyrics as hidden so they fade out and back in.
         int line = syncedLyrics.Suppressed ? SyncedLyrics.Hidden : syncedLyrics.LineIndex;
         if (!changedTrack && line == shownSyncedLine && shownTranslation == syncedLyrics.CurrentTranslation &&
@@ -844,9 +846,11 @@ internal sealed class Overlay : Form
         long difference = (long)line - shownSyncedLine;
         bool adjacent = !syncedLyrics.Single && !changedTrack && line >= 0 && shownSyncedLine >= 0 &&
             Math.Abs(difference) == 1;
-        bool refreshDuringSlide = !changedTrack && difference == 0 && previousFrame != null && queuedFrame == null;
+        bool refreshDuringSlide = !changedTrack && difference == 0 && previousFrame != null;
         bool switchesTitle = (line == SyncedLyrics.Intro && shownSyncedLine >= 0) ||
             (line >= 0 && shownSyncedLine == SyncedLyrics.Intro);
+        shownTitle = syncedLyrics.Title;
+        shownArtist = syncedLyrics.Artist;
         shownSyncedTrack = syncedLyrics.Lines;
         shownSyncedLine = line;
         shownTranslation = syncedLyrics.CurrentTranslation;
@@ -860,34 +864,15 @@ internal sealed class Overlay : Form
             DrawFrame();
             return;
         }
-        ShowFrame(frame, adjacent ? Math.Sign(difference) : 0, changedTrack || switchesTitle);
-    }
-
-    private void ShowFrame(Bitmap frame, int direction, bool fadeBetween)
-    {
-        bool replaceAfterFade = frame != null && shownFrame != null && (fadeBetween || queuedFrame != null);
-        DiscardQueuedFrame();
-        if (replaceAfterFade)
-        {
-            queuedFrame = frame;
-            StartFade(0, ReplacementFadeMilliseconds);
-        }
-        else if (frame == null)
-        {
-            StartFade(0, FadeOutMilliseconds);
-        }
+        // Keep the visible surface lit across A -> B and preview -> final.
+        // Only fade out when there is actually nothing to display.
+        if (frame == null) StartFade(0, FadeOutMilliseconds);
         else
         {
-            ReplaceFrame(frame, direction);
-            StartFade(255, FadeInMilliseconds);
+            ReplaceFrame(frame, adjacent ? Math.Sign(difference) : 0);
+            StartFade(255, changedTrack || switchesTitle ? TrackFadeMilliseconds : FadeInMilliseconds);
         }
         DrawFrame();
-    }
-
-    private void DiscardQueuedFrame()
-    {
-        if (queuedFrame != null) queuedFrame.Dispose();
-        queuedFrame = null;
     }
 
     private void ReplaceFrame(Bitmap frame, int direction)
@@ -922,9 +907,7 @@ internal sealed class Overlay : Form
         if (opacity == fadeTarget) fade.Reset();
         if (opacity == 0 && fadeTarget == 0 && shownFrame != null)
         {
-            ReplaceFrame(queuedFrame, 0);
-            queuedFrame = null;
-            if (shownFrame != null) StartFade(255, FadeInMilliseconds);
+            ReplaceFrame(null, 0);
         }
         float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / 260);
         if (progress >= 1 && previousFrame != null)
@@ -1038,7 +1021,6 @@ internal sealed class Overlay : Form
                 (syncedLyrics.HasLyrics ? syncedLyrics.Render(ClientSize, scale) : null);
             if (frame != null)
             {
-                DiscardQueuedFrame();
                 ReplaceFrame(frame, 0);
                 fade.Reset();
                 fadeTarget = 255;
@@ -1057,8 +1039,8 @@ internal sealed class Overlay : Form
     protected override void OnFormClosed(FormClosedEventArgs args)
     {
         syncedLyrics.Changed -= UpdateSyncedFrame;
-        syncedLyrics.Resync();
         timer.Stop();
+        syncedLyrics.StopReading();
         timer.Dispose();
         Shortcuts.Stop();
         ClearFrame();
