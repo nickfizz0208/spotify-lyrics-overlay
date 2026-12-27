@@ -109,8 +109,9 @@ internal sealed partial class SyncedLyrics
         foreach (var candidate in sessions.GetSessions())
         {
             string app = candidate.SourceAppUserModelId;
-            int kind = PlayerKind(app, browsers);
-            bool browser = playingBrowser != null && PlayerKind(app, true) == BrowserPlayer;
+            int kind = PlayerKind(app, browsers || playingBrowser != null);
+            bool browser = playingBrowser != null && kind == BrowserPlayer;
+            if (!browsers && browser) kind = NoPlayer;
             if (kind == NoPlayer && !browser) continue;
             var info = candidate.GetPlaybackInfo();
             if (info == null || info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed ||
@@ -212,7 +213,7 @@ internal sealed partial class SyncedLyrics
         var timeline = session.GetTimelineProperties();
         if (properties == null || timeline == null || string.IsNullOrWhiteSpace(properties.Title) ||
             string.IsNullOrWhiteSpace(properties.Artist)) return null;
-        followedApp = session.SourceAppUserModelId;
+        followedApp = followed;
         string title = properties.Title.Trim(), artist = properties.Artist.Trim();
         CleanMetadata(player, ref title, ref artist);
         double duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;

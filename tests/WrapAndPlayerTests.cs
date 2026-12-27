@@ -583,8 +583,12 @@ internal static partial class OverlayUpdateTests
         try
         {
             SyncedLyrics.CacheBytes = 1;
+            string unrelated = Path.Combine(cacheFolder, "unrelated.lyrics.gz");
+            File.WriteAllText(unrelated, "preserve");
             store.WriteStored(Sample("Over budget", 1, now), lines, 0);
-            Assert(Directory.GetFiles(cacheFolder, "*.lyrics.gz").Length == 0, "enforce disk cache byte cap");
+            Assert(Directory.GetFiles(cacheFolder, "*.lyrics.gz").Length == 1 && File.Exists(unrelated),
+                "enforce disk cache byte cap without deleting unrelated files");
+            File.Delete(unrelated);
         }
         finally { SyncedLyrics.CacheBytes = oldBudget; }
 

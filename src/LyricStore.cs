@@ -350,7 +350,12 @@ internal sealed partial class SyncedLyrics
 
     private static void PruneStored(string folder)
     {
-        var files = new DirectoryInfo(folder).GetFiles("*.lyrics.gz");
+        // Never evict an unrelated file that happens to use the same extension.
+        const string suffix = ".lyrics.gz";
+        var files = new DirectoryInfo(folder).GetFiles("*" + suffix)
+            .Where(f => f.Name.Length == 64 + suffix.Length &&
+                f.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) &&
+                f.Name.Take(64).All(Uri.IsHexDigit)).ToArray();
         long bytes = files.Sum(f => f.Length);
         int count = files.Length;
         DateTime cutoff = DateTime.UtcNow - CacheLifetime;
