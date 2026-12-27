@@ -559,12 +559,23 @@ internal sealed partial class SyncedLyrics
                 // Different punctuation is harmless for translation, but keep
                 // the original glyphs and highlight geometry until the boundary.
                 var current = Lines[index];
-                if (current.Chinese == null && nextIndex >= 0 && lyrics[nextIndex].Chinese != null &&
-                    Math.Abs(lyrics[nextIndex].Seconds - current.Seconds) <= 0.35 &&
+                if (nextIndex >= 0 && PairedCue(current, Lines, lyrics) == nextIndex &&
                     Compact(current.Text).Length > 0 && Compact(current.Text) == Compact(lyrics[nextIndex].Text))
                 {
-                    current.Chinese = lyrics[nextIndex].Chinese;
-                    Notify();
+                    var other = lyrics[nextIndex];
+                    bool redraw = false;
+                    if (current.Chinese == null && other.Chinese != null)
+                    {
+                        current.Chinese = other.Chinese;
+                        redraw = true;
+                    }
+                    if ((current.Reading == null || current.ReadingChecked) && other.Reading != null && !other.ReadingChecked)
+                    {
+                        current.Reading = other.Reading;
+                        current.ReadingChecked = false;
+                        redraw = true;
+                    }
+                    if (redraw) Notify();
                 }
                 return;
             }
@@ -714,14 +725,37 @@ internal sealed partial class SyncedLyrics
         return MetadataPunctuation.Replace(Simplified((value ?? "").Normalize(NormalizationForm.FormKC)).ToLowerInvariant(), " ").Trim();
     }
 
+    // Missing guest metadata is common, but two explicit conflicting credits
+    // cannot safely be treated as the same recording.
+    private static readonly Regex GuestCredit = new Regex(
+        @"(?:[\(\[]\s*(?:feat\.?|ft\.?|with)\s+([^\[\]()]+)[\)\]]|\s+(?:feat\.?|ft\.?)\s+([^\[\]()–—-]+))\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static string GuestKey(string title)
+    {
+        var match = GuestCredit.Match((title ?? "").Normalize(NormalizationForm.FormKC));
+        return match.Success ? ArtistKey(match.Groups[1].Value + match.Groups[2].Value) : "";
+    }
+
+    internal static bool SameRecordingTitle(string wanted, string candidate, string artist, double duration)
+    {
+        string a = SongKey(wanted, artist), b = SongKey(candidate, artist);
+        if (a.Length == 0 || b.Length == 0) return false;
+        string first = GuestKey(wanted), second = GuestKey(candidate);
+        if (first.Length > 0 && second.Length > 0 && first != second) return false;
+        if (a == b) return true;
+        // Kana transliteration is a fallback only with a known duration and artist.
+        if (duration <= 0 || string.IsNullOrWhiteSpace(artist) || a.Length > 128 || b.Length > 128) return false;
+        string kana = ContainsKana(a) ? a : b;
+        string latin = kana == a ? b : a;
+        return Regex.IsMatch(kana, @"^[ぁ-ヺー ]+$") && Regex.IsMatch(latin, @"^[a-z ]{4,}$") &&
+            Romanization.ReadKana(kana).Replace(" ", "") == latin.Replace(" ", "");
+    }
+
     private static string SearchTitle(string title)
     {
         // Remove a trailing guest credit only. Preserve live/remix and TV edits.
-        string normalized = (title ?? "").Normalize(NormalizationForm.FormKC);
-        normalized = Regex.Replace(normalized, @"\s+(?:feat\.?|ft\.?)\s+[^()\[\]–—-]+$", "",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        return Regex.Replace(normalized, @"\s*[\(\[]\s*(?:feat\.?|ft\.?|with)\s+[^()\[\]]+[\)\]]\s*$",
-            "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Trim();
+        return GuestCredit.Replace((title ?? "").Normalize(NormalizationForm.FormKC), "").Trim();
     }
 
     internal static string SongKey(string title, string artist)
@@ -840,17 +874,18 @@ internal sealed partial class SyncedLyrics
         var artists = matches.Select(row => ArtistKey(row.artistName)).Distinct().ToList();
         if (artists.Count != 1 || artists[0].Length == 0 || song.Length == 0) return null;
         string source = NameScript(NormalizeMetadata(track.Artist)), target = NameScript(artists[0]);
-        if (source == null || target == null || source == target) return null;
+        if (source == null || target == null || source == target ||
+            LocalArtist(ArtistKey(ArtistSeparator.Split(track.Artist ?? "")[0])) != null) return null;
         return BestLyrics(matches, track.Title, artists[0], track.Album, track.Length);
     }
 
     internal static List<Line> BestLyrics(IEnumerable<Record> candidates, string title, string artist, string album, double duration)
     {
         if (candidates == null) return null;
-        string song = SongKey(title, artist), artistName = ArtistKey(artist), albumName = NormalizeMetadata(album);
+        string artistName = ArtistKey(artist), albumName = NormalizeMetadata(album);
         string leadArtist = ArtistKey(ArtistSeparator.Split(artist)[0]);
         var matching = candidates.Where(record => record != null && !record.instrumental &&
-            !string.IsNullOrWhiteSpace(record.syncedLyrics) && SongKey(record.trackName, artist) == song &&
+            !string.IsNullOrWhiteSpace(record.syncedLyrics) && SameRecordingTitle(title, record.trackName, artist, duration) &&
             (duration <= 0 || Math.Abs(record.duration - duration) <= 3))
             .Select(record => new
             {

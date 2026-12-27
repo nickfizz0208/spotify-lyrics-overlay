@@ -184,8 +184,8 @@ internal sealed partial class SyncedLyrics
 
     private static bool SameTitle(int source, object song, Track track)
     {
-        string title = SongKey(Str(song, source == Kugou ? "songname" : "name"), track.Artist);
-        return title.Length > 0 && title == SongKey(track.Title, track.Artist);
+        string title = Str(song, source == Kugou ? "songname" : "name");
+        return SameRecordingTitle(track.Title, title, track.Artist, track.Length);
     }
 
     private static bool Matches(int source, object song, Track track, string artist)
@@ -214,6 +214,8 @@ internal sealed partial class SyncedLyrics
                 NameScript(NormalizeMetadata(a)) != script)).ToList();
         var names = close.Select(song => string.Join("/", CatalogArtists(source, song).Select(ArtistKey).OrderBy(a => a)))
             .Distinct().ToList();
+        if (LocalArtist(ArtistKey(artist)) != null &&
+            !close.Any(song => CatalogArtists(source, song).Any(a => ArtistKey(a) == ArtistKey(artist)))) return none;
         return names.Count == 1 ? close.OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).ToList() : none;
     }
 

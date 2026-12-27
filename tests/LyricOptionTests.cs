@@ -363,6 +363,28 @@ internal static partial class OverlayUpdateTests
             syncedLyrics = "[00:01]start\n[00:45]middle\n[01:30]finish" };
         Assert(SyncedLyrics.BestLyrics(new[] { partialSong, completeSong }, "Demo", "A & B", "", 100).Count == 3,
             "prefer complete lyrics among equally close recordings");
+        Assert(SyncedLyrics.SameRecordingTitle("カラフル", "Karafuru", "Artist", 180) &&
+            !SyncedLyrics.SameRecordingTitle("カラフル", "Karafuru", "Artist", 0) &&
+            !SyncedLyrics.SameRecordingTitle("カラフル (Live)", "Karafuru", "Artist", 180),
+            "use kana aliases only for identified recordings");
+        Assert(!SyncedLyrics.SameRecordingTitle("Song (feat. A)", "Song ft. B", "Artist", 160) &&
+            SyncedLyrics.SameRecordingTitle("Song (feat. A)", "Song ft. A", "Artist", 160),
+            "reject conflicting featured artist credits");
+        var fastCue = SyncedLyrics.Parse("[00:01]あした");
+        var lateCue = SyncedLyrics.Parse("[00:01.05]あした");
+        lateCue[0].Reading = "ashita";
+        using (var shown = new ManualResetEventSlim())
+        {
+            var enriched = SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, CancellationToken.None, (id, ct) =>
+            {
+                if (id == SyncedLyrics.Kugou) return fastCue;
+                if (id != SyncedLyrics.NetEase || !shown.Wait(1500, ct)) return null;
+                Thread.Sleep(35);
+                return lateCue;
+            }, (id, items) => { if (id == SyncedLyrics.Kugou) shown.Set(); }, true);
+            Assert(enriched == fastCue && enriched[0].Reading == "ashita" && enriched[0].Chinese == null,
+                "a late source can supply reading after the original is visible with translation disabled");
+        }
         var sparse = SyncedLyrics.Parse("[00:01]one\n[00:02]two\n[00:03]three\n[00:04]four");
         var rich = SyncedLyrics.Parse("[00:01]one\n[00:02]two\n[00:03]three\n[00:04]four");
         sparse[0].Chinese = "一";
@@ -418,6 +440,15 @@ internal static partial class OverlayUpdateTests
                 "Japanese analysis is usable on the background thread when supported");
             reader.Tick(start.AddSeconds(12));
             Assert(reader.CurrentReading == null, "English rows clear the preceding reading");
+            var burst = SyncedLyrics.Parse(string.Join("\n", Enumerable.Range(0, 32)
+                .Select(n => "[00:" + n.ToString("00") + "]오늘 " + n)));
+            var seeker = new SyncedLyrics((track, token) => burst, key => null) { Romanize = true };
+            var timestamp = DateTimeOffset.UtcNow;
+            await seeker.ApplyTrack(Sample("Seek test", 0.1, timestamp));
+            for (int n = 1; n < burst.Count; n++) seeker.Tick(timestamp.AddSeconds(n));
+            for (int n = 0; n < 100 && seeker.CurrentReading == null; n++) await Task.Delay(20);
+            Assert(seeker.CurrentReading == "oneul 31" && burst.Count(x => x.ReadingChecked) < 8,
+                "rapid seeks skip stale reading work and finish the current cue");
             var rows = SyncedLyrics.Parse("[00:00]街の灯りが揺れる\n[00:04]夜風が頬をなでる\n[00:10]遠くで電車が走る");
             rows[1].Chinese = "晚風輕拂臉頰";
             var engine = new SyncedLyrics((track, token) => rows, key => null);
