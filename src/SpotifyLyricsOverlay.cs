@@ -84,7 +84,7 @@ internal sealed class Overlay : Form
     private int fadeDuration;
     private object shownSyncedTrack;
     private string shownTitle, shownArtist;
-    private string shownTranslation;
+    private string shownTranslation, shownReading;
     private SyncedLyrics.Word[] shownWords;
     internal TrayMenu MenuView { get { return menu; } }
     private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
@@ -237,6 +237,16 @@ internal sealed class Overlay : Form
                 MessageBox.Show("缺少譯文時，會把線上歌詞送到 Google 翻譯。匯入的 LRC 不會送出。要開啟嗎？",
                     "線上翻譯", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
         menu.Lyrics.Add(translationMenu);
+        var reading = new ToolStripMenuItem("日韓羅馬拼音")
+            { Checked = syncedLyrics.Romanize, CheckOnClick = true };
+        reading.Click += delegate
+        {
+            syncedLyrics.Romanize = reading.Checked;
+            SaveAppearance();
+            syncedLyrics.PrepareReading();
+            UpdateSyncedFrame();
+        };
+        menu.Lyrics.Add(reading);
         menu.SettingsModel.DropDownItems.Add("使用說明", null, delegate { ShowHelp(); });
         menu.Resync.Click += delegate { ResyncLyrics(); };
         menu.Quit.Click += delegate { Close(); };
@@ -375,6 +385,7 @@ internal sealed class Overlay : Form
                 syncedLyrics.IncludeBrowsers = object.Equals(key.GetValue("IncludeBrowsers"), 1);
                 syncedLyrics.HideDuringVideo = object.Equals(key.GetValue("HideDuringVideo"), 1);
                 int provider = key.GetValue("LyricProvider") as int? ?? 0;
+                syncedLyrics.Romanize = object.Equals(key.GetValue("Romanize"), 1);
                 int translation = key.GetValue("Translation") as int? ?? SyncedLyrics.ExistingTranslation;
                 if (provider >= 0 && provider < SyncedLyrics.Providers.Length) syncedLyrics.Provider = provider;
                 if (translation >= 0 && translation <= SyncedLyrics.OnlineTranslation) syncedLyrics.Translation = translation;
@@ -438,6 +449,7 @@ internal sealed class Overlay : Form
                 key.SetValue("HideDuringVideo", syncedLyrics.HideDuringVideo ? 1 : 0);
                 key.SetValue("LyricProvider", syncedLyrics.Provider);
                 key.SetValue("Translation", syncedLyrics.Translation);
+                key.SetValue("Romanize", syncedLyrics.Romanize ? 1 : 0);
                 key.SetValue("TextSize", textSize);
                 key.SetValue("ShadowStyle", shadowStyle);
                 key.SetValue("TextColor", textColor);
@@ -785,7 +797,13 @@ internal sealed class Overlay : Form
             // The media session still has its own 300 ms throttle. Reuse the glyphs
             // and only present a new surface when the highlight has actually moved.
             if (syncedLyrics.AdvanceHighlight(shownFrame, now) && !animation.Enabled) DrawFrame();
-            if (!((KaraokeMask)shownFrame.Tag).Complete) delay = Math.Min(delay, 32);
+            if (!((KaraokeMask)shownFrame.Tag).Complete)
+            {
+                var words = shownWords;
+                bool rapid = words != null && words.Length >= 4 &&
+                    words[words.Length - 1].Start - words[0].Start < (words.Length - 1) * 0.18;
+                delay = Math.Min(delay, rapid ? 16 : 32);
+            }
         }
         timer.Interval = delay;
     }
@@ -837,6 +855,7 @@ internal sealed class Overlay : Form
         // While a video plays, present the lyrics as hidden so they fade out and back in.
         int line = syncedLyrics.Suppressed ? SyncedLyrics.Hidden : syncedLyrics.LineIndex;
         if (!changedTrack && line == shownSyncedLine && shownTranslation == syncedLyrics.CurrentTranslation &&
+            shownReading == syncedLyrics.CurrentReading &&
             shownWords == syncedLyrics.CurrentWords)
         {
             if (retryFrame) DrawFrame();
@@ -854,6 +873,7 @@ internal sealed class Overlay : Form
         shownSyncedTrack = syncedLyrics.Lines;
         shownSyncedLine = line;
         shownTranslation = syncedLyrics.CurrentTranslation;
+        shownReading = syncedLyrics.CurrentReading;
         shownWords = syncedLyrics.CurrentWords;
         Bitmap frame = line == SyncedLyrics.Hidden ? null : syncedLyrics.Render(ClientSize, TextScales[textSize]);
         if (refreshDuringSlide && frame != null)

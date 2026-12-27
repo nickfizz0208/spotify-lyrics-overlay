@@ -335,6 +335,25 @@ internal static partial class OverlayUpdateTests
 
     private static void CheckRowOptions()
     {
+        Assert(Romanization.ReadKana("がっこう キャット コーヒー") == "gakkou kyatto koohii", "kana clusters, stops and long vowels");
+        Assert(Romanization.ConvertLine("안녕하세요", false) == "annyeonghaseyo" &&
+            Romanization.ConvertLine("한국어 같이 좋아", false) == "hangugeo gachi joa", "Korean liaison and palatalization");
+        Assert(Romanization.ConvertLine("오늘 Love", false) == "oneul Love", "keep mixed English");
+        Assert(Romanization.ConvertLine("晴天", false) == null && Romanization.ConvertLine("English", true) == null,
+            "no duplicate text on Chinese or English cues");
+        Console.WriteLine("Analyzer Japanese Han available={0}", Romanization.ConvertLine("電車が走る", true) != null);
+        Assert(SyncedLyrics.SongKey("Can’t (feat. Guest)", "A") == SyncedLyrics.SongKey("Cant", "A") &&
+            SyncedLyrics.SongKey("Idol", "YOASOBI") == SyncedLyrics.SongKey("アイドル", "YOASOBI") &&
+            SyncedLyrics.SongKey("Idol", "Other") != SyncedLyrics.SongKey("アイドル", "Other"), "scope title aliases to the artist");
+        foreach (var version in new[] { "Live", "Remix", "TV Size", "Acoustic", "Clean", "Explicit" })
+            Assert(SyncedLyrics.SongKey("Sample (" + version + ")", "A") != "sample", "preserve version " + version);
+        var cues = SyncedLyrics.Parse("[00:01]ねこ\n[00:03]とり\n[00:05]あめ");
+        SyncedLyrics.AttachReadings(cues, SyncedLyrics.Parse("[00:01.15]neko\n[00:03.50]tori\n[00:05]ame"));
+        cues[0].Chinese = "貓";
+        var other = SyncedLyrics.Parse("[00:01]ねこ！\n[00:03]とり\n[00:05]くも");
+        SyncedLyrics.FillExtras(other, cues);
+        Assert(other[0].Reading == "neko" && other[0].Chinese == "貓" && cues[1].Reading == null &&
+            other[2].Reading == null, "share readings and translations only on matching cues");
         RunWindowsForms(async delegate
         {
             var rows = SyncedLyrics.Parse("[00:00]街の灯りが揺れる\n[00:04]夜風が頬をなでる\n[00:10]遠くで電車が走る");
@@ -351,6 +370,19 @@ internal static partial class OverlayUpdateTests
                     await Task.Delay(30);
                     menu.ApplyScale(96);
                     var settings = menu.SettingItems.ToArray();
+                    var roman = settings.Single(x => x.Text == "日韓羅馬拼音");
+                    Assert(!engine.Romanize && engine.CurrentReading == null, "romanization defaults off");
+                    rows[1].Reading = "yokaze ga hoho o naderu";
+                    roman.PerformClick();
+                    Assert(engine.CurrentReading == rows[1].Reading && engine.CurrentTranslation == rows[1].Chinese,
+                        "show reading and translation without seeking");
+                    using (var three = engine.Render(new Size(820, 310), 1))
+                        Assert(three != null, "render original with reading and translation");
+                    engine.Translation = SyncedLyrics.OriginalOnly;
+                    Assert(engine.CurrentReading != null && engine.CurrentTranslation == null, "reading works independently");
+                    engine.Translation = SyncedLyrics.ExistingTranslation;
+                    roman.PerformClick();
+                    Assert(!engine.Romanize && engine.CurrentReading == null && engine.Lines == rows, "hide reading in place");
                     var karaoke = settings.Single(x => x.Text == "KTV 逐字高亮");
                     Assert(engine.Karaoke && karaoke.DropDownItems.Count == 3 &&
                         ((ToolStripMenuItem)karaoke.DropDownItems[2]).Checked, "the test engine sweeps with estimates");

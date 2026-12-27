@@ -1,0 +1,178 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+
+// Local pronunciation aid. No remote conversion, including for imported LRC.
+internal static class Romanization
+{
+    private static readonly string[] Initial = "g kk n d tt r m b pp s ss _ j jj ch k t p h".Split();
+    private static readonly string[] Vowel = "a ae ya yae eo e yeo ye o wa wae oe yo u wo we wi yu eu ui i".Split();
+    private static readonly string[] Final = "_ k k k n n n t l k m l l l p l m p p t t ng t t k t p t".Split();
+    private static readonly int[] Link = { 0,0,1,9,2,12,11,3,5,0,6,7,9,16,17,11,6,7,9,9,10,11,12,14,15,16,17,11 };
+    private static readonly int[] Remain = { 0,0,0,1,0,4,4,0,0,8,8,8,8,8,8,8,0,0,17,0,0,21,0,0,0,0,0,0 };
+    private static bool Hangul(char c) { return c >= '가' && c <= '힣'; }
+
+    private static string Korean(string text)
+    {
+        var result = new StringBuilder();
+        int carry = -1;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (!Hangul(text[i])) { result.Append(text[i]); carry = -1; continue; }
+            int syllable = text[i] - '가', onset = carry < 0 ? syllable / 588 : carry;
+            int vowel = syllable / 28 % 21, tail = syllable % 28;
+            carry = -1;
+            string end = Final[tail];
+            if (tail != 0 && i + 1 < text.Length && Hangul(text[i+1]))
+            {
+                int following = text[i+1] - '가', next = following / 588;
+                if (next == 11)
+                {
+                    carry = Link[tail];
+                    end = Final[Remain[tail]];
+                    if (following / 28 % 21 == 20 && (tail == 7 || tail == 25))
+                        carry = tail == 7 ? 12 : 14;
+                }
+                else if ((tail == 27 || tail == 6 || tail == 15) && (next == 0 || next == 3 || next == 12))
+                {
+                    carry = next == 0 ? 15 : next == 3 ? 16 : 14;
+                    end = Final[Remain[tail]];
+                }
+                else if (next == 18 && (end == "k" || end == "p" || end == "t"))
+                {
+                    carry = end == "k" ? 15 : end == "p" ? 17 : tail == 12 || tail == 22 ? 14 : 16;
+                    end = Final[Remain[tail]];
+                }
+                else if ((end == "n" || end == "l") && next == 5 || end == "l" && next == 2)
+                {
+                    end = "l"; carry = 19;
+                }
+                else if (next == 2 || next == 6 || next == 5)
+                {
+                    if (end == "k") end = "ng";
+                    else if (end == "t") end = "n";
+                    else if (end == "p") end = "m";
+                    if (next == 5) carry = 2;
+                }
+            }
+            if (onset == 19) result.Append('l');
+            else if (onset != 11) result.Append(Initial[onset]);
+            result.Append(Vowel[vowel]);
+            if (end != "_") result.Append(end);
+        }
+        return result.ToString();
+    }
+
+    private static readonly Dictionary<string,string> Kana = MakeKana();
+    private static Dictionary<string,string> MakeKana()
+    {
+        var map = new Dictionary<string,string>();
+        string chars = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわゐゑをんがぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゔぁぃぅぇぉゃゅょゎ";
+        var syllables = ("a i u e o ka ki ku ke ko sa shi su se so ta chi tsu te to na ni nu ne no ha hi fu he ho ma mi mu me mo " +
+            "ya yu yo ra ri ru re ro wa i e o n ga gi gu ge go za ji zu ze zo da ji zu de do ba bi bu be bo pa pi pu pe po vu a i u e o ya yu yo wa").Split();
+        for (int i = 0; i < chars.Length; i++) map[chars[i].ToString()] = syllables[i];
+        int k = 0;
+        foreach (var stem in "ky gy sh j ch j ny hy by py my ry".Split())
+        {
+            char c = "きぎしじちぢにひびぴみり"[k++];
+            map[c+"ゃ"] = stem+"a"; map[c+"ゅ"] = stem+"u"; map[c+"ょ"] = stem+"o";
+        }
+        foreach (string item in "ふぁfa ふぃfi ふぇfe ふぉfo てぃti でぃdi しぇshe じぇje ちぇche うぃwi うぇwe うぉwo とぅtu どぅdu ゔぁva ゔぃvi ゔぇve ゔぉvo つぁtsa つぃtsi つぇtse つぉtso".Split())
+            map[item.Substring(0,2)] = item.Substring(2);
+        return map;
+    }
+
+    internal static string ReadKana(string text)
+    {
+        var chars = text.Normalize(NormalizationForm.FormKC).ToCharArray();
+        for (int i = 0; i < chars.Length; i++)
+            if (chars[i] >= 'ァ' && chars[i] <= 'ヶ') chars[i] = (char)(chars[i] - 96);
+        var sb = new StringBuilder();
+        bool geminate = false, nasal = false;
+        for (int i = 0; i < chars.Length; i++)
+        {
+            char c = chars[i];
+            if (c == 'っ') { geminate = true; continue; }
+            if (c == 'ー' && sb.Length > 0 && "aeiou".IndexOf(sb[sb.Length-1]) >= 0)
+            { sb.Append(sb[sb.Length-1]); continue; }
+            string part;
+            if (i+1 < chars.Length && Kana.TryGetValue(new string(chars,i,2),out part)) i++;
+            else if (!Kana.TryGetValue(c.ToString(), out part))
+            { sb.Append(c); nasal = geminate = false; continue; }
+            if (geminate && "aeiou".IndexOf(part[0]) < 0) sb.Append(part.StartsWith("ch") ? 't' : part[0]);
+            if (nasal && "aeiouy".IndexOf(part[0]) >= 0) sb.Append('\'');
+            sb.Append(part);
+            nasal = part == "n"; geminate = false;
+        }
+        return sb.ToString();
+    }
+
+    private static string Japanese(string text)
+    {
+        var words = Windows.Globalization.JapanesePhoneticAnalyzer.GetWords(text, false);
+        var parts = new List<string>();
+        foreach (var word in words)
+        {
+            var reading = word.Yomi;
+            if (string.IsNullOrEmpty(reading)) reading = word.DisplayText;
+            if (word.DisplayText == "は") reading = "わ";
+            if (word.DisplayText == "へ") reading = "え";
+            parts.Add(ReadKana(reading));
+        }
+        return string.Join(" ", parts).Trim();
+    }
+
+    private static bool Han(string text) { return Regex.IsMatch(text, @"[\u3400-\u9fff]"); }
+    internal static string ConvertLine(string text, bool japanese)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length > 1024) return null;
+        string input = text.Normalize(NormalizationForm.FormKC);
+        bool korean = input.Any(Hangul);
+        bool kana = Regex.IsMatch(input, @"[ぁ-ヺ]");
+        if (!korean && !kana && !(japanese && Han(input))) return null;
+        string result = korean ? Korean(input) : input;
+        if (kana || japanese && Han(input))
+        {
+            try { result = Japanese(result); }
+            catch (Exception error)
+            {
+                if (!(error is System.Runtime.InteropServices.ExternalException || error is ArgumentException ||
+                    error is InvalidOperationException || error is NotSupportedException || error is TypeLoadException ||
+                    error is UnauthorizedAccessException || error is System.IO.FileNotFoundException)) throw;
+            }
+            if (string.IsNullOrWhiteSpace(result) || Regex.IsMatch(result, @"[ぁ-ヺ]")) result = ReadKana(input);
+        }
+        return Han(result) || string.IsNullOrWhiteSpace(result) || result == input ? null : result;
+    }
+}
+
+internal sealed partial class SyncedLyrics
+{
+    internal bool Romanize;
+    private bool japaneseSong;
+    internal string CurrentReading
+    {
+        get { return Romanize && HasPreviewLine ? Lines[index].Reading : null; }
+    }
+
+    internal async void PrepareReading()
+    {
+        if (!Romanize || !HasPreviewLine || stopped) return;
+        var rows = Lines;
+        bool japanese = japaneseSong;
+        int first = index;
+        for (int i = first; i < rows.Count && i <= first + 1; i++)
+        {
+            var row = rows[i];
+            if (row.ReadingChecked || row.Reading != null) continue;
+            row.ReadingChecked = true;
+            try { row.Reading = await Task.Run(() => Romanization.ConvertLine(row.Text, japanese)); }
+            catch (Exception e) { System.Diagnostics.Debug.WriteLine(e.GetType().Name); }
+            if (stopped || !Romanize || Lines != rows) return;
+            if (index == i && row.Reading != null && Changed != null) Changed();
+        }
+    }
+}

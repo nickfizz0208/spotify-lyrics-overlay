@@ -184,8 +184,8 @@ internal sealed partial class SyncedLyrics
 
     private static bool SameTitle(int source, object song, Track track)
     {
-        string title = NormalizeMetadata(Str(song, source == Kugou ? "songname" : "name"));
-        return title.Length > 0 && title == NormalizeMetadata(track.Title);
+        string title = SongKey(Str(song, source == Kugou ? "songname" : "name"), track.Artist);
+        return title.Length > 0 && title == SongKey(track.Title, track.Artist);
     }
 
     private static bool Matches(int source, object song, Track track, string artist)
@@ -217,14 +217,15 @@ internal sealed partial class SyncedLyrics
     private static List<Line> ReadSong(int source, object song, string query, CancellationToken token, Request send,
         Action<List<Line>> preview)
     {
-        string original, translation = "", timed = "", krc = null, download = null;
+        string original, translation = "", timed = "", reading = "", krc = null, download = null;
         if (source == NetEase)
         {
-            object data = send("https://music.163.com/api/song/lyric?lv=1&tv=1&yv=1&id=" + Escape(Str(song, "id")),
+            object data = send("https://music.163.com/api/song/lyric?lv=1&tv=1&yv=1&rv=1&id=" + Escape(Str(song, "id")),
                 token, "https://music.163.com/");
             original = Str(data, "lrc", "lyric");
             timed = Str(data, "yrc", "lyric");
             translation = Str(data, "tlyric", "lyric");
+            reading = Str(data, "romalrc", "lyric");
         }
         else if (source == QQMusic)
         {
@@ -257,6 +258,7 @@ internal sealed partial class SyncedLyrics
             @"^(作词|作詞|作曲|编曲|編曲|翻译|翻譯|制作人|製作人|混音)\s*[:：]"));
         if (!lines.Any(x => x.Text.Length > 0)) return null;
         AttachTranslations(lines, Parse(translation));
+        if (!string.IsNullOrWhiteSpace(reading)) AttachReadings(lines, Parse(reading));
         if (timed.Length > 0) AttachYrc(lines, timed);
         if (download != null)
         {
@@ -286,7 +288,13 @@ internal sealed partial class SyncedLyrics
         if (source == Lrclib) return skip > 0 ? null : Download(track, token);
         if (send == null) send = Json;
         string artist = ArtistSeparator.Split(track.Artist)[0].Trim();
-        string query = track.Title + " " + (ArtistKey(artist) == "sakanaction" ? "サカナクション" : artist);
+        string lead = ArtistKey(artist);
+        string title = SearchTitle(track.Title);
+        string alias = SongKey(title, artist);
+        if (lead == "yoasobi" && (alias == "アイドル" || alias == "夜に駆ける")) title = alias;
+        if (lead == "sakanaction" && alias == NormalizeMetadata("新宝島")) title = "新宝島";
+        if (lead == "sakanaction" && alias == NormalizeMetadata("怪獣")) title = "怪獣";
+        string query = title + " " + (lead == "sakanaction" ? "サカナクション" : artist);
         // Japanese titles keep their kanji; Chinese ones are searched in Simplified.
         if (!ContainsKana(query)) query = Simplified(query);
         var found = SearchCatalog(source, query, token, send).ToList();
@@ -305,6 +313,21 @@ internal sealed partial class SyncedLyrics
             if (rows != null && (track.Length <= 0 || rows.Last().Seconds <= track.Length + 3)) return rows;
         }
         return null;
+    }
+
+    internal static void AttachReadings(List<Line> lines, List<Line> readings)
+    {
+        if (readings == null || !lines.Any(x => ContainsKana(x.Text) || Regex.IsMatch(x.Text, "[가-힣]"))) return;
+        foreach (var line in lines)
+        {
+            int i = Nearest(readings, line.Seconds);
+            if (i < 0 || Math.Abs(readings[i].Seconds - line.Seconds) > 0.35) continue;
+            string value = readings[i].Text.Trim();
+            if (value.Length > 0 && value.Length <= 1024 && Regex.IsMatch(value, "[a-zA-Z]") &&
+                !ContainsHan(value) && !ContainsKana(value) && !Regex.IsMatch(value, "[가-힣]") &&
+                (ContainsHan(line.Text) || ContainsKana(line.Text) || Regex.IsMatch(line.Text, "[가-힣]")))
+                line.Reading = value;
+        }
     }
 
     private static string Compact(string text)
@@ -447,6 +470,9 @@ internal sealed partial class SyncedLyrics
                 token.ThrowIfCancellationRequested();
                 var netease = jobs[NetEase];
                 if (netease.Status == TaskStatus.RanToCompletion) MatchTiming(selected, netease.Result);
+                foreach (int id in AutomaticOrder)
+                    if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion)
+                        FillExtras(selected, jobs[id].Result);
                 return selected;
             }
             finally
@@ -474,7 +500,7 @@ internal sealed partial class SyncedLyrics
                 if (token.IsCancellationRequested || Interlocked.CompareExchange(ref shown, 1, 0) != 0) return;
                 // KRC and MatchTiming can still mutate the provider's rows.
                 var snapshot = lines.Select(x => new Line { Source = source, Text = x.Text,
-                    Seconds = x.Seconds, Chinese = x.Chinese, Words = x.Words }).ToList();
+                    Seconds = x.Seconds, Chinese = x.Chinese, Reading = x.Reading, Words = x.Words }).ToList();
                 publish(StripCredits(snapshot, track));
             };
             var best = FastSelection(Translation, token, (id, ct) =>

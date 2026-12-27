@@ -201,9 +201,29 @@ internal sealed partial class SyncedLyrics
         row.Words = mapped.ToArray();
     }
 
+    // Only augment identical cues. Never wait for a slower catalog for extras.
+    internal static void FillExtras(List<Line> rows, List<Line> source)
+    {
+        if (rows == null || source == null || rows == source) return;
+        foreach (var row in rows)
+        {
+            if (row.Text.Length == 0 || (row.Chinese != null && row.Reading != null)) continue;
+            int i = FindLine(source, row.Seconds);
+            if (i + 1 < source.Count && (i < 0 || source[i+1].Seconds - row.Seconds < row.Seconds - source[i].Seconds)) i++;
+            if (i < 0 || Math.Abs(source[i].Seconds - row.Seconds) > 0.35) continue;
+            var other = source[i];
+            if (other.Chinese == null && other.Reading == null) continue;
+            string key = Compact(row.Text);
+            if (key.Length == 0 || key != Compact(other.Text)) continue;
+            if (row.Chinese == null) row.Chinese = other.Chinese;
+            if (row.Reading == null && !other.ReadingChecked) row.Reading = other.Reading;
+        }
+    }
+
     internal static void MatchTiming(List<Line> lines, List<Line> timed)
     {
         if (lines == null || timed == null || lines == timed) return;
+        FillExtras(lines, timed);
         foreach (Line line in timed)
             if (line.Words != null) AttachMatchedWords(lines, line.Seconds, line.Text, line.Words);
         // Providers split phrases differently: "Baby" + "Got me looking so crazy" in
@@ -241,6 +261,7 @@ internal sealed partial class SyncedLyrics
         // Same recording: most chosen lines start within a second of a timed line.
         int aligned = a.Count(x => b.Any(y => Math.Abs(y.Seconds - x.Seconds) <= 1.0));
         if (aligned < a.Count * 0.7) return chosen;
+        FillExtras(timed, chosen);
         foreach (var row in timed)
         {
             if (row.Chinese != null || row.Text.Trim().Length == 0) continue;

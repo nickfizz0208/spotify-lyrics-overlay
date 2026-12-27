@@ -25,7 +25,7 @@ internal sealed partial class SyncedLyrics
     private static readonly Regex TimeTag = new Regex(@"\[" + Timestamp + @"\]", RegexOptions.Compiled);
     private static readonly Regex WordTag = new Regex("<" + Timestamp + ">");
     private static readonly Regex OffsetTag = new Regex(@"\[offset:\s*([+-]?\d+)\]", RegexOptions.IgnoreCase);
-    private static readonly Regex ArtistSeparator = new Regex(@",\s*|;\s*|\s+(?:feat\.?|ft\.?)\s+",
+    private static readonly Regex ArtistSeparator = new Regex(@",\s*|;\s*|\s+(?:feat\.?|ft\.?|with|&)\s+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex MetadataPunctuation = new Regex(@"[^\p{L}\p{M}\p{N}]+");
     private const string LatinFont = "Segoe UI";
@@ -121,7 +121,8 @@ internal sealed partial class SyncedLyrics
     internal sealed class Line
     {
         internal double Seconds;
-        internal string Text, Chinese;
+        internal string Text, Chinese, Reading;
+        internal bool ReadingChecked;
         internal Word[] Words;
         internal int Source;
     }
@@ -583,7 +584,9 @@ internal sealed partial class SyncedLyrics
                     if (sample.Length >= 8192) break;
                     sample.Append(row.Text, 0, Math.Min(row.Text.Length, 8192 - sample.Length));
                 }
-            lyricFont = ChooseFont(sample.ToString());
+            string content = sample.ToString();
+            lyricFont = ChooseFont(content);
+            japaneseSong = ContainsKana(content);
         }
         Lines = lyrics;
         index = nextIndex;
@@ -592,6 +595,7 @@ internal sealed partial class SyncedLyrics
 
     private void Notify()
     {
+        PrepareReading();
         if (Changed != null) Changed();
     }
 
@@ -709,10 +713,36 @@ internal sealed partial class SyncedLyrics
         return MetadataPunctuation.Replace(Simplified((value ?? "").Normalize(NormalizationForm.FormKC)).ToLowerInvariant(), " ").Trim();
     }
 
+    private static string SearchTitle(string title)
+    {
+        // Remove a trailing guest credit only. Preserve live/remix and TV edits.
+        return Regex.Replace(title ?? "", @"\s*[\(\[]\s*(?:feat\.?|ft\.?|with)\s+[^()\[\]]+[\)\]]\s*$",
+            "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Trim();
+    }
+
+    internal static string SongKey(string title, string artist)
+    {
+        string key = NormalizeMetadata(Regex.Replace(SearchTitle(title), @"(?<=\p{L})['’ʼ](?=\p{L})", ""));
+        string lead = ArtistKey(ArtistSeparator.Split(artist ?? "")[0]);
+        if (lead == "yoasobi")
+        {
+            if (key == "idol" || key == "aidoru" || key == "あいどる") return "アイドル";
+            if (key == "yoru ni kakeru" || key == "yorunikakeru" || key == "よるにかける") return "夜に駆ける";
+        }
+        if (lead == "sakanaction")
+        {
+            if (key == "shin takarajima" || key == "しんたからじま") return NormalizeMetadata("新宝島");
+            if (key == "kaiju" || key == "かいじゅう") return NormalizeMetadata("怪獣");
+        }
+        return key;
+    }
+
     private static string ArtistKey(string value)
     {
         string name = NormalizeMetadata(value);
         if (name == "魚韻" || name == "鱼韵" || name == "サカナクション") return "sakanaction";
+        if (name == "米津玄師" || name == "米津玄师" || name == "yonezu kenshi") return "kenshi yonezu";
+        if (name == "宇多田ヒカル" || name == "utada hikaru") return "hikaru utada";
         return name;
     }
 
@@ -748,10 +778,10 @@ internal sealed partial class SyncedLyrics
     internal static List<Line> BestLyrics(IEnumerable<Record> candidates, string title, string artist, string album, double duration)
     {
         if (candidates == null) return null;
-        string song = NormalizeMetadata(title), artistName = ArtistKey(artist), albumName = NormalizeMetadata(album);
+        string song = SongKey(title, artist), artistName = ArtistKey(artist), albumName = NormalizeMetadata(album);
         string leadArtist = ArtistKey(ArtistSeparator.Split(artist)[0]);
         var matching = candidates.Where(record => record != null && !record.instrumental &&
-            !string.IsNullOrWhiteSpace(record.syncedLyrics) && NormalizeMetadata(record.trackName) == song &&
+            !string.IsNullOrWhiteSpace(record.syncedLyrics) && SongKey(record.trackName, artist) == song &&
             (duration <= 0 || Math.Abs(record.duration - duration) <= 3))
             .Select(record => new
             {
@@ -888,7 +918,7 @@ internal sealed partial class SyncedLyrics
         }
         // Without real word timing the sweep is only a guess, so it is optional.
         bool sweep = Karaoke && (line.Words != null || EstimateKaraoke);
-        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, sweep ? line : null);
+        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, sweep ? line : null, CurrentReading);
     }
 
     internal bool AdvanceHighlight(Bitmap frame, DateTimeOffset now)
@@ -917,7 +947,7 @@ internal sealed partial class SyncedLyrics
                 Translation == OriginalOnly ? null : "海邊的清晨");
         Line line = Lines[index];
         return RenderRows(size, new[] { line.Text }, scale, false, lyricFont, CurrentTranslation,
-            Karaoke && (line.Words != null || EstimateKaraoke) ? line : null);
+            Karaoke && (line.Words != null || EstimateKaraoke) ? line : null, CurrentReading);
     }
 
     internal Bitmap RenderPreview(Size size, float textScale)
@@ -952,13 +982,13 @@ internal sealed partial class SyncedLyrics
     }
 
     private Bitmap RenderRows(Size size, string[] text, float textScale, bool intro, string family,
-        string translation = null, Line active = null)
+        string translation = null, Line active = null, string reading = null)
     {
         // Lyrics use 1, 3 or 5 rows with the current line in the middle.
         int count = intro ? 2 : text.Length, center = count / 2;
         bool single = !intro && count == 1;
-        bool bilingual = !string.IsNullOrWhiteSpace(translation);
-        if (bilingual && translation.Length > 1024)
+        bool bilingual = !string.IsNullOrWhiteSpace(translation) || !string.IsNullOrWhiteSpace(reading);
+        if (translation != null && translation.Length > 1024)
             translation = translation.Substring(0, char.IsHighSurrogate(translation[1023]) ? 1023 : 1024) + "…";
         // Bound work on very long imported lines. Always leave the active row
         // readable even if one of its neighbours would otherwise shrink it to zero.
@@ -1011,7 +1041,15 @@ internal sealed partial class SyncedLyrics
                     {
                         rows = Wrapped(text[center], primary, measure, format, wrap, room, ref longest);
                         originalWidth = longest;
-                        if (bilingual) translated = Wrapped(translation, secondary, measure, format, wrap, room, ref longest);
+                        if (bilingual)
+                        {
+                            var extraRows = new List<string>();
+                            if (!string.IsNullOrWhiteSpace(reading))
+                                extraRows.AddRange(Wrapped(reading, secondary, measure, format, wrap, room, ref longest));
+                            if (!string.IsNullOrWhiteSpace(translation))
+                                extraRows.AddRange(Wrapped(translation, secondary, measure, format, wrap, room, ref longest));
+                            translated = extraRows.ToArray();
+                        }
                         // Neighbours never force the current line smaller. They are elided instead.
                         for (int i = 0; i < text.Length; i++)
                             if (i != center)

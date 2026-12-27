@@ -118,6 +118,8 @@ LRCLIB 的 `FindLyrics` 在資料適用時嘗試精確查詢，再以歌名和�
 
 ### 資料出境與失敗處理
 
+[Romanization.cs](../src/Romanization.cs) 由獨立的 `Romanize` 設定控制，預設關閉。優先保留同步的來源讀音，磁碟快取的 R 欄位可省略。缺少讀音時在背景處理當前句和下一句，使用 Windows 日文讀音分析與本機假名、韓文轉寫。換歌後舊結果不觸發重繪。拼音與譯文共用副行排版，逐字時間仍對應原文。
+
 [LyricTranslation.cs](../src/LyricTranslation.cs) 只在已啟用線上翻譯時處理缺譯的線上原文。`TranslateMissing` 從目前句起巡覽、排除本機列與既有譯文、去除重複文字、按語言分批。取消時停止回寫，回應行數不符則捨棄該批。結果更新既有歌詞列，保留原時間與歌詞行身分。
 
 LRCLIB 與更新使用 [WindowsHttp.cs](../src/WindowsHttp.cs)。其餘歌詞來源與翻譯主要走 `LyricSources.cs` 的 `Json`。排查時先分辨網路路徑。各歌詞來源分開記錄 HTTP 429 和 `Retry-After` 的冷卻期限，逾時或伺服器 5xx 暫停該來源 5 秒。自動模式仍可向其他可用來源查詢。一般可復原查詢錯誤目前延後約 30 秒，與查無結果的快取分開處理。避免記錄完整翻譯網址、請求本文或本機 LRC。

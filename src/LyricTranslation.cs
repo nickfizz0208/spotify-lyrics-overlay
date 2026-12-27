@@ -34,7 +34,7 @@ internal sealed partial class SyncedLyrics
     internal static bool ChineseLyrics(List<Line> rows)
     {
         var sung = rows.Where(r => r.Text.Trim().Length > 0).ToList();
-        if (sung.Count == 0) return false;
+        if (sung.Count == 0 || sung.Any(r => ContainsKana(r.Text))) return false;
         int chinese = sung.Count(r => ContainsHan(r.Text) && !ContainsKana(r.Text) && !Regex.IsMatch(r.Text, @"[\uac00-\ud7af]"));
         return chinese * 2 > sung.Count;
     }

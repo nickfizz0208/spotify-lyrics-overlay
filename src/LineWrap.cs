@@ -25,6 +25,9 @@ internal static class LineWrap
             if (!space && !wide) continue;
             if (Closing.IndexOf(text[i]) >= 0 || Opening.IndexOf(text[i - 1]) >= 0) continue;
             int score = Math.Abs(i - middle) * 4 - (space ? length / 2 : 0);
+            int before = space ? i - 2 : i - 1;
+            if (before >= 0 && "、。，,.!?！？;；".IndexOf(text[before]) >= 0) score -= 6;
+            if (wide && "はがをにへでのと".IndexOf(text[i]) >= 0) score += 5;
             if (score < bestScore) { bestScore = score; best = i; }
         }
         if (best > 0) return best;

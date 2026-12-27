@@ -248,7 +248,7 @@ internal sealed partial class SyncedLyrics
     private sealed class StoredLine
     {
         public double S;
-        public string T, C;
+        public string T, C, R;
         public int O;
         public double[] W;
     }
@@ -287,7 +287,7 @@ internal sealed partial class SyncedLyrics
             foreach (var row in stored.Lines)
             {
                 if (row.T == null || row.O <= 0) return null;
-                var line = new Line { Seconds = row.S, Text = row.T, Chinese = row.C, Source = row.O };
+                var line = new Line { Seconds = row.S, Text = row.T, Chinese = row.C, Reading = row.R, Source = row.O };
                 if (row.W != null && row.W.Length > 0 && row.W.Length % 3 == 0)
                 {
                     line.Words = new Word[row.W.Length / 3];
@@ -326,7 +326,7 @@ internal sealed partial class SyncedLyrics
                 Format = CacheFormat, Variant = variant, Fetched = fetched.Ticks,
                 Lines = lines.Select(line => new StoredLine
                 {
-                    S = line.Seconds, T = line.Text, C = line.Chinese, O = line.Source,
+                    S = line.Seconds, T = line.Text, C = line.Chinese, R = line.ReadingChecked ? null : line.Reading, O = line.Source,
                     W = line.Words == null ? null : line.Words.SelectMany(w => new[] { w.Start, w.End, w.Until }).ToArray(),
                 }).ToList(),
             };

@@ -24,7 +24,7 @@ $references = @(
     '/r:System.Web.Extensions.dll'
     '/r:System.IO.Compression.dll'
 )
-$references += 'Foundation','Graphics','Media','UI','System' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
+$references += 'Foundation','Graphics','Media','UI','System','Globalization' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
 if (!(Test-Path -LiteralPath $compiler) -or !$facade -or !$eventFacade) {
     throw 'Windows .NET Framework compiler and reference assemblies are required.'
 }
@@ -63,6 +63,7 @@ using System.Reflection;
         'src\KaraokeMask.cs'
         'src\LyricSources.cs'
         'src\LyricTranslation.cs'
+        'src\Romanization.cs'
         'src\SpotifyTimeline.cs'
         'src\PlacementGuide.cs'
         'src\PlacementArtwork.cs'
