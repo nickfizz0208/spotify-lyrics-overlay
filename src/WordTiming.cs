@@ -208,9 +208,8 @@ internal sealed partial class SyncedLyrics
         foreach (var row in rows)
         {
             if (row.Text.Length == 0 || ((!translations || row.Chinese != null) && row.Reading != null && !row.ReadingChecked)) continue;
-            int i = FindLine(source, row.Seconds);
-            if (i + 1 < source.Count && (i < 0 || source[i+1].Seconds - row.Seconds < row.Seconds - source[i].Seconds)) i++;
-            if (i < 0 || Math.Abs(source[i].Seconds - row.Seconds) > 0.35) continue;
+            int i = PairedCue(row, rows, source);
+            if (i < 0) continue;
             var other = source[i];
             if (other.Chinese == null && other.Reading == null) continue;
             string key = Compact(row.Text);
@@ -264,14 +263,22 @@ internal sealed partial class SyncedLyrics
         // Same recording: most chosen lines start within a second of a timed line.
         int aligned = a.Count(x => b.Any(y => Math.Abs(y.Seconds - x.Seconds) <= 1.0));
         if (aligned < a.Count * 0.7) return chosen;
+        // Similar timestamps alone do not establish that two texts match.
+        // Allow a romanized track to be replaced by its native script.
+        bool nativeScript = !a.Any(x => ContainsKana(x.Text) || ContainsHan(x.Text) || Regex.IsMatch(x.Text, "[가-힣]")) &&
+            b.Any(x => ContainsKana(x.Text) || Regex.IsMatch(x.Text, "[가-힣]"));
+        if (!nativeScript)
+        {
+            var keys = new HashSet<string>(b.Select(x => Compact(x.Text)).Where(x => x.Length != 0));
+            if (a.Count(x => keys.Contains(Compact(x.Text))) < a.Count * 0.5) return chosen;
+        }
         FillExtras(timed, chosen, translations);
-        if (!translations) return timed;
+        if (!translations || !nativeScript) return timed;
         foreach (var row in timed)
         {
             if (row.Chinese != null || row.Text.Trim().Length == 0) continue;
-            Line source = a.Where(x => x.Chinese != null && Math.Abs(x.Seconds - row.Seconds) <= 0.5)
-                .OrderBy(x => Math.Abs(x.Seconds - row.Seconds)).FirstOrDefault();
-            if (source != null) row.Chinese = source.Chinese;
+            int match = PairedCue(row, b, a);
+            if (match >= 0) row.Chinese = a[match].Chinese;
         }
         return timed;
     }

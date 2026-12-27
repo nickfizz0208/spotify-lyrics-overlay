@@ -363,6 +363,18 @@ internal static partial class OverlayUpdateTests
             syncedLyrics = "[00:01]start\n[00:45]middle\n[01:30]finish" };
         Assert(SyncedLyrics.BestLyrics(new[] { partialSong, completeSong }, "Demo", "A & B", "", 100).Count == 3,
             "prefer complete lyrics among equally close recordings");
+        var rapid = SyncedLyrics.Parse("[00:01.00]あ\n[00:01.20]い\n[00:01.40]う");
+        SyncedLyrics.AttachReadings(rapid, SyncedLyrics.Parse("[00:01.19]i"));
+        SyncedLyrics.AttachTranslations(rapid, SyncedLyrics.Parse("[00:01.19]中間"));
+        Assert(rapid.Count(x => x.Chinese != null || x.Reading != null) == 1 &&
+            rapid[1].Chinese == "中間" && rapid[1].Reading == "i", "one reading and translation per rapid cue");
+        var dense = SyncedLyrics.Parse("[00:01.00]go fast now\n[00:01.40]next");
+        SyncedLyrics.AttachYrc(dense, "[1000,400](1000,105,0)go (1105,115,0)fast (1220,175,0)now");
+        Assert(dense[0].Words.Length == 3 && Math.Abs(dense[0].Words[2].Start - 1.22) < 0.001,
+            "preserve tightly spaced English word boundaries");
+        var wrong = SyncedLyrics.Parse("[00:01.00]different words");
+        Assert(SyncedLyrics.PreferTimed(wrong, dense.Take(1).ToList()) == wrong,
+            "matching timestamps alone cannot replace unrelated English lyrics");
         var cues = SyncedLyrics.Parse("[00:01]ねこ\n[00:03]とり\n[00:05]あめ");
         SyncedLyrics.AttachReadings(cues, SyncedLyrics.Parse("[00:01.15]neko\n[00:03.50]tori\n[00:05]ame"));
         cues[0].Chinese = "貓";

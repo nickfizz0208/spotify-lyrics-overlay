@@ -192,7 +192,8 @@ internal sealed partial class SyncedLyrics
     {
         if (!SameTitle(source, song, track)) return false;
         // A manual search may leave the artist empty; then the title and length decide.
-        if (ArtistKey(artist).Length > 0 && !CatalogArtists(source, song).Any(a => ArtistKey(a) == ArtistKey(artist)))
+        if (ArtistKey(artist).Length > 0 && !CatalogArtists(source, song).Any(a => ArtistKey(a) == ArtistKey(artist) ||
+            ArtistKey(ArtistSeparator.Split(a ?? "")[0]) == ArtistKey(artist)))
             return false;
         return track.Length <= 0 || Math.Abs(track.Length - Duration(source, song)) <= 3;
     }
@@ -236,10 +237,12 @@ internal sealed partial class SyncedLyrics
             string mid = Str(song, "mid");
             if (mid.Length == 0) return null;
             object data = QQ(send, module, method,
-                new { songMID = mid, songID = 0, trans = 1, qrc = 0, roma = 0 }, token);
+                new { songMID = mid, songID = 0, trans = 1, qrc = 0, roma = 1 }, token);
             if (Str(data, "lyric").Length == 0 && data != null)
                 data = QQ(send, module, method, new { songMID = mid, songID = 0 }, token);
             original = Decode64(Str(data, "lyric"));
+            try { reading = Decode64(Str(data, "roma")); }
+            catch (FormatException) { reading = ""; }
             try { translation = Decode64(Str(data, "trans")); }
             catch (FormatException) { } // A broken translation should not suppress the original.
         }
@@ -324,9 +327,8 @@ internal sealed partial class SyncedLyrics
         if (readings == null || !lines.Any(x => ContainsKana(x.Text) || Regex.IsMatch(x.Text, "[가-힣]"))) return;
         foreach (var line in lines)
         {
-            int i = FindLine(readings, line.Seconds);
-            if (i + 1 < readings.Count && (i < 0 || readings[i+1].Seconds - line.Seconds < line.Seconds - readings[i].Seconds)) i++;
-            if (i < 0 || Math.Abs(readings[i].Seconds - line.Seconds) > 0.35) continue;
+            int i = PairedCue(line, lines, readings);
+            if (i < 0) continue;
             string value = readings[i].Text.Trim();
             if (value.Length > 0 && value.Length <= 1024 && Regex.IsMatch(value, "[a-zA-Z]") &&
                 !ContainsHan(value) && !ContainsKana(value) && !Regex.IsMatch(value, "[가-힣]") &&
