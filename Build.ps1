@@ -13,15 +13,19 @@ $compiler = Join-Path $framework 'csc.exe'
 $facadeRoot = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Runtime'
 $facade = Get-ChildItem -LiteralPath $facadeRoot -Filter System.Runtime.dll -Recurse |
     Where-Object DirectoryName -like '*v4.0_4.0.0.0__*' | Select-Object -First 1
+$eventRoot = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Runtime.InteropServices.WindowsRuntime'
+$eventFacade = Get-ChildItem -LiteralPath $eventRoot -Filter System.Runtime.InteropServices.WindowsRuntime.dll -Recurse |
+    Where-Object DirectoryName -like '*v4.0_4.0.0.0__*' | Select-Object -First 1
 $metadata = Join-Path $env:WINDIR 'System32\WinMetadata'
 $references = @(
     "/r:$($facade.FullName)"
+    "/r:$($eventFacade.FullName)"
     "/r:$framework\System.Runtime.WindowsRuntime.dll"
     '/r:System.Web.Extensions.dll'
     '/r:System.IO.Compression.dll'
 )
 $references += 'Foundation','Graphics','Media','UI','System' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
-if (!(Test-Path -LiteralPath $compiler) -or !$facade) {
+if (!(Test-Path -LiteralPath $compiler) -or !$facade -or !$eventFacade) {
     throw 'Windows .NET Framework compiler and reference assemblies are required.'
 }
 
