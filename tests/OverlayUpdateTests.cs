@@ -960,7 +960,7 @@ internal static partial class OverlayUpdateTests
     }
 
     // Opt-in live probe. Fixed public metadata only. Never log lyrics or request URLs.
-    private static int MeasureLiveCatalog()
+    private static int MeasureLiveCatalog(bool direct)
     {
         var tracks = new[] {
             new SyncedLyrics.Track { Title = "Shape of You", Artist = "Ed Sheeran", Album = "÷", Duration = 234 },
@@ -968,7 +968,12 @@ internal static partial class OverlayUpdateTests
             new SyncedLyrics.Track { Title = "アイドル", Artist = "YOASOBI", Album = "アイドル", Duration = 213 },
             new SyncedLyrics.Track { Title = "Dynamite", Artist = "BTS", Album = "BE", Duration = 199 },
             new SyncedLyrics.Track { Title = "Blinding Lights", Artist = "The Weeknd", Album = "After Hours", Duration = 200 },
-            new SyncedLyrics.Track { Title = "七里香", Artist = "周杰倫", Album = "七里香", Duration = 299 }
+            new SyncedLyrics.Track { Title = "七里香", Artist = "周杰倫", Album = "七里香", Duration = 299 },
+            new SyncedLyrics.Track { Title = "밤편지", Artist = "아이유", Album = "Palette", Duration = 253 },
+            new SyncedLyrics.Track { Title = "봄날", Artist = "방탄소년단", Album = "You Never Walk Alone", Duration = 274 },
+            new SyncedLyrics.Track { Title = "Ditto", Artist = "NewJeans", Album = "NewJeans 'OMG'", Duration = 185 },
+            new SyncedLyrics.Track { Title = "사계", Artist = "태연", Album = "사계 (Four Seasons)", Duration = 189 },
+            new SyncedLyrics.Track { Title = "How You Like That", Artist = "BLACKPINK", Album = "THE ALBUM", Duration = 182 }
         };
         RunWindowsForms(async delegate
         {
@@ -995,14 +1000,16 @@ internal static partial class OverlayUpdateTests
                     };
                     clock.Start();
                     await engine.ApplyTrack(t);
-                    Console.WriteLine("COLD end {0} total={1}ms first={2} final={3} status={4}",
+                    Console.WriteLine("COLD end {0} total={1}ms first={2} final={3} hangul={4} translated={5} status={6}",
                         t.Title, clock.ElapsedMilliseconds, first, engine.HasLyrics ? engine.Lines[0].Source : -1,
-                        engine.Status);
+                        engine.HasLyrics && engine.Lines.Any(x => x.Text.Any(c => c >= '가' && c <= '힣')),
+                        engine.HasLyrics && engine.Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)), engine.Status);
                     overlay.Close();
                 }
                 await Task.Delay(500);
             }
         });
+        if (!direct) return 0;
         foreach (int id in SyncedLyrics.AutomaticOrder)
         {
             foreach (var t in tracks.Take(4))
@@ -1222,7 +1229,8 @@ internal static partial class OverlayUpdateTests
         // Saved lyrics and timing offsets go to a throwaway folder, never the user's.
         SyncedLyrics.StoreRoot = Path.Combine(Path.GetTempPath(), "SpotifyLyricsOverlayTests-" + Guid.NewGuid().ToString("N"));
         if (args.Length == 1 && args[0] == "--check-karaoke") return CheckLiveKaraoke();
-        if (args.Length == 1 && args[0] == "--measure-catalog") return MeasureLiveCatalog();
+        if (args.Length == 1 && args[0] == "--measure-catalog") return MeasureLiveCatalog(true);
+        if (args.Length == 1 && args[0] == "--measure-auto") return MeasureLiveCatalog(false);
         if (args.Length == 1 && args[0] == "--check-catalog") return CheckLiveCatalog();
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-lyrics")
