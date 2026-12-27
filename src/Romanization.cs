@@ -4,6 +4,8 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Threading;
+using System.Collections.Concurrent;
 
 // Local pronunciation aid. No remote conversion, including for imported LRC.
 internal static class Romanization
@@ -162,6 +164,32 @@ internal sealed partial class SyncedLyrics
         get { return Romanize && HasPreviewLine ? Lines[index].Reading : null; }
     }
 
+    // The Windows reading service needs an STA on some installations.
+    // Serialize calls away from the overlay and bound work during rapid seeks.
+    private static readonly BlockingCollection<Action> readingQueue = new BlockingCollection<Action>(8);
+    private static readonly Lazy<Thread> readingThread = new Lazy<Thread>(() =>
+    {
+        var worker = new Thread(() =>
+        {
+            foreach (var work in readingQueue.GetConsumingEnumerable()) work();
+        });
+        worker.IsBackground = true;
+        worker.SetApartmentState(ApartmentState.STA);
+        worker.Start();
+        return worker;
+    });
+
+    private static Task<string> BackgroundReading(string text, bool japanese)
+    {
+        var completion = new TaskCompletionSource<string>();
+        if (!readingThread.Value.IsAlive || !readingQueue.TryAdd(() =>
+        {
+            try { completion.SetResult(Romanization.ConvertLine(text, japanese)); }
+            catch (Exception e) { completion.SetException(e); }
+        })) return null;
+        return completion.Task;
+    }
+
     internal async void PrepareReading()
     {
         if (!Romanize || !HasPreviewLine || stopped) return;
@@ -175,7 +203,9 @@ internal sealed partial class SyncedLyrics
             row.ReadingChecked = true;
             try
             {
-                var generated = await Task.Run(() => Romanization.ConvertLine(row.Text, japanese));
+                var pending = BackgroundReading(row.Text, japanese);
+                if (pending == null) { row.ReadingChecked = false; return; }
+                var generated = await pending;
                 if (row.Reading == null) row.Reading = generated;
             }
             catch (Exception e) { System.Diagnostics.Debug.WriteLine(e.GetType().Name); }
