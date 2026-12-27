@@ -116,7 +116,7 @@ internal static class Romanization
         var parts = new List<string>();
         foreach (var word in words)
         {
-            var reading = word.Yomi;
+            var reading = word.YomiText;
             if (string.IsNullOrEmpty(reading)) reading = word.DisplayText;
             if (word.DisplayText == "は") reading = "わ";
             if (word.DisplayText == "へ") reading = "え";

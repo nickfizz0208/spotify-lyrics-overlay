@@ -960,7 +960,7 @@ internal static partial class OverlayUpdateTests
     }
 
     // Opt-in live probe. Fixed public metadata only. Never log lyrics or request URLs.
-    private static int MeasureLiveCatalog(bool direct)
+    private static int MeasureLiveCatalog(bool direct, bool languages = false)
     {
         var tracks = new[] {
             new SyncedLyrics.Track { Title = "Shape of You", Artist = "Ed Sheeran", Album = "÷", Duration = 234 },
@@ -975,6 +975,73 @@ internal static partial class OverlayUpdateTests
             new SyncedLyrics.Track { Title = "사계", Artist = "태연", Album = "사계 (Four Seasons)", Duration = 189 },
             new SyncedLyrics.Track { Title = "How You Like That", Artist = "BLACKPINK", Album = "THE ALBUM", Duration = 182 }
         };
+        if (languages) tracks = new[] {
+            new SyncedLyrics.Track { Title = "Shape of You", Artist = "Ed Sheeran", Album = "", Duration = 234 },
+            new SyncedLyrics.Track { Title = "Blinding Lights", Artist = "The Weeknd", Album = "", Duration = 200 },
+            new SyncedLyrics.Track { Title = "Dynamite", Artist = "BTS", Album = "", Duration = 199 },
+            new SyncedLyrics.Track { Title = "Perfect", Artist = "Ed Sheeran", Album = "", Duration = 263 },
+            new SyncedLyrics.Track { Title = "Bad Habits", Artist = "Ed Sheeran", Album = "", Duration = 231 },
+            new SyncedLyrics.Track { Title = "Photograph", Artist = "Ed Sheeran", Album = "", Duration = 258 },
+            new SyncedLyrics.Track { Title = "Thinking Out Loud", Artist = "Ed Sheeran", Album = "", Duration = 282 },
+            new SyncedLyrics.Track { Title = "Someone Like You", Artist = "Adele", Album = "", Duration = 285 },
+            new SyncedLyrics.Track { Title = "Hello", Artist = "Adele", Album = "", Duration = 295 },
+            new SyncedLyrics.Track { Title = "Rolling in the Deep", Artist = "Adele", Album = "", Duration = 228 },
+            new SyncedLyrics.Track { Title = "Easy On Me", Artist = "Adele", Album = "", Duration = 224 },
+            new SyncedLyrics.Track { Title = "Yellow", Artist = "Coldplay", Album = "", Duration = 267 },
+            new SyncedLyrics.Track { Title = "The Scientist", Artist = "Coldplay", Album = "", Duration = 309 },
+            new SyncedLyrics.Track { Title = "Fix You", Artist = "Coldplay", Album = "", Duration = 295 },
+            new SyncedLyrics.Track { Title = "Viva La Vida", Artist = "Coldplay", Album = "", Duration = 242 },
+            new SyncedLyrics.Track { Title = "Counting Stars", Artist = "OneRepublic", Album = "", Duration = 257 },
+            new SyncedLyrics.Track { Title = "Apologize", Artist = "OneRepublic", Album = "", Duration = 208 },
+            new SyncedLyrics.Track { Title = "Believer", Artist = "Imagine Dragons", Album = "", Duration = 204 },
+            new SyncedLyrics.Track { Title = "Thunder", Artist = "Imagine Dragons", Album = "", Duration = 187 },
+            new SyncedLyrics.Track { Title = "Demons", Artist = "Imagine Dragons", Album = "", Duration = 177 },
+            new SyncedLyrics.Track { Title = "Love Yourself", Artist = "Justin Bieber", Album = "", Duration = 234 },
+            new SyncedLyrics.Track { Title = "Sorry", Artist = "Justin Bieber", Album = "", Duration = 201 },
+            new SyncedLyrics.Track { Title = "What Do You Mean?", Artist = "Justin Bieber", Album = "", Duration = 206 },
+            new SyncedLyrics.Track { Title = "As It Was", Artist = "Harry Styles", Album = "", Duration = 167 },
+            new SyncedLyrics.Track { Title = "Watermelon Sugar", Artist = "Harry Styles", Album = "", Duration = 174 },
+            new SyncedLyrics.Track { Title = "Flowers", Artist = "Miley Cyrus", Album = "", Duration = 200 },
+            new SyncedLyrics.Track { Title = "Levitating", Artist = "Dua Lipa", Album = "", Duration = 203 },
+            new SyncedLyrics.Track { Title = "Don't Start Now", Artist = "Dua Lipa", Album = "", Duration = 183 },
+            new SyncedLyrics.Track { Title = "bad guy", Artist = "Billie Eilish", Album = "", Duration = 194 },
+            new SyncedLyrics.Track { Title = "Blank Space", Artist = "Taylor Swift", Album = "", Duration = 231 },
+            new SyncedLyrics.Track { Title = "アイドル", Artist = "YOASOBI", Album = "", Duration = 213 },
+            new SyncedLyrics.Track { Title = "夜に駆ける", Artist = "YOASOBI", Album = "", Duration = 261 },
+            new SyncedLyrics.Track { Title = "群青", Artist = "YOASOBI", Album = "", Duration = 248 },
+            new SyncedLyrics.Track { Title = "怪物", Artist = "YOASOBI", Album = "", Duration = 206 },
+            new SyncedLyrics.Track { Title = "勇者", Artist = "YOASOBI", Album = "", Duration = 194 },
+            new SyncedLyrics.Track { Title = "祝福", Artist = "YOASOBI", Album = "", Duration = 196 },
+            new SyncedLyrics.Track { Title = "ハルジオン", Artist = "YOASOBI", Album = "", Duration = 198 },
+            new SyncedLyrics.Track { Title = "たぶん", Artist = "YOASOBI", Album = "", Duration = 258 },
+            new SyncedLyrics.Track { Title = "Lemon", Artist = "Kenshi Yonezu", Album = "", Duration = 256 },
+            new SyncedLyrics.Track { Title = "KICK BACK", Artist = "Kenshi Yonezu", Album = "", Duration = 193 },
+            new SyncedLyrics.Track { Title = "ピースサイン", Artist = "米津玄師", Album = "", Duration = 237 },
+            new SyncedLyrics.Track { Title = "馬と鹿", Artist = "米津玄師", Album = "", Duration = 265 },
+            new SyncedLyrics.Track { Title = "感電", Artist = "米津玄師", Album = "", Duration = 264 },
+            new SyncedLyrics.Track { Title = "アイネクライネ", Artist = "米津玄師", Album = "", Duration = 289 },
+            new SyncedLyrics.Track { Title = "新宝島", Artist = "サカナクション", Album = "", Duration = 305 },
+            new SyncedLyrics.Track { Title = "怪獣", Artist = "サカナクション", Album = "", Duration = 256 },
+            new SyncedLyrics.Track { Title = "First Love", Artist = "宇多田ヒカル", Album = "", Duration = 258 },
+            new SyncedLyrics.Track { Title = "丸ノ内サディスティック", Artist = "椎名林檎", Album = "", Duration = 236 },
+            new SyncedLyrics.Track { Title = "Pretender", Artist = "Official髭男dism", Album = "", Duration = 326 },
+            new SyncedLyrics.Track { Title = "Subtitle", Artist = "Official髭男dism", Album = "", Duration = 305 },
+            new SyncedLyrics.Track { Title = "ミックスナッツ", Artist = "Official髭男dism", Album = "", Duration = 213 },
+            new SyncedLyrics.Track { Title = "白日", Artist = "King Gnu", Album = "", Duration = 275 },
+            new SyncedLyrics.Track { Title = "逆夢", Artist = "King Gnu", Album = "", Duration = 307 },
+            new SyncedLyrics.Track { Title = "紅蓮華", Artist = "LiSA", Album = "", Duration = 238 },
+            new SyncedLyrics.Track { Title = "炎", Artist = "LiSA", Album = "", Duration = 275 },
+            new SyncedLyrics.Track { Title = "残響散歌", Artist = "Aimer", Album = "", Duration = 185 },
+            new SyncedLyrics.Track { Title = "カタオモイ", Artist = "Aimer", Album = "", Duration = 208 },
+            new SyncedLyrics.Track { Title = "踊", Artist = "Ado", Album = "", Duration = 208 },
+            new SyncedLyrics.Track { Title = "うっせぇわ", Artist = "Ado", Album = "", Duration = 202 },
+            new SyncedLyrics.Track { Title = "新時代", Artist = "Ado", Album = "", Duration = 226 },
+            new SyncedLyrics.Track { Title = "밤편지", Artist = "아이유", Album = "", Duration = 253 },
+            new SyncedLyrics.Track { Title = "봄날", Artist = "방탄소년단", Album = "", Duration = 274 },
+            new SyncedLyrics.Track { Title = "Ditto", Artist = "NewJeans", Album = "", Duration = 185 },
+            new SyncedLyrics.Track { Title = "사계", Artist = "태연", Album = "", Duration = 189 },
+            new SyncedLyrics.Track { Title = "How You Like That", Artist = "BLACKPINK", Album = "", Duration = 182 },
+        };
         RunWindowsForms(async delegate
         {
             foreach (var t in tracks)
@@ -986,6 +1053,7 @@ internal static partial class OverlayUpdateTests
                     engine.Provider = SyncedLyrics.Automatic;
                     engine.Translation = SyncedLyrics.ExistingTranslation;
                     t.Playing = true;
+                    engine.Romanize = languages;
                     t.Position = 45;
                     t.Rate = 1;
                     t.Updated = DateTimeOffset.UtcNow;
@@ -1007,6 +1075,17 @@ internal static partial class OverlayUpdateTests
                     {
                         double boundary = SyncedLyrics.VisibleUntil(engine.Lines, engine.LineIndex, t.Duration);
                         engine.Tick(t.PositionTime.AddSeconds(boundary - t.Anchor + 0.01));
+                    }
+                    if (languages && engine.HasLyrics)
+                    {
+                        await Task.Delay(250);
+                        bool japanese = Array.IndexOf(tracks, t) >= 30 && Array.IndexOf(tracks, t) < 60;
+                        var samples = engine.Lines.Where(x => System.Text.RegularExpressions.Regex.IsMatch(x.Text,
+                            japanese ? "[ぁ-ヺ一-龥]" : "[가-힣]")).Take(12).ToArray();
+                        int ready = samples.Count(x => !string.IsNullOrEmpty(x.Reading ?? Romanization.ConvertLine(x.Text, japanese)));
+                        Console.WriteLine("ROMA id={0} eligible={1} ready={2} current={3} timed={4}",
+                            Array.IndexOf(tracks, t), samples.Length, ready, engine.CurrentReading != null,
+                            engine.Lines.Any(x => x.Words != null));
                     }
                     Console.WriteLine("COLD end {0} total={1}ms first={2} final={3} hangul={4} translated={5} status={6}",
                         t.Title, lookupTime, first, engine.HasLyrics ? engine.Lines[0].Source : -1,
@@ -1238,6 +1317,7 @@ internal static partial class OverlayUpdateTests
         SyncedLyrics.StoreRoot = Path.Combine(Path.GetTempPath(), "SpotifyLyricsOverlayTests-" + Guid.NewGuid().ToString("N"));
         if (args.Length == 1 && args[0] == "--check-karaoke") return CheckLiveKaraoke();
         if (args.Length == 1 && args[0] == "--measure-catalog") return MeasureLiveCatalog(true);
+        if (args.Length == 1 && args[0] == "--measure-languages") return MeasureLiveCatalog(false, true);
         if (args.Length == 1 && args[0] == "--measure-auto") return MeasureLiveCatalog(false);
         if (args.Length == 1 && args[0] == "--check-catalog") return CheckLiveCatalog();
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
