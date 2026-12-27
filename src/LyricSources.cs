@@ -407,8 +407,8 @@ internal sealed partial class SyncedLyrics
         return translation == OriginalOnly || rows.Any(x => x.Chinese != null) || ChineseLyrics(rows);
     }
 
-    // Race the first pair. Refill a free slot on a miss even if the higher
-    // priority provider is still blocked. Consume results in catalog order.
+    // Launch LRCLIB for a quick first frame. Final selection still uses
+    // AutomaticOrder and QQ fills a free slot only when a fallback is needed.
     internal static List<Line> FastSelection(int translation, CancellationToken token,
         Func<int, CancellationToken, List<Line>> fetch, Action<int, List<Line>> preview)
     {
@@ -421,54 +421,37 @@ internal sealed partial class SyncedLyrics
                 if (rows != null && !ct.IsCancellationRequested) preview(id, rows);
                 return rows;
             }, ct);
-            var jobs = new Task<List<Line>>[AutomaticOrder.Length];
-            int next = 0;
-            Action launch = () =>
-            {
-                ct.ThrowIfCancellationRequested();
-                jobs[next] = start(AutomaticOrder[next]);
-                next++;
-            };
-            List<Line> netease = null;
+            var jobs = new Dictionary<int, Task<List<Line>>>();
             try
             {
-                launch();
-                launch();
+                jobs[Kugou] = start(Kugou);
+                jobs[NetEase] = start(NetEase);
+                jobs[Lrclib] = start(Lrclib);
                 var selected = SelectLyrics(Automatic, translation, id =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    int index = Array.IndexOf(AutomaticOrder, id);
-                    if (index == next) launch();
-                    var current = jobs[index];
-                    while (!current.IsCompleted && next < jobs.Length)
+                    if (id == Kugou)
                     {
-                        var other = jobs[next - 1];
-                        if (other != current)
-                        {
-                            Task.WaitAny(new Task[] { current, other }, ct);
-                            if (current.IsCompleted) break;
-                            if (other.Status == TaskStatus.RanToCompletion && other.Result != null &&
-                                Preferred(other.Result, translation)) break;
-                        }
-                        launch();
+                        // A slow Kugou request must not block QQ after a NetEase miss.
+                        var other = jobs[NetEase];
+                        Task.WaitAny(new Task[] { jobs[Kugou], other }, ct);
+                        if (!jobs[Kugou].IsCompleted && (other.Status != TaskStatus.RanToCompletion ||
+                            other.Result == null || !Preferred(other.Result, translation)))
+                            jobs[QQMusic] = start(QQMusic);
                     }
-                    var result = current.GetAwaiter().GetResult();
-                    if (id == NetEase) netease = result;
-                    return result;
+                    if (id == QQMusic && !jobs.ContainsKey(id)) jobs[id] = start(id);
+                    return jobs[id].GetAwaiter().GetResult();
                 });
                 token.ThrowIfCancellationRequested();
-                // A winning Kugou request can still use completed NetEase timing.
-                if (netease == null && jobs[1].Status == TaskStatus.RanToCompletion)
-                    netease = jobs[1].Result;
-                MatchTiming(selected, netease);
+                var netease = jobs[NetEase];
+                if (netease.Status == TaskStatus.RanToCompletion) MatchTiming(selected, netease.Result);
                 return selected;
             }
             finally
             {
                 stop.Cancel();
-                foreach (var job in jobs)
+                foreach (var job in jobs.Values)
                 {
-                    if (job == null) continue;
                     // Drain speculative requests before releasing the network slot.
                     try { job.GetAwaiter().GetResult(); }
                     catch (OperationCanceledException) { }
