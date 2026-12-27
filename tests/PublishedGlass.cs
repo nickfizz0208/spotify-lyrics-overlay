@@ -15,6 +15,11 @@ internal static class PublishedGlass
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd,
         int attribute, out Rectangle edges, int size);
 
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, int flags);
+    [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("dwmapi.dll")] private static extern int DwmFlush();
+
     private static void Settle()
     {
         var timer = Stopwatch.StartNew();
@@ -52,6 +57,10 @@ internal static class PublishedGlass
         Marshal.ThrowExceptionForHR(DwmGetWindowAttribute(window.Handle, 9, out edges, 16));
         var area = Rectangle.FromLTRB(edges.X, edges.Y, edges.Width, edges.Height);
         if (!Screen.PrimaryScreen.Bounds.Contains(area)) throw new Exception("Frame outside screen");
+        DwmFlush();
+        Console.WriteLine("Frame area {0}, client {1}, window {2}", area, window.RectangleToScreen(window.ClientRectangle), window.Bounds);
+        foreach (Point sample in new[] { new Point(area.Left+16,area.Top), new Point(area.Right-1,area.Bottom-125), new Point(area.Left+400,area.Top+5) })
+            Console.WriteLine("Frame owner {0} settings={1}",sample,GetAncestor(WindowFromPoint(sample),2)==window.Handle);
         var image = new Bitmap(area.Width, area.Height);
         using (var g = Graphics.FromImage(image)) g.CopyFromScreen(area.Location, Point.Empty, image.Size);
         return image;
@@ -62,7 +71,9 @@ internal static class PublishedGlass
     {
         try
         {
+            SetProcessDpiAwarenessContext(new IntPtr(-4));
             Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
             var app = Assembly.LoadFrom(args[0]);
             var type = app.GetType("Overlay", true);
             using (var panel = new Form { FormBorderStyle = FormBorderStyle.None,
@@ -106,36 +117,43 @@ internal static class PublishedGlass
                     panel.Paint -= stripes;
                     panel.BackColor = Color.FromArgb(58, 96, 139);
                     panel.Refresh();
-                    window.Bounds = new Rectangle(panel.Left + 20, panel.Top + 16, 780, 520);
+
                     Choose(blur, 1);
                     Choose(Find(window, "毛玻璃透明度"), 2);
                     using (var other = new Form { FormBorderStyle = FormBorderStyle.None,
                         StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(panel.Left, panel.Top, 12, 12) })
                     {
                         other.Show();
-                        using (var a = Frame(window, window))
-                        using (var b = Frame(window, other))
+                        int failures = 0;
+                        foreach (var bounds in new[] { window.Bounds, new Rectangle(panel.Left+20, panel.Top+16,780,520) })
                         {
-                            if (a.Size != b.Size) throw new Exception("Unexpected frame size");
-                            int changes = 0, bright = 0;
-                            for (int y = 0; y < a.Height; y++)
-                            for (int x = 0; x < a.Width; x++)
+                            window.Bounds = bounds;
+                            Settle();
+                            using (var a = Frame(window, window))
+                            using (var b = Frame(window, other))
                             {
-                                if (!((x >= 16 && x < a.Width - 16 && (y < 9 || y == a.Height - 1)) ||
-                                    (y >= 16 && y < a.Height - 16 && (x == 0 || x == a.Width - 1)))) continue;
-                                var p = a.GetPixel(x,y);
-                                var q = b.GetPixel(x,y);
-                                if (p.GetBrightness() > .8f || q.GetBrightness() > .8f) bright++;
-                                if (Math.Abs(p.R-q.R) > 3 || Math.Abs(p.G-q.G) > 3 || Math.Abs(p.B-q.B) > 3)
+                                if (a.Size != b.Size) throw new Exception("Unexpected frame size");
+                                int changes = 0, bright = 0;
+                                for (int y = 0; y < a.Height; y++)
+                                for (int x = 0; x < a.Width; x++)
                                 {
-                                    if (changes < 4) Console.WriteLine("Frame mismatch at {0},{1}: {2} vs {3}", x, y, p, q);
-                                    changes++;
+                                    if (!((x >= 16 && x < a.Width - 16 && (y < 9 || y == a.Height - 1)) ||
+                                        (y >= 16 && y < a.Height - 16 && (x == 0 || x == a.Width - 1)))) continue;
+                                    var p = a.GetPixel(x,y);
+                                    var q = b.GetPixel(x,y);
+                                    if (p.GetBrightness() > .8f || q.GetBrightness() > .8f) bright++;
+                                    if (Math.Abs(p.R-q.R) > 3 || Math.Abs(p.G-q.G) > 3 || Math.Abs(p.B-q.B) > 3)
+                                    {
+                                        if (changes < 4) Console.WriteLine("Frame mismatch at {0},{1}: {2} vs {3}", x, y, p, q);
+                                        changes++;
+                                    }
                                 }
+                                Console.WriteLine("Frame changes {0}, bright pixels {1}", changes, bright);
+                                failures += changes + bright;
                             }
-                            Console.WriteLine("Frame changes {0}, bright pixels {1}", changes, bright);
-                            if (changes != 0 || bright != 0) throw new Exception("Frame mismatch");
-                            Console.WriteLine("PASS published frame stays dark on focus loss");
                         }
+                        if (failures != 0) throw new Exception("Frame mismatch");
+                        Console.WriteLine("PASS published frame stays dark on focus loss");
                     }
                     window.Close();
                 }
