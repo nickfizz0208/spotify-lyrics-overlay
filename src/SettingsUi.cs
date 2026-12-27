@@ -57,7 +57,49 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private static readonly int InnerRadius = Math.Max(0, OuterRadius - Inset);
     private bool editingInk;
     internal bool GlassActive { get; private set; }
-    private bool applyingGlass;
+    private bool applyingGlass, blurFailed;
+    private SettingsBlur blur;
+    private Row blurRow;
+
+    private void RefreshBlurChoice()
+    {
+        if (blurRow == null || blurRow.IsDisposed) return;
+        blurRow.Control.Enabled = BlurActive;
+        blurRow.SetHint(BlurActive ? "調整設定視窗後方的模糊程度" : "目前環境無法調整模糊度");
+    }
+    internal bool BlurActive { get { return blur != null; } }
+
+    private void ReleaseBlur()
+    {
+        if (blur == null) return;
+        var surface = blur;
+        blur = null;
+        surface.Dispose();
+        if (IsHandleCreated) SettingsBlur.Transparent(Handle, false);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        ReleaseBlur();
+        base.OnHandleDestroyed(e);
+    }
+
+    private void PositionBlur()
+    {
+        if (blur == null) return;
+        try { blur.Follow(this); }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+            blurFailed = true;
+            ReleaseBlur();
+            GlassActive = SettingsGlass.Apply(Handle, true);
+            RefreshBlurChoice();
+            SyncCaption();
+            Invalidate(true);
+        }
+    }
+
     private readonly GlassTitle titleBar = new GlassTitle();
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int width, int height, int flags);
@@ -218,6 +260,16 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 
     internal bool HasSystemCaption { get { return (ReadStyle(Handle, -16) & 0xc00000) == 0xc00000; } }
 
+    private void SyncFrameColor()
+    {
+        // DWMWA_BORDER_COLOR uses COLORREF. Return native captions to the
+        // system default when glass is unavailable (including high contrast).
+        int color = GlassActive ? ColorTranslator.ToWin32(Raised) : -1;
+        try { DwmSetWindowAttribute(Handle, 34, ref color, sizeof(int)); }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+    }
+
     private void SyncCaption()
     {
         const int style = -16, caption = 0xc00000; // WS_CAPTION, retain WS_THICKFRAME
@@ -229,6 +281,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x37);
         }
         titleBar.Visible = !HasSystemCaption;
+        SyncFrameColor();
     }
 
     private void UpdateGlass(bool force = false)
@@ -239,9 +292,26 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             bool enable = SettingsGlass.Available();
             if (!force && enable == GlassActive) return;
-            bool ok = SettingsGlass.Apply(Handle, enable);
+            if (!enable || !SettingsBlur.EffectsEnabled()) ReleaseBlur();
+            else if (!blurFailed)
+            {
+                if (blur == null)
+                {
+                    if (GlassActive) SettingsGlass.Apply(Handle, false);
+                    blur = SettingsBlur.TryCreate(this);
+                }
+                else
+                {
+                    try { blur.RefreshTheme(); }
+                    catch (Exception ex) { Debug.WriteLine(ex); ReleaseBlur(); }
+                }
+                blurFailed = blur == null;
+            }
+            bool ok = blur != null || SettingsGlass.Apply(Handle, enable);
             GlassActive = enable && ok;
             SyncCaption();
+            PositionBlur();
+            RefreshBlurChoice();
             Invalidate(true);
         }
         finally { applyingGlass = false; }
@@ -388,6 +458,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         lyrics.Changed += RefreshPreview;
     }
 
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        PositionBlur();
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         Application.RemoveMessageFilter(this);
@@ -399,6 +475,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         base.OnHandleCreated(e);
         GlassActive = false;
+        blurFailed = false;
         int dark = 1;
         try { DwmSetWindowAttribute(Handle, 20, ref dark, 4); }
         catch (DllNotFoundException) { }
@@ -407,6 +484,17 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x86 && GlassActive && !HasSystemCaption) // WM_NCACTIVATE
+        {
+            // Keep the active non-client palette on older Windows without
+            // changing actual activation, focus or native resize hit testing.
+            m.WParam = new IntPtr(1);
+            m.LParam = new IntPtr(-1); // do not paint the native sizing strip over GlassTitle
+            base.WndProc(ref m);
+            SyncFrameColor();
+            titleBar.Invalidate();
+            return;
+        }
         if (m.Msg == 0x83 && GlassActive && !HasSystemCaption) // WM_NCCALCSIZE
         {
             // Both RECT and NCCALCSIZE_PARAMS start with the proposed window RECT.
@@ -433,8 +521,18 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             int hit = titleBar.CaptionHit(m.LParam);
             if (hit != 0) m.Result = new IntPtr(hit);
         }
+        // WM_WINDOWPOSCHANGED and WM_ACTIVATE keep the surface immediately below this form.
+        if (m.Msg == 0x47 || m.Msg == 0x06)
+        {
+            PositionBlur();
+            if (GlassActive && titleBar != null && titleBar.IsHandleCreated) titleBar.Invalidate();
+        }
         // Composition, system preferences or terminal session changed.
-        if (overlay != null && (m.Msg == 0x031E || m.Msg == 0x001A || m.Msg == 0x02B1)) UpdateGlass(true);
+        if (overlay != null && (m.Msg == 0x031E || m.Msg == 0x001A || m.Msg == 0x02B1))
+        {
+            blurFailed = false;
+            UpdateGlass(true);
+        }
     }
 
     // Changes made from hotkeys or the tray while the window is open show up here.
@@ -583,7 +681,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
         bool lockResult = "鎖定字幕編輯".Contains(query) || "遊戲模式".Contains(query);
-        bool themeResult = "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
+        bool themeResult = "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
         bool shortcutResult = "快捷鍵".Contains(query);
         var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !themeResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
         if (found.Count > 0) blocks.Add(SettingsCard(found));
@@ -601,6 +699,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 
     private void DisposeContent()
     {
+        blurRow = null;
         var old = content.Controls.Cast<Control>().Where(c => c != bar).ToList();
         foreach (var control in old) { content.Controls.Remove(control); control.Dispose(); }
     }
@@ -727,6 +826,20 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                     UpdateGlass(true);
                     return index;
                 })));
+        if ("毛玻璃模糊度".Contains(query))
+        {
+            var choices = new Segmented(new[] { "輕微", "標準", "強烈", "極強" }, UiTheme.Blur, index =>
+            {
+                if (!BlurActive) return UiTheme.Blur;
+                UiTheme.Blur = index;
+                UpdateGlass(true);
+                overlay.SaveAppearance();
+                return UiTheme.Blur;
+            });
+            blurRow = new Row("毛玻璃模糊度", "", choices);
+            RefreshBlurChoice();
+            card.AddRow(blurRow);
+        }
     }
 
     internal sealed class ThemePicker : Painted
@@ -963,7 +1076,13 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         internal readonly string Title;
         internal readonly Control Control;
-        private readonly string hint;
+        private string hint;
+        internal void SetHint(string value)
+        {
+            if (hint == value) return;
+            hint = value;
+            Invalidate();
+        }
         internal bool Last;
         internal Row(string title, string hint, Control control)
         {
@@ -1049,9 +1168,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             for (int i = 0; i < Options.Length; i++)
             {
                 var box = new Rectangle(x, 3, widths[i], Height - 6);
-                if (i == Selected) Rounded(g, box, box.Height / 2f, Accent);
+                if (i == Selected) Rounded(g, box, box.Height / 2f, Enabled ? Accent : Raised);
                 else if (i == hover) Rounded(g, box, box.Height / 2f, Raised);
-                SettingsGlass.DrawText(g, Options[i], Font, box, i == Selected ? UiTheme.Contrast : Ink,
+                SettingsGlass.DrawText(g, Options[i], Font, box, !Enabled ? Muted : i == Selected ? UiTheme.Contrast : Ink,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
                 x += widths[i];
             }

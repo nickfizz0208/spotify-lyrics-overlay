@@ -841,12 +841,21 @@ internal static partial class OverlayUpdateTests
             using (var root = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(path))
             {
                 map.Save(root);
+                UiTheme.Load(root);
+                Assert(UiTheme.Blur == 1, "missing blur defaults to standard");
+                root.SetValue("GlassBlur", 40);
+                UiTheme.Load(root);
+                Assert(UiTheme.Blur == 1, "invalid blur defaults to standard");
+                UiTheme.Blur = 3;
                 UiTheme.Rgb = 0x7c797a;
                 UiTheme.Opacity = 40;
                 UiTheme.Save(root);
                 UiTheme.Rgb = 0;
                 UiTheme.Opacity = 100;
+                UiTheme.Blur = 0;
                 UiTheme.Load(root);
+                Assert(UiTheme.Blur == 3, "restore glass blur separately");
+                UiTheme.Blur = 1;
                 Assert(UiTheme.Rgb == 0x7c797a && UiTheme.Opacity == 40, "restore custom accent and acrylic tint");
                 UiTheme.Rgb = UiTheme.Colors[0];
                 UiTheme.Opacity = 75;
@@ -1004,6 +1013,14 @@ internal static partial class OverlayUpdateTests
                         "acrylic tint alpha " + UiTheme.Levels[level]);
                 }
                 glass.Choose(2);
+                var blurSelector = (SettingsWindow.Segmented)cards[0].Rows.Single(r => r.Title == "毛玻璃模糊度").Control;
+                Assert(blurSelector.Enabled == window.BlurActive && blurSelector.Options.Length == 4, "four settings blur choices");
+                for (int b = 0; b < 4; b++)
+                {
+                    blurSelector.Choose(b);
+                    Assert(UiTheme.Blur == (window.BlurActive ? b : 1) && UiTheme.Opacity == 75, "independent blur " + b);
+                }
+                blurSelector.Choose(1);
                 var caption = Descendants(window).OfType<SettingsWindow.GlassTitle>().Single();
                 Assert(window.ControlBox && window.MaximizeBox && window.MinimizeBox &&
                     window.HasSystemCaption != caption.Visible && caption.Visible == window.GlassActive &&
@@ -1116,7 +1133,8 @@ internal static partial class OverlayUpdateTests
                 ((SettingsWindow.ToggleSwitch)Descendants(window.Content).OfType<SettingsWindow.Row>().Single(r => r.Title == "遊戲模式").Control).Flip();
                 Assert(!overlay.MenuView.GameMode.Checked, "settings game toggle refreshes the tray");
                 window.ShowSearch("毛玻璃");
-                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Single().Title == "毛玻璃透明度", "only opacity, no manual glass switch");
+                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title)
+                    .SequenceEqual(new[] { "毛玻璃透明度", "毛玻璃模糊度" }), "opacity and blur without manual glass switch");
                 var field = Descendants(window).OfType<SettingsWindow.SearchField>().Single();
                 var strip = (SettingsWindow.RoundPanel)field.Parent;
                 Assert(strip.Fill == SettingsWindow.Side && strip.BackColor == SettingsWindow.Side &&
@@ -1175,7 +1193,19 @@ internal static partial class OverlayUpdateTests
                         (caption.Height * 4 / 3) / 2, caption.Height / 2));
                     else command(system);
                 };
+                var surface = System.Windows.Forms.Application.OpenForms.OfType<SettingsBlur>().SingleOrDefault();
+                Func<bool> aligned = () => surface == null || (surface.Visible && !surface.IsDisposed &&
+                    surface.Bounds == window.RectangleToScreen(window.ClientRectangle));
+                Assert(window.BlurActive == (surface != null) && aligned(), "settings blur surface follows the client area");
+                if (surface != null)
+                {
+                    var original = window.Bounds;
+                    window.Bounds = new Rectangle(original.Left + 12, original.Top + 8, original.Width - 42, original.Height - 32);
+                    Assert(aligned(), "settings blur follows moving and resizing");
+                    window.Bounds = original;
+                }
                 click(1, 0xf030);
+                Assert(aligned(), "settings blur follows maximize");
                 Assert(window.WindowState == System.Windows.Forms.FormWindowState.Maximized, "caption maximize");
                 Assert(window.HasSystemCaption != caption.Visible, "maximize preserves exactly one caption");
                 Assert(!caption.Visible || captionHit(caption.Width / 2, 1) == 2, "maximized caption has no resize zone");
@@ -1185,13 +1215,28 @@ internal static partial class OverlayUpdateTests
                     captionHit(caption.Width / 2, 1) == 12), "restored caption is flush and resizable");
                 click(2, 0xf020);
                 Assert(window.WindowState == System.Windows.Forms.FormWindowState.Minimized, "caption minimize");
+                Assert(surface == null || !surface.Visible, "minimize hides settings blur");
                 command(0xf120);
+                Assert(aligned(), "settings blur restored with window");
                 click(0, 0xf060);
                 Assert(window.IsDisposed, "caption close");
+                Assert(surface == null || surface.IsDisposed, "closing settings releases the blur surface");
                 await System.Threading.Tasks.Task.Delay(10);
                 overlay.MenuView.Settings.PerformClick();
                 Assert(overlay.OpenSettings() != window, "the tray opens a fresh window after the old one closed");
-                overlay.OpenSettings().Close();
+                var reopenedSettings = overlay.OpenSettings();
+                Assert(surface == null || reopenedSettings.BlurActive, "settings blur can reopen on the same UI thread");
+                if (reopenedSettings.BlurActive)
+                {
+                    var lost = System.Windows.Forms.Application.OpenForms.OfType<SettingsBlur>().Single();
+                    lost.Dispose();
+                    reopenedSettings.Left += 4;
+                    reopenedSettings.ShowSearch("模糊度");
+                    var choice = Descendants(reopenedSettings.Content).OfType<SettingsWindow.Segmented>().Single();
+                    Assert(!reopenedSettings.BlurActive && !choice.Enabled && reopenedSettings.Visible,
+                        "lost blur surface falls back without a dead selector");
+                }
+                reopenedSettings.Close();
                 overlay.Close();
             }
         });

@@ -57,7 +57,8 @@ internal static class UiTheme
 {
     internal static readonly int[] Colors = { 0x1ed760, 0xff9ec8, 0x76baff, 0xbf9aff, 0xffffff };
     internal static readonly int[] Levels = { 100, 80, 75, 60, 40 };
-    internal static int Rgb = Colors[0], Opacity = 75;
+    internal static readonly float[] BlurRadii = { 1, 6, 16, 32 };
+    internal static int Rgb = Colors[0], Opacity = 75, Blur = 1;
     internal static Color Accent { get { return CaptionInk.ColorOf(Rgb); } }
     internal static Color Contrast { get { return Accent.GetBrightness() < 0.36f ? Color.White : Color.Black; } }
     internal static Color Tint(Color background, int percent)
@@ -71,6 +72,8 @@ internal static class UiTheme
     {
         int rgb = key.GetValue("AccentRgb") as int? ?? Colors[0];
         Rgb = rgb >= 0 && rgb <= 0xffffff ? rgb : Colors[0];
+        int blur = key.GetValue("GlassBlur") as int? ?? 1;
+        Blur = blur >= 0 && blur < BlurRadii.Length ? blur : 1;
         int level = key.GetValue("GlassOpacity") as int? ?? 75;
         Opacity = Array.IndexOf(Levels, level) >= 0 ? level : 75;
     }
@@ -78,6 +81,7 @@ internal static class UiTheme
     {
         key.SetValue("AccentRgb", Rgb);
         key.SetValue("GlassOpacity", Opacity);
+        key.SetValue("GlassBlur", Blur);
     }
 }
 
@@ -132,13 +136,19 @@ internal static class SettingsGlass
 
     internal static uint Gradient { get { return ((uint)((UiTheme.Opacity * 255 + 50) / 100) << 24) | 0x1a1818u; } }
 
-    internal static unsafe bool Apply(IntPtr hwnd, bool enabled)
+    internal static bool Apply(IntPtr hwnd, bool enabled)
     {
-        var policy = new AccentPolicy
-        {
-            State = enabled ? ACCENT_ENABLE_ACRYLICBLURBEHIND : 0,
-            GradientColor = enabled ? Gradient : 0u // ABGR
-        };
+        return SetAccent(hwnd, enabled ? ACCENT_ENABLE_ACRYLICBLURBEHIND : 0, enabled ? Gradient : 0u);
+    }
+
+    internal static bool EnableHost(IntPtr hwnd)
+    {
+        return SetAccent(hwnd, 5, 0); // ACCENT_ENABLE_HOSTBACKDROP
+    }
+
+    private static unsafe bool SetAccent(IntPtr hwnd, int state, uint color)
+    {
+        var policy = new AccentPolicy { State = state, GradientColor = color };
         var data = new CompositionData { Attribute = WCA_ACCENT_POLICY,
             Data = (IntPtr)(&policy), Size = (UIntPtr)sizeof(AccentPolicy) };
         try { return SetWindowCompositionAttribute(hwnd, ref data); }
