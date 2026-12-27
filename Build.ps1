@@ -131,10 +131,6 @@ using System.Reflection;
         if ($testProcess.ExitCode) { throw "Updater tests failed with exit code $($testProcess.ExitCode)." }
     }
 
-    if ($Test -and $env:GITHUB_HEAD_REF -eq "perf/stable-lyrics") {
-        & $testExe --measure-matrix
-        if ($LASTEXITCODE) { throw "Catalog matrix failed." }
-    }
     if ($PublishedSmoke) {
         $smokeInfo = 'dist\SmokeBaseline.cs'
         (Get-Content -Raw -LiteralPath $assemblyInfo).Replace('"' + $version, '"0.0.0') |

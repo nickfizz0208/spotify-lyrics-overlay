@@ -1368,7 +1368,6 @@ zh|王心凌|月光|245".Split('\n');
             Translation = SyncedLyrics.ExistingTranslation };
         for (int i = lane; i < CatalogCases.Length; i += 2)
         {
-            if (!new[] { 159, 162, 208, 218, 313, 316, 355, 357, 358, 367, 372, 377, 385, 391, 388, 392, 397, 399, 398, 115, 200 }.Contains(i)) continue;
             var item = CatalogCases[i].Trim().Split('|');
             var track = Sample(item[2], 30 + (i % 4) * 5, DateTimeOffset.UtcNow, int.Parse(item[3]));
             track.Artist = item[1];
