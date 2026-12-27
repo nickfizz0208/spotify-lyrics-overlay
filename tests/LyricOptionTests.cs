@@ -114,6 +114,14 @@ internal static partial class OverlayUpdateTests
         source.ApplyTrack(Sample("Switch source", 1, clock)).GetAwaiter().GetResult();
         source.Tick(clock.AddSeconds(2));
         Assert(source.Lines == original && source.LineIndex == 0, "a provider switch holds the sung cue");
+        final[0].Chinese = "不同句子";
+        source.ApplyTrack(Sample("Switch source", 1, clock)).GetAwaiter().GetResult();
+        Assert(original[0].Chinese == null, "never transfer translations between different words");
+        final[0].Text = "first!";
+        final[0].Chinese = "第一句";
+        source.ApplyTrack(Sample("Switch source", 1, clock)).GetAwaiter().GetResult();
+        Assert(original[0].Chinese == "第一句" && source.Lines == original,
+            "aligned punctuation-only edits can carry a translation without replacing glyphs");
         source.Tick(clock.AddSeconds(4.1));
         Assert(source.Lines == final && source.LineIndex == 1, "switch by playback time at the next boundary");
     }

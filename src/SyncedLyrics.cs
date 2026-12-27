@@ -554,6 +554,16 @@ internal sealed partial class SyncedLyrics
                  Math.Abs(lyrics[nextIndex].Seconds - Lines[index].Seconds) > 0.35))
             {
                 pendingRows = lyrics;
+                // Different punctuation is harmless for translation, but keep
+                // the original glyphs and highlight geometry until the boundary.
+                var current = Lines[index];
+                if (current.Chinese == null && nextIndex >= 0 && lyrics[nextIndex].Chinese != null &&
+                    Math.Abs(lyrics[nextIndex].Seconds - current.Seconds) <= 0.35 &&
+                    Compact(current.Text).Length > 0 && Compact(current.Text) == Compact(lyrics[nextIndex].Text))
+                {
+                    current.Chinese = lyrics[nextIndex].Chinese;
+                    Notify();
+                }
                 return;
             }
         }

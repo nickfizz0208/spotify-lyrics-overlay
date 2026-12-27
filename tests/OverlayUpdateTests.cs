@@ -1000,8 +1000,16 @@ internal static partial class OverlayUpdateTests
                     };
                     clock.Start();
                     await engine.ApplyTrack(t);
+                    long lookupTime = clock.ElapsedMilliseconds;
+                    // A provider switch may wait for the sung line to finish.
+                    // Advance the simulated player clock, not the network timer.
+                    if (engine.HasLyrics && engine.LineIndex >= 0)
+                    {
+                        double boundary = SyncedLyrics.VisibleUntil(engine.Lines, engine.LineIndex, t.Duration);
+                        engine.Tick(t.PositionTime.AddSeconds(boundary - t.Anchor + 0.01));
+                    }
                     Console.WriteLine("COLD end {0} total={1}ms first={2} final={3} hangul={4} translated={5} status={6}",
-                        t.Title, clock.ElapsedMilliseconds, first, engine.HasLyrics ? engine.Lines[0].Source : -1,
+                        t.Title, lookupTime, first, engine.HasLyrics ? engine.Lines[0].Source : -1,
                         engine.HasLyrics && engine.Lines.Any(x => x.Text.Any(c => c >= '가' && c <= '힣')),
                         engine.HasLyrics && engine.Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)), engine.Status);
                     overlay.Close();
