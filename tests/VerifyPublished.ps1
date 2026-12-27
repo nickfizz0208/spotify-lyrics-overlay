@@ -116,6 +116,12 @@ try {
     }
     if (-not (Get-OverlayProcess)) { throw 'The updated overlay was not found running.' }
     Write-Output 'PASS the registered startup command launched the updated overlay.'
+    $loginCommand | Stop-Process
+    $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    & $compiler /nologo /platform:x64 /codepage:65001 /warnaserror+ /out:dist\PublishedGlass.exe /r:System.Drawing.dll /r:System.Windows.Forms.dll tests\PublishedGlass.cs
+    if ($LASTEXITCODE) { throw 'Published glass test compilation failed.' }
+    & .\dist\PublishedGlass.exe $published
+    if ($LASTEXITCODE) { throw 'Published settings verification failed.' }
 } catch {
     Write-Output "Update verification error: $_"
     throw
