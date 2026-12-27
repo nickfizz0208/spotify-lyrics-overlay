@@ -59,8 +59,11 @@ internal static class PublishedGlass
         if (!Screen.PrimaryScreen.Bounds.Contains(area)) throw new Exception("Frame outside screen");
         DwmFlush();
         Console.WriteLine("Frame area {0}, client {1}, window {2}", area, window.RectangleToScreen(window.ClientRectangle), window.Bounds);
+        if (foreground != window && foreground.Bounds.IntersectsWith(area))
+            throw new Exception("Focus helper overlaps settings: " + foreground.Bounds);
         foreach (Point sample in new[] { new Point(area.Left+16,area.Top), new Point(area.Right-1,area.Bottom-125), new Point(area.Left+400,area.Top+5) })
-            Console.WriteLine("Frame owner {0} settings={1}",sample,GetAncestor(WindowFromPoint(sample),2)==window.Handle);
+            if (GetAncestor(WindowFromPoint(sample), 2) != window.Handle)
+                throw new Exception("Frame sample obstructed at " + sample);
         var image = new Bitmap(area.Width, area.Height);
         using (var g = Graphics.FromImage(image)) g.CopyFromScreen(area.Location, Point.Empty, image.Size);
         return image;
@@ -113,7 +116,7 @@ internal static class PublishedGlass
                     }
                     Console.WriteLine("PASS four selectable blur levels in " + app.GetName().Version);
                     // Isolate frame colour from the high-contrast input used for blur.
-                    // Stay clear of the taskbar notification area after updating.
+                    // Keep both sizes clear of the focus helper and taskbar.
                     panel.Paint -= stripes;
                     panel.BackColor = Color.FromArgb(58, 96, 139);
                     panel.Refresh();
@@ -125,7 +128,7 @@ internal static class PublishedGlass
                     {
                         other.Show();
                         int failures = 0;
-                        foreach (var bounds in new[] { window.Bounds, new Rectangle(panel.Left+20, panel.Top+16,780,520) })
+                        foreach (var bounds in new[] { window.Bounds, new Rectangle(panel.Left+20, panel.Top+40,780,520) })
                         {
                             window.Bounds = bounds;
                             Settle();
