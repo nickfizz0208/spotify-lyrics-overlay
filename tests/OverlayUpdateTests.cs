@@ -734,6 +734,69 @@ internal static partial class OverlayUpdateTests
         Assert(overlay.HasVisibleLyrics == visible, behavior);
     }
 
+    // These measurements start at ApplyTrack, not the physical Spotify skip.
+    // Keep network and player latency out of the Windows renderer benchmark.
+    private static void MeasureSwitchLatency()
+    {
+        RunWindowsForms(async delegate
+        {
+            int downloads = 0;
+            var sync = new SyncedLyrics((track, token) =>
+            {
+                Interlocked.Increment(ref downloads);
+                if (token.WaitHandle.WaitOne(200)) token.ThrowIfCancellationRequested();
+                return SyncedLyrics.Parse("[00:00]Line " + track.Title + "\n[00:10]Next");
+            }, key => null);
+            using (var window = new Overlay(new IntPtr(1), new string[0], sync))
+            {
+                window.Show();
+                try
+                {
+                    await sync.ApplyTrack(Sample("Warmup", 1, DateTimeOffset.UtcNow));
+                    await WaitForFrame(window, true, "warm up the layered window before measuring");
+                    await Task.Delay(150);
+                    var titles = new List<double>();
+                    var lyrics = new List<double>();
+                    var cached = new List<double>();
+                    const int count = 20;
+                    for (int i = 0; i < count * 2; i++)
+                    {
+                        string name = "Switch " + (i % count);
+                        var sample = Sample(name, 1, DateTimeOffset.UtcNow, 200 + i % count);
+                        var clock = Stopwatch.StartNew();
+                        Task request = sync.ApplyTrack(sample);
+                        double initial = clock.Elapsed.TotalMilliseconds;
+                        if (i < count)
+                        {
+                            Assert(sync.Title == name && sync.LineIndex == SyncedLyrics.Intro &&
+                                window.HasVisibleLyrics, "new title presented before simulated lookup");
+                            titles.Add(initial);
+                        }
+                        await request;
+                        double elapsed = clock.Elapsed.TotalMilliseconds;
+                        Assert(sync.LineIndex == 0 && sync.Lines[0].Text == "Line " + name &&
+                            window.HasVisibleLyrics, "correct first line presented without a blank transition");
+                        (i < count ? lyrics : cached).Add(elapsed);
+                    }
+                    Assert(downloads == count + 1, "second pass uses only memory cache");
+                    ReportSwitchLatency("title", titles);
+                    ReportSwitchLatency("lyrics-with-200ms-delay", lyrics);
+                    ReportSwitchLatency("cached-lyrics", cached);
+                }
+                finally { window.Close(); }
+            }
+        });
+    }
+
+    private static void ReportSwitchLatency(string label, List<double> values)
+    {
+        values.Sort();
+        int n = values.Count;
+        Console.WriteLine("SWITCH {0} n={1} median={2:F2}ms p95={3:F2}ms max={4:F2}ms",
+            label, n, (values[(n - 1) / 2] + values[n / 2]) / 2,
+            values[(int)Math.Ceiling(n * 0.95) - 1], values[n - 1]);
+    }
+
     private static void CheckOverlayFrames()
     {
         RunWindowsForms(async delegate
@@ -1073,6 +1136,7 @@ internal static partial class OverlayUpdateTests
         CheckLyricsRequests();
         CheckRepeatedSongLookup();
         CheckOverlayFrames();
+        MeasureSwitchLatency();
     }
 
     [STAThread]
