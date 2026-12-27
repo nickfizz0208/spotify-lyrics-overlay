@@ -132,8 +132,8 @@ using System.Reflection;
     }
 
     if ($Test -and $env:GITHUB_HEAD_REF -eq "perf/stable-lyrics") {
-        & $testExe --check-misses
-        if ($LASTEXITCODE) { throw "Metadata probe failed." }
+        & $testExe --measure-matrix
+        if ($LASTEXITCODE) { throw "Catalog matrix failed." }
     }
     if ($PublishedSmoke) {
         $smokeInfo = 'dist\SmokeBaseline.cs'

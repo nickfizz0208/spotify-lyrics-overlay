@@ -768,7 +768,10 @@ internal sealed partial class SyncedLyrics
         key = Regex.Replace(key, @"\b(?:opening|op) (?:theme|ver|version)$", "op");
         key = Regex.Replace(key, @"\b(?:ending|ed) (?:theme|ver|version)$", "ed");
         key = Regex.Replace(key, @"\bfull (?:ver|version|size)$", "full");
-        if (lead == "taeyeon" && (key == "four seasons" || key == "사계 four seasons")) return "사계";
+        if (lead == "taeyeon" && (key == "四季" || key == "四季 four seasons" || key == "사계 四季")) return "사계";
+        if (lead == "taeyeon" && (key == "four seasons" || key == "사계 four seasons" || key == "four seasons 사계")) return "사계";
+        if (lead == "taeyeon" && (key == "spark" || key == "불티 spark" || key == "spark 불티")) return "불티";
+        if (lead == "iu" && key == "autumn morning") return "가을 아침";
         if (lead == "iu" && key == "through the night") return "밤편지";
         if (lead == "bts" && key == "spring day") return "봄날";
         if (lead == "lisa" && key == "gurenge") return NormalizeMetadata("紅蓮華");
@@ -833,6 +836,16 @@ internal sealed partial class SyncedLyrics
         string name = NormalizeMetadata(value);
         string canonical;
         if (NameKeys.TryGetValue(name, out canonical)) return canonical;
+        // Some catalogs display both scripts, e.g. 태연 (TAEYEON).
+        var pair = Regex.Match((value ?? "").Normalize(NormalizationForm.FormKC),
+            @"^([^()]+)\s*\(([^()]+)\)$");
+        if (pair.Success)
+        {
+            string one = NormalizeMetadata(pair.Groups[1].Value), two = NormalizeMetadata(pair.Groups[2].Value);
+            if ((NameKeys.TryGetValue(one, out canonical) && canonical == two) ||
+                (NameKeys.TryGetValue(two, out canonical) && canonical == one)) return canonical;
+        }
+        if (name == "金泰妍" || name == "太妍" || name == "泰妍") return "taeyeon";
         if (name == "kaze fujii") return "fujii kaze";
         if (name == "ringo sheena" || name == "shiina ringo") return "sheena ringo";
         if (name == "魚韻" || name == "鱼韵" || name == "サカナクション") return "sakanaction";

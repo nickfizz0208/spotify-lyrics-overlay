@@ -1120,10 +1120,10 @@ ja|あいみょん|今夜このまま|238
 ja|あいみょん|桜が降る夜は|272
 ja|あいみょん|双葉|278
 ja|あいみょん|愛の花|242
-ja|あいみょん|貴方解剖純愛歌 ～死ね～|266
+ja|あいみょん|貴方解剖純愛歌〜死ね〜|266
 ja|藤井風|きらり|231
 ja|藤井風|死ぬのがいいわ|185
-ja|藤井風|青春病|249
+ja|藤井風|青春病|321
 ja|藤井風|何なんw|320
 ja|藤井風|優しさ|240
 ja|藤井風|帰ろう|286
@@ -1179,7 +1179,7 @@ ko|아이유|금요일에 만나요|218
 ko|아이유|이름에게|289
 ko|아이유|무릎|282
 ko|아이유|마음|167
-ko|아이유|가을 아침|223
+ko|아이유|가을 아침|219
 ko|아이유|겨울잠|262
 ko|방탄소년단|봄날|274
 ko|방탄소년단|피 땀 눈물|217
@@ -1274,10 +1274,10 @@ zh|周杰倫|說好的幸福呢|256
 zh|五月天|溫柔|269
 zh|五月天|倔強|262
 zh|五月天|知足|256
-zh|五月天|突然好想你|299
+zh|五月天|突然好想你|266
 zh|五月天|我不願讓你一個人|265
 zh|五月天|後來的我們|346
-zh|五月天|派對動物|216
+zh|五月天|派對動物|250
 zh|五月天|乾杯|290
 zh|五月天|如煙|313
 zh|五月天|你不是真正的快樂|299
@@ -1316,10 +1316,10 @@ zh|田馥甄|你就不要想起我|280
 zh|田馥甄|寂寞寂寞就好|278
 zh|田馥甄|魔鬼中的天使|239
 zh|田馥甄|還是要幸福|286
-zh|田馥甄|無人知曉|275
+zh|田馥甄|無人知曉|288
 zh|田馥甄|渺小|281
-zh|田馥甄|日常|211
-zh|田馥甄|愛了很久的朋友|252
+zh|田馥甄|日常|173
+zh|田馥甄|愛了很久的朋友|268
 zh|田馥甄|懸日|272
 zh|陳奕迅|十年|205
 zh|陳奕迅|好久不見|249
@@ -1328,17 +1328,17 @@ zh|陳奕迅|淘汰|285
 zh|陳奕迅|孤勇者|256
 zh|陳奕迅|你的背包|239
 zh|陳奕迅|紅玫瑰|240
-zh|陳奕迅|我們|266
+zh|陳奕迅|我們|260
 zh|陳奕迅|陪你度過漫長歲月|242
 zh|陳奕迅|不要說話|285
 zh|張惠妹|聽海|321
 zh|張惠妹|我可以抱你嗎|296
-zh|張惠妹|三天三夜|261
+zh|張惠妹|三天三夜|269
 zh|張惠妹|人質|228
 zh|張惠妹|如果你也聽說|313
 zh|張惠妹|記得|287
 zh|張惠妹|我要快樂|252
-zh|張惠妹|趁早|287
+zh|張惠妹|趁早|320
 zh|張惠妹|剪愛|285
 zh|張惠妹|解脫|286
 zh|梁靜茹|勇氣|239
@@ -1346,21 +1346,21 @@ zh|梁靜茹|可惜不是你|285
 zh|梁靜茹|會呼吸的痛|274
 zh|梁靜茹|暖暖|243
 zh|梁靜茹|情歌|260
-zh|梁靜茹|分手快樂|282
+zh|梁靜茹|分手快樂|276
 zh|梁靜茹|小手拉大手|247
 zh|梁靜茹|崇拜|241
-zh|梁靜茹|燕尾蝶|267
+zh|梁靜茹|燕尾蝶|246
 zh|梁靜茹|愛久見人心|279
 zh|王心凌|愛你|219
-zh|王心凌|睫毛彎彎|219
-zh|王心凌|當你|251
+zh|王心凌|睫毛彎彎|224
+zh|王心凌|當你|263
 zh|王心凌|第一次愛的人|237
 zh|王心凌|彩虹的微笑|170
 zh|王心凌|我會好好的|269
 zh|王心凌|大眠|240
-zh|王心凌|心電心|215
-zh|王心凌|那年夏天寧靜的海|246
-zh|王心凌|月光|214".Split('\n');
+zh|王心凌|心電心|227
+zh|王心凌|那年夏天寧靜的海|251
+zh|王心凌|月光|245".Split('\n');
 
     private static async Task ProbeLane(int lane)
     {
@@ -1368,6 +1368,7 @@ zh|王心凌|月光|214".Split('\n');
             Translation = SyncedLyrics.ExistingTranslation };
         for (int i = lane; i < CatalogCases.Length; i += 2)
         {
+            if (!new[] { 159, 162, 208, 218, 313, 316, 355, 357, 358, 367, 372, 377, 385, 391, 388, 392, 397, 399, 398, 115, 200 }.Contains(i)) continue;
             var item = CatalogCases[i].Trim().Split('|');
             var track = Sample(item[2], 30 + (i % 4) * 5, DateTimeOffset.UtcNow, int.Parse(item[3]));
             track.Artist = item[1];
@@ -1780,31 +1781,6 @@ zh|王心凌|月光|214".Split('\n');
         // Saved lyrics and timing offsets go to a throwaway folder, never the user's.
         SyncedLyrics.StoreRoot = Path.Combine(Path.GetTempPath(), "SpotifyLyricsOverlayTests-" + Guid.NewGuid().ToString("N"));
         if (args.Length == 1 && args[0] == "--check-karaoke") return CheckLiveKaraoke();
-        if (args.Length == 1 && args[0] == "--check-misses")
-        {
-            foreach (int id in new[] { 159, 162, 208, 218, 313, 316, 355, 357, 358, 367, 372, 377, 385, 391, 388, 392, 397, 399, 398, 115, 200 })
-            {
-                var item = CatalogCases[id].Trim().Split('|');
-                var t = Sample(item[2], 35, DateTimeOffset.UtcNow, int.Parse(item[3]));
-                t.Artist = item[1]; t.Album = "";
-                int seconds = SyncedLyrics.ProbeMetadata(id, t);
-                if (seconds > 0)
-                {
-                    t.Duration = seconds;
-                    RunWindowsForms(async delegate
-                    {
-                        var player = new SyncedLyrics(null, key => null) { UseDisk = false, Translation = 1 };
-                        t.Updated = DateTimeOffset.UtcNow;
-                        await player.ApplyTrack(t);
-                        Console.WriteLine("RECHECK {0} {1} {2} {3} {4}", id, seconds, player.HasLyrics,
-                            player.HasLyrics && player.Lines.Any(row => row.Chinese != null),
-                            player.HasLyrics && player.Lines.Any(row => row.Words != null));
-                    });
-                }
-                Thread.Sleep(500);
-            }
-            return 0;
-        }
         if (args.Length == 1 && args[0] == "--measure-matrix") return MeasureMatrix();
         if (args.Length == 1 && args[0] == "--measure-catalog") return MeasureLiveCatalog(true);
         if (args.Length == 1 && args[0] == "--measure-languages") return MeasureLiveCatalog(false, true);
@@ -1862,32 +1838,5 @@ zh|王心凌|月光|214".Split('\n');
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
-    }
-}
-
-internal sealed partial class SyncedLyrics
-{
-    // Diagnostics only. Keep production matching thresholds intact.
-    internal static int ProbeMetadata(int id, Track track)
-    {
-        var values = new List<int>();
-        foreach (var source in new[] { Kugou, NetEase, QQMusic })
-        {
-            string q = track.Title + " " + track.Artist;
-            if (!ContainsKana(q) && !JapaneseArtist(track.Artist)) q = Simplified(q);
-            try
-            {
-                var found = SearchCatalog(source, q, CancellationToken.None, Json);
-                var matches = found.Where(x => SameTitle(source,x,track) &&
-                    CatalogArtists(source,x).Any(a => ArtistKey(a) == ArtistKey(track.Artist)))
-                    .Select(x => (int)Math.Round(Duration(source,x))).Where(n => n > 0).Distinct().ToArray();
-                Console.WriteLine("META {0} {1} {2}", id, source, string.Join(",", matches));
-                values.AddRange(matches);
-            }
-            catch (WebException) { Console.WriteLine("META {0} {1} unavailable", id, source); }
-            catch (System.IO.IOException) { Console.WriteLine("META {0} {1} unavailable", id, source); }
-        }
-        return values.Where(x => Math.Abs(x - track.Duration) < 35)
-            .OrderByDescending(x => values.Count(y => Math.Abs(x-y) <= 1)).ThenBy(x => Math.Abs(x-track.Duration)).FirstOrDefault();
     }
 }

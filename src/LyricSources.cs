@@ -307,6 +307,8 @@ internal sealed partial class SyncedLyrics
         {
             token.ThrowIfCancellationRequested();
             string retry = track.Title + " " + (alternate == artist ? lead : alternate ?? artist);
+            if (lead == "taeyeon" && SongKey(track.Title, artist) == "사계") retry = "Four Seasons TAEYEON";
+            if (lead == "taeyeon" && SongKey(track.Title, artist) == "불티") retry = "Spark TAEYEON";
             if (retry != query)
             {
                 var extra = SearchCatalog(source, retry, token, send);

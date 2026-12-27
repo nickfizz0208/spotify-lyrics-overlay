@@ -370,6 +370,10 @@ internal static partial class OverlayUpdateTests
         Assert(!SyncedLyrics.SameRecordingTitle("Song (feat. A)", "Song ft. B", "Artist", 160) &&
             SyncedLyrics.SameRecordingTitle("Song (feat. A)", "Song ft. A", "Artist", 160),
             "reject conflicting featured artist credits");
+        Assert(SyncedLyrics.SongKey("불티 (Spark)", "태연 (TAEYEON)") == SyncedLyrics.SongKey("Spark", "TAEYEON") &&
+            SyncedLyrics.SongKey("불티 (Live)", "태연") != SyncedLyrics.SongKey("Spark", "TAEYEON") &&
+            SyncedLyrics.SongKey("Spark", "태연 (Cover Band)") != SyncedLyrics.SongKey("불티", "태연"),
+            "recognize bilingual artist credits without ignoring conflicting credits or edits");
         var fastCue = SyncedLyrics.Parse("[00:01]あした");
         var lateCue = SyncedLyrics.Parse("[00:01.05]あした");
         lateCue[0].Reading = "ashita";
