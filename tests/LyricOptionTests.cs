@@ -79,6 +79,7 @@ internal static partial class OverlayUpdateTests
             bool sawBackup = false;
             var result = SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, token, (id, ct) =>
             {
+                if (id == SyncedLyrics.Lrclib) return null;
                 Interlocked.Increment(ref requests);
                 if (id == SyncedLyrics.Kugou)
                 {
@@ -86,7 +87,7 @@ internal static partial class OverlayUpdateTests
                     return kugou;
                 }
                 return netease;
-            }, (id, rows) => { if (id == SyncedLyrics.NetEase && rows == netease) ready.Set(); }, 10);
+            }, (id, rows) => { if (id == SyncedLyrics.NetEase && rows == netease) ready.Set(); });
             Assert(sawBackup && requests == 2 && result == kugou,
                 "slow Kugou allows an early NetEase frame without changing final priority");
         }
@@ -94,11 +95,50 @@ internal static partial class OverlayUpdateTests
         bool originalShown = false;
         var translatedChoice = SyncedLyrics.FastSelection(SyncedLyrics.ExistingTranslation, token, (id, ct) =>
         {
+            if (id == SyncedLyrics.Lrclib) return null;
             Interlocked.Increment(ref hits);
             if (id == SyncedLyrics.Kugou) return kugou;
-            return originalShown ? qq : null;
-        }, (id, rows) => { if (rows == kugou) originalShown = true; }, 5000);
-        Assert(translatedChoice == qq && hits == 2, "original appears before translation search and fast matches stop lookahead");
+            return SpinWait.SpinUntil(() => Volatile.Read(ref originalShown), 3000) ? qq : null;
+        }, (id, rows) => { if (rows == kugou) Volatile.Write(ref originalShown, true); });
+        Assert(translatedChoice == qq && hits == 2, "original preview does not wait for translation and the first pair suffices");
+        using (var quick = new ManualResetEventSlim())
+        {
+            int earlyCount = 0, slowCount = 0, fallbackCount = 0;
+            var winner = SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, token, (id, ct) =>
+            {
+                if (id == SyncedLyrics.Lrclib) return qq;
+                if (id == SyncedLyrics.QQMusic) { Interlocked.Increment(ref fallbackCount); return null; }
+                if (quick.Wait(5000)) Interlocked.Increment(ref slowCount);
+                return id == SyncedLyrics.Kugou ? kugou : netease;
+            }, (id, lines) =>
+            {
+                if (id == SyncedLyrics.Lrclib && lines == qq)
+                {
+                    Interlocked.Increment(ref earlyCount);
+                    quick.Set();
+                }
+            });
+            Assert(winner == kugou && earlyCount == 1 && slowCount >= 1 && fallbackCount == 0,
+                "LRCLIB previews before blocked providers without displacing Kugou or querying QQ");
+        }
+        using (var fallback = new ManualResetEventSlim())
+        {
+            int active = 0, excess = 0, callsMade = 0;
+            bool earlyFallback = false;
+            var chosen = SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, token, (id, ct) =>
+            {
+                if (id != SyncedLyrics.Lrclib) Interlocked.Increment(ref callsMade);
+                if (Interlocked.Increment(ref active) > 3) Interlocked.Increment(ref excess);
+                try
+                {
+                    if (id == SyncedLyrics.Kugou) earlyFallback = fallback.Wait(4000);
+                    return id == SyncedLyrics.QQMusic ? qq : null;
+                }
+                finally { Interlocked.Decrement(ref active); }
+            }, (id, rows) => { if (id == SyncedLyrics.QQMusic) fallback.Set(); });
+            Assert(earlyFallback && chosen == qq && callsMade == 3 && excess == 0,
+                "a NetEase miss frees a slot for QQ before slow Kugou finishes");
+        }
         var log = new List<int>();
         var choice = SyncedLyrics.SelectLyrics(0, SyncedLyrics.OriginalOnly, id =>
         {

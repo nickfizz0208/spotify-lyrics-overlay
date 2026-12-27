@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Windows.Foundation;
 using Windows.Media.Control;
@@ -123,12 +124,75 @@ internal sealed partial class SyncedLyrics
         return session;
     }
 
+    private readonly object watchLock = new object();
+    private GlobalSystemMediaTransportControlsSession watched;
+    private volatile SynchronizationContext mediaContext;
+    private int wakePosted;
+    internal Action MediaWake;
+
+    // Subscription is an optimization. Disconnected sessions still use polling.
+    private void Watch(GlobalSystemMediaTransportControlsSession session)
+    {
+        lock (watchLock)
+        {
+            if (stopped || watched == session) return;
+            if (watched != null)
+            {
+                try { watched.MediaPropertiesChanged -= MetadataChanged; }
+                catch (COMException) { }
+                catch (InvalidOperationException) { }
+                catch (UnauthorizedAccessException) { }
+                watched = null;
+            }
+            if (session == null) return;
+            try
+            {
+                session.MediaPropertiesChanged += MetadataChanged;
+                watched = session;
+            }
+            catch (COMException) { }
+            catch (InvalidOperationException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private void MetadataChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args)
+    {
+        var context = mediaContext;
+        if (context == null || Interlocked.Exchange(ref wakePosted, 1) != 0) return;
+        try
+        {
+            context.Post(delegate
+            {
+                Interlocked.Exchange(ref wakePosted, 0);
+                if (stopped || unavailable || MediaWake == null) return;
+                metadataPending = true;
+                nextRead = DateTime.MinValue;
+                MediaWake();
+            }, null);
+        }
+        catch (InvalidOperationException) { Interlocked.Exchange(ref wakePosted, 0); }
+    }
+
+    internal void StopReading()
+    {
+        lock (watchLock)
+        {
+            Watch(null);
+            stopped = true;
+            mediaContext = null;
+            MediaWake = null;
+        }
+        CancelLookup();
+    }
+
     private Track ReadPlayer()
     {
         if (manager == null) manager = Await(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
         GlobalSystemMediaTransportControlsSessionPlaybackInfo playback;
         int player;
         var session = SelectSession(manager, IncludeBrowsers, null, out playback, out player);
+        Watch(session);
         string followed = session == null ? null : session.SourceAppUserModelId;
         bool video = false;
         foreach (var other in manager.GetSessions())

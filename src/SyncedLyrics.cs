@@ -43,6 +43,8 @@ internal sealed partial class SyncedLyrics
     private string lookupError;
     private string activeTrack;
     private string title, artist;
+    private DateTimeOffset titleUntil, retryMetadataUntil;
+    private bool metadataPending, stopped;
     private string lyricFont = LatinFont;
     private Track latestTrack;
     private bool pending, unavailable, playing, reconnect;
@@ -159,8 +161,12 @@ internal sealed partial class SyncedLyrics
     // Wake near a timestamp without polling the media session any more often.
     internal int Tick(DateTimeOffset now)
     {
-        if (!IsPlaying) return 750;
-        if (!HasLyrics || latestTrack == null) return 150;
+        if (!IsPlaying) return now < retryMetadataUntil ? 75 : 750;
+        if (!HasLyrics || latestTrack == null)
+        {
+            if (index == Intro && now >= titleUntil) { index = Hidden; Notify(); }
+            return timeline.Waiting ? 75 : 150;
+        }
         double position = LyricPosition(latestTrack, now);
         int nextIndex = DisplayIndex(Lines, position, latestTrack.Length);
         if (nextIndex != index)
@@ -188,7 +194,9 @@ internal sealed partial class SyncedLyrics
 
     internal async void Refresh()
     {
-        if (pending || DateTime.UtcNow < nextRead) return;
+        if (stopped || pending || DateTime.UtcNow < nextRead) return;
+        metadataPending = false;
+        mediaContext = SynchronizationContext.Current;
         if (reconnect)
         {
             manager = null;
@@ -200,6 +208,7 @@ internal sealed partial class SyncedLyrics
         try
         {
             track = await Task.Run((Func<Track>)ReadPlayer);
+            if (stopped) return;
             unavailable = false;
         }
         catch (Exception error)
@@ -216,6 +225,8 @@ internal sealed partial class SyncedLyrics
             return;
         }
         finally { pending = false; }
+        // A notification during the read can invalidate its entire snapshot.
+        if (metadataPending) { Refresh(); return; }
         SetVideoPlaying(videoSeen);
         if (!reconnect) await ApplyTrack(track);
     }
@@ -224,7 +235,9 @@ internal sealed partial class SyncedLyrics
     {
         if (!timeline.Accept(track, DateTimeOffset.UtcNow))
         {
-            SetTrack(null, null);
+            // Metadata can precede the matching position. Never expose a usable
+            // track key, import target or duration until the clock accepts it.
+            SetTrack(null, null, timeline.Waiting ? track : null);
             return false;
         }
         latestTrack = track;
@@ -233,7 +246,16 @@ internal sealed partial class SyncedLyrics
 
     internal async Task ApplyTrack(Track track)
     {
-        if (!AcceptTimeline(track)) return;
+        // Spotify may briefly clear the session or artist during a skip.
+        // Avoid dropping straight to the idle 750 ms poll in that gap.
+        if (track != null) retryMetadataUntil = DateTimeOffset.MinValue;
+        else if (playing) retryMetadataUntil = DateTimeOffset.UtcNow.AddMilliseconds(600);
+        if (!AcceptTimeline(track))
+        {
+            if (timeline.Waiting || DateTimeOffset.UtcNow < retryMetadataUntil)
+                nextRead = DateTime.UtcNow.AddMilliseconds(60);
+            return;
+        }
         List<Line> lyrics;
         bool cached = TryGetCachedLyrics(track.Key, DateTime.UtcNow, out lyrics);
         SetTrack(track, lyrics);
@@ -478,14 +500,19 @@ internal sealed partial class SyncedLyrics
         }
     }
 
-    private void SetTrack(Track track, List<Line> lyrics)
+    private void SetTrack(Track track, List<Line> lyrics, Track pendingTitle = null)
     {
         if (track == null) latestTrack = null;
         // Each song keeps its own timing correction.
         offset = OffsetFor(track);
         string key = track == null ? null : track.Key;
         int nextIndex = Hidden;
-        bool isPlaying = track != null && track.Playing;
+        var metadata = track ?? pendingTitle;
+        bool isPlaying = metadata != null && metadata.Playing;
+        bool newTitle = metadata == null ? title != null : metadata.Title != title || metadata.Artist != artist;
+        if (newTitle && metadata != null) titleUntil = DateTimeOffset.UtcNow.AddSeconds(6);
+        if (isPlaying && lyrics == null && DateTimeOffset.UtcNow < titleUntil)
+            nextIndex = Intro;
         if (activeTrack != key)
         {
             CancelLookup();
@@ -494,12 +521,12 @@ internal sealed partial class SyncedLyrics
         }
         if (isPlaying && lyrics != null)
             nextIndex = DisplayIndex(lyrics, LyricPosition(track, DateTimeOffset.UtcNow), track.Length);
-        bool changedTrack = activeTrack != key || Lines != lyrics;
+        bool changedTrack = newTitle || activeTrack != key || Lines != lyrics;
         if (!changedTrack && index == nextIndex && playing == isPlaying) return;
         activeTrack = key;
         playing = isPlaying;
-        title = track == null ? null : track.Title;
-        artist = track == null ? null : track.Artist;
+        title = metadata == null ? null : metadata.Title;
+        artist = metadata == null ? null : metadata.Artist;
         if (changedTrack)
         {
             var sample = new StringBuilder().AppendLine(title).AppendLine(artist);
@@ -781,7 +808,7 @@ internal sealed partial class SyncedLyrics
 
     internal Bitmap Render(Size size, float textScale)
     {
-        if (Lines == null || index == Hidden) return null;
+        if (index == Hidden) return null;
         if (index == Intro) return RenderRows(size, new[] { title, artist }, textScale, true, lyricFont);
 
         Line line = Lines[index];

@@ -338,6 +338,10 @@ internal static partial class OverlayUpdateTests
         Assert(sync.AcceptTimeline(previous), "accept the initial Spotify track");
         Assert(!sync.AcceptTimeline(null) && !sync.AcceptTimeline(next) && !sync.AcceptTimeline(next),
             "do not look up the new title with the previous song's timeline, even after a transient empty sample");
+        Assert(!sync.HasTrack && sync.Title == "Second" && sync.LineIndex == SyncedLyrics.Intro,
+            "show metadata without binding the previous duration to the new track");
+        using (var titleFrame = sync.Render(new System.Drawing.Size(600, 330), 1f))
+            Assert(titleFrame != null, "paint the new title while the timeline is stale");
         next.Updated = now;
         next.Position = 0;
         next.Duration = 210;
@@ -564,8 +568,12 @@ internal static partial class OverlayUpdateTests
                 Task old = sync.ApplyTrack(Sample("A", 160, now));
                 try
                 {
+                    Assert(sync.LineIndex == SyncedLyrics.Intro && sync.Title == "A" && !sync.HasLyrics,
+                        "metadata is visible synchronously before the first download completes");
                     Assert(await Task.Run(() => started.Wait(3000)), "first request starts on a worker");
                     Task current = sync.ApplyTrack(Sample("B", 1, now.AddMilliseconds(1), 210));
+                    Assert(sync.Title == "B" && sync.LineIndex == SyncedLyrics.Intro,
+                        "consecutive pending tracks immediately replace the title");
                     Assert(await Task.WhenAny(current, Task.Delay(3000)) == current,
                         "the next song does not wait behind a slow previous download");
                     await current;
@@ -590,6 +598,8 @@ internal static partial class OverlayUpdateTests
             await retry.ApplyTrack(Sample("Song", 1, now));
             await retry.ApplyTrack(Sample("Song", 1, now));
             Assert(attempts == 1 && !retry.HasLyrics, "do not repeat missing searches on every poll");
+            retry.Tick(DateTimeOffset.UtcNow.AddSeconds(7));
+            Assert(retry.LineIndex == SyncedLyrics.Hidden, "a missing lyric does not leave a permanent title");
             retry.Resync();
             await retry.ApplyTrack(Sample("Song", 1, now));
             Assert(attempts == 2 && retry.HasLyrics, "manual resync retries a miss without a restart");
@@ -722,6 +732,69 @@ internal static partial class OverlayUpdateTests
         while (overlay.HasVisibleLyrics != visible && wait.ElapsedMilliseconds < 3500)
             await Task.Delay(35);
         Assert(overlay.HasVisibleLyrics == visible, behavior);
+    }
+
+    // These measurements start at ApplyTrack, not the physical Spotify skip.
+    // Keep network and player latency out of the Windows renderer benchmark.
+    private static void MeasureSwitchLatency()
+    {
+        RunWindowsForms(async delegate
+        {
+            int downloads = 0;
+            var sync = new SyncedLyrics((track, token) =>
+            {
+                Interlocked.Increment(ref downloads);
+                if (token.WaitHandle.WaitOne(200)) token.ThrowIfCancellationRequested();
+                return SyncedLyrics.Parse("[00:00]Line " + track.Title + "\n[00:10]Next");
+            }, key => null);
+            using (var window = new Overlay(new IntPtr(1), new string[0], sync))
+            {
+                window.Show();
+                try
+                {
+                    await sync.ApplyTrack(Sample("Warmup", 1, DateTimeOffset.UtcNow));
+                    await WaitForFrame(window, true, "warm up the layered window before measuring");
+                    await Task.Delay(150);
+                    var titles = new List<double>();
+                    var lyrics = new List<double>();
+                    var cached = new List<double>();
+                    const int count = 20;
+                    for (int i = 0; i < count * 2; i++)
+                    {
+                        string name = "Switch " + (i % count);
+                        var sample = Sample(name, 1, DateTimeOffset.UtcNow, 200 + i % count);
+                        var clock = Stopwatch.StartNew();
+                        Task request = sync.ApplyTrack(sample);
+                        double initial = clock.Elapsed.TotalMilliseconds;
+                        if (i < count)
+                        {
+                            Assert(sync.Title == name && sync.LineIndex == SyncedLyrics.Intro &&
+                                window.HasVisibleLyrics, "new title presented before simulated lookup");
+                            titles.Add(initial);
+                        }
+                        await request;
+                        double elapsed = clock.Elapsed.TotalMilliseconds;
+                        Assert(sync.LineIndex == 0 && sync.Lines[0].Text == "Line " + name &&
+                            window.HasVisibleLyrics, "correct first line presented without a blank transition");
+                        (i < count ? lyrics : cached).Add(elapsed);
+                    }
+                    Assert(downloads == count + 1, "second pass uses only memory cache");
+                    ReportSwitchLatency("title", titles);
+                    ReportSwitchLatency("lyrics-with-200ms-delay", lyrics);
+                    ReportSwitchLatency("cached-lyrics", cached);
+                }
+                finally { window.Close(); }
+            }
+        });
+    }
+
+    private static void ReportSwitchLatency(string label, List<double> values)
+    {
+        values.Sort();
+        int n = values.Count;
+        Console.WriteLine("SWITCH {0} n={1} median={2:F2}ms p95={3:F2}ms max={4:F2}ms",
+            label, n, (values[(n - 1) / 2] + values[n / 2]) / 2,
+            values[(int)Math.Ceiling(n * 0.95) - 1], values[n - 1]);
     }
 
     private static void CheckOverlayFrames()
@@ -884,6 +957,89 @@ internal static partial class OverlayUpdateTests
                     "show a failed background update and restore retry and exit controls");
             }
         });
+    }
+
+    // Opt-in live probe. Fixed public metadata only. Never log lyrics or request URLs.
+    private static int MeasureLiveCatalog(bool direct)
+    {
+        var tracks = new[] {
+            new SyncedLyrics.Track { Title = "Shape of You", Artist = "Ed Sheeran", Album = "÷", Duration = 234 },
+            new SyncedLyrics.Track { Title = "晴天", Artist = "周杰倫", Album = "葉惠美", Duration = 269 },
+            new SyncedLyrics.Track { Title = "アイドル", Artist = "YOASOBI", Album = "アイドル", Duration = 213 },
+            new SyncedLyrics.Track { Title = "Dynamite", Artist = "BTS", Album = "BE", Duration = 199 },
+            new SyncedLyrics.Track { Title = "Blinding Lights", Artist = "The Weeknd", Album = "After Hours", Duration = 200 },
+            new SyncedLyrics.Track { Title = "七里香", Artist = "周杰倫", Album = "七里香", Duration = 299 },
+            new SyncedLyrics.Track { Title = "밤편지", Artist = "아이유", Album = "Palette", Duration = 253 },
+            new SyncedLyrics.Track { Title = "봄날", Artist = "방탄소년단", Album = "You Never Walk Alone", Duration = 274 },
+            new SyncedLyrics.Track { Title = "Ditto", Artist = "NewJeans", Album = "NewJeans 'OMG'", Duration = 185 },
+            new SyncedLyrics.Track { Title = "사계", Artist = "태연", Album = "사계 (Four Seasons)", Duration = 189 },
+            new SyncedLyrics.Track { Title = "How You Like That", Artist = "BLACKPINK", Album = "THE ALBUM", Duration = 182 }
+        };
+        RunWindowsForms(async delegate
+        {
+            foreach (var t in tracks)
+            {
+                var engine = new SyncedLyrics(null, key => null) { UseDisk = false };
+                using (var overlay = new Overlay(new IntPtr(1), new string[0], engine))
+                {
+                    overlay.Show();
+                    engine.Provider = SyncedLyrics.Automatic;
+                    engine.Translation = SyncedLyrics.ExistingTranslation;
+                    t.Playing = true;
+                    t.Position = 45;
+                    t.Rate = 1;
+                    t.Updated = DateTimeOffset.UtcNow;
+                    var clock = new Stopwatch();
+                    long first = -1;
+                    engine.Changed += delegate
+                    {
+                        if (first >= 0 || !engine.HasLyrics || engine.Lines.Count == 0) return;
+                        first = clock.ElapsedMilliseconds;
+                        Console.WriteLine("COLD auto {0} first={1}ms source={2} visible={3} index={4}",
+                            t.Title, first, engine.Lines[0].Source, overlay.HasVisibleLyrics, engine.LineIndex);
+                    };
+                    clock.Start();
+                    await engine.ApplyTrack(t);
+                    Console.WriteLine("COLD end {0} total={1}ms first={2} final={3} hangul={4} translated={5} status={6}",
+                        t.Title, clock.ElapsedMilliseconds, first, engine.HasLyrics ? engine.Lines[0].Source : -1,
+                        engine.HasLyrics && engine.Lines.Any(x => x.Text.Any(c => c >= '가' && c <= '힣')),
+                        engine.HasLyrics && engine.Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)), engine.Status);
+                    overlay.Close();
+                }
+                await Task.Delay(500);
+            }
+        });
+        if (!direct) return 0;
+        foreach (int id in SyncedLyrics.AutomaticOrder)
+        {
+            foreach (var t in tracks.Take(4))
+            {
+                using (var stop = new CancellationTokenSource(15000))
+                {
+                    long first = -1;
+                    var clock = Stopwatch.StartNew();
+                    try
+                    {
+                        var rows = SyncedLyrics.ProviderLyrics(id, t, stop.Token, null, 0,
+                            lines => { if (first < 0) first = clock.ElapsedMilliseconds; });
+                        if (rows != null && first < 0) first = clock.ElapsedMilliseconds;
+                        Console.WriteLine("COLD direct {0} {1} first={2} total={3}ms", id, t.Title, first, clock.ElapsedMilliseconds);
+                    }
+                    catch (Exception err)
+                    {
+                        var web = err as WebException;
+                        var response = web == null ? null : web.Response as HttpWebResponse;
+                        int code = response == null ? 0 : (int)response.StatusCode;
+                        Console.WriteLine("COLD direct {0} {1} first={2} total={3}ms error={4} http={5}",
+                            id, t.Title, first, clock.ElapsedMilliseconds,
+                            web == null ? err.GetType().Name : web.Status.ToString(), code);
+                        if (code == 429 || err is RequestStatusException || code == 403) break;
+                    }
+                }
+                Thread.Sleep(500);
+            }
+        }
+        return 0;
     }
 
     private static int CheckLiveCatalog()
@@ -1063,6 +1219,7 @@ internal static partial class OverlayUpdateTests
         CheckLyricsRequests();
         CheckRepeatedSongLookup();
         CheckOverlayFrames();
+        MeasureSwitchLatency();
     }
 
     [STAThread]
@@ -1072,6 +1229,8 @@ internal static partial class OverlayUpdateTests
         // Saved lyrics and timing offsets go to a throwaway folder, never the user's.
         SyncedLyrics.StoreRoot = Path.Combine(Path.GetTempPath(), "SpotifyLyricsOverlayTests-" + Guid.NewGuid().ToString("N"));
         if (args.Length == 1 && args[0] == "--check-karaoke") return CheckLiveKaraoke();
+        if (args.Length == 1 && args[0] == "--measure-catalog") return MeasureLiveCatalog(true);
+        if (args.Length == 1 && args[0] == "--measure-auto") return MeasureLiveCatalog(false);
         if (args.Length == 1 && args[0] == "--check-catalog") return CheckLiveCatalog();
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-lyrics")
