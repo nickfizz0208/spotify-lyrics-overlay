@@ -126,6 +126,7 @@ internal sealed partial class SyncedLyrics
 
     private readonly object watchLock = new object();
     private GlobalSystemMediaTransportControlsSession watched;
+    private System.Runtime.InteropServices.WindowsRuntime.EventRegistrationToken watchToken;
     private volatile SynchronizationContext mediaContext;
     private int wakePosted;
     internal Action MediaWake;
@@ -138,7 +139,7 @@ internal sealed partial class SyncedLyrics
             if (stopped || watched == session) return;
             if (watched != null)
             {
-                try { watched.MediaPropertiesChanged -= MetadataChanged; }
+                try { watched.remove_MediaPropertiesChanged(watchToken); }
                 catch (COMException) { }
                 catch (InvalidOperationException) { }
                 catch (UnauthorizedAccessException) { }
@@ -147,7 +148,7 @@ internal sealed partial class SyncedLyrics
             if (session == null) return;
             try
             {
-                session.MediaPropertiesChanged += MetadataChanged;
+                watchToken = session.add_MediaPropertiesChanged(MetadataChanged);
                 watched = session;
             }
             catch (COMException) { }
