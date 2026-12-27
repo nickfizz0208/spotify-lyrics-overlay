@@ -70,11 +70,12 @@ internal static class PublishedGlass
             using (var player = (Form)Activator.CreateInstance(type, Member, null,
                 new object[] { new IntPtr(1), new string[0], null }, null))
             {
-                panel.Paint += delegate(object sender, PaintEventArgs e)
+                PaintEventHandler stripes = delegate(object sender, PaintEventArgs e)
                 {
                     for (int x = 0; x < panel.Width; x += 96)
                         e.Graphics.FillRectangle(Brushes.Black, x, 0, 48, panel.Height);
                 };
+                panel.Paint += stripes;
                 panel.Show();
                 using (var window = (Form)type.GetMethod("OpenSettings", Member).Invoke(player, null))
                 {
@@ -100,6 +101,12 @@ internal static class PublishedGlass
                         }
                     }
                     Console.WriteLine("PASS four selectable blur levels in " + app.GetName().Version);
+                    // Isolate frame colour from the high-contrast input used for blur.
+                    // Stay clear of the taskbar notification area after updating.
+                    panel.Paint -= stripes;
+                    panel.BackColor = Color.FromArgb(58, 96, 139);
+                    panel.Refresh();
+                    window.Bounds = new Rectangle(panel.Left + 20, panel.Top + 16, 780, 520);
                     Choose(blur, 1);
                     Choose(Find(window, "毛玻璃透明度"), 2);
                     using (var other = new Form { FormBorderStyle = FormBorderStyle.None,
@@ -110,6 +117,7 @@ internal static class PublishedGlass
                         using (var b = Frame(window, other))
                         {
                             if (a.Size != b.Size) throw new Exception("Unexpected frame size");
+                            int changes = 0, bright = 0;
                             for (int y = 0; y < a.Height; y++)
                             for (int x = 0; x < a.Width; x++)
                             {
@@ -117,10 +125,15 @@ internal static class PublishedGlass
                                     (y >= 16 && y < a.Height - 16 && (x == 0 || x == a.Width - 1)))) continue;
                                 var p = a.GetPixel(x,y);
                                 var q = b.GetPixel(x,y);
-                                if (p.GetBrightness() > .8f || q.GetBrightness() > .8f || Math.Abs(p.R-q.R) > 3 ||
-                                    Math.Abs(p.G-q.G) > 3 || Math.Abs(p.B-q.B) > 3)
-                                    throw new Exception("Frame mismatch at " + x + "," + y);
+                                if (p.GetBrightness() > .8f || q.GetBrightness() > .8f) bright++;
+                                if (Math.Abs(p.R-q.R) > 3 || Math.Abs(p.G-q.G) > 3 || Math.Abs(p.B-q.B) > 3)
+                                {
+                                    if (changes < 4) Console.WriteLine("Frame mismatch at {0},{1}: {2} vs {3}", x, y, p, q);
+                                    changes++;
+                                }
                             }
+                            Console.WriteLine("Frame changes {0}, bright pixels {1}", changes, bright);
+                            if (changes != 0 || bright != 0) throw new Exception("Frame mismatch");
                             Console.WriteLine("PASS published frame stays dark on focus loss");
                         }
                     }
