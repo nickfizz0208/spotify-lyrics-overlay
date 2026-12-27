@@ -99,7 +99,8 @@ internal sealed partial class SyncedLyrics
     // Commands go to the session already shown; reads follow the ranking above.
     private static GlobalSystemMediaTransportControlsSession SelectSession(
         GlobalSystemMediaTransportControlsSessionManager sessions, bool browsers, string preferred,
-        out GlobalSystemMediaTransportControlsSessionPlaybackInfo playback, out int player)
+        out GlobalSystemMediaTransportControlsSessionPlaybackInfo playback, out int player,
+        Action<string> playingBrowser = null)
     {
         GlobalSystemMediaTransportControlsSession session = null;
         playback = null;
@@ -109,11 +110,14 @@ internal sealed partial class SyncedLyrics
         {
             string app = candidate.SourceAppUserModelId;
             int kind = PlayerKind(app, browsers);
-            if (kind == NoPlayer) continue;
+            bool browser = playingBrowser != null && PlayerKind(app, true) == BrowserPlayer;
+            if (kind == NoPlayer && !browser) continue;
             var info = candidate.GetPlaybackInfo();
             if (info == null || info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed ||
                 info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped) continue;
             bool active = info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+            if (browser && active) playingBrowser(app);
+            if (kind == NoPlayer) continue;
             int rank = SessionRank(kind, active, preferred != null && app == preferred);
             if (rank <= best) continue;
             best = rank;
@@ -191,21 +195,18 @@ internal sealed partial class SyncedLyrics
         if (manager == null) manager = Await(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
         GlobalSystemMediaTransportControlsSessionPlaybackInfo playback;
         int player;
-        var session = SelectSession(manager, IncludeBrowsers, null, out playback, out player);
+        // Observe competing video during ranking, using the same playback
+        // snapshot. Two distinct active browsers always imply a competitor.
+        string firstBrowser = null;
+        bool multiple = false;
+        var session = SelectSession(manager, IncludeBrowsers, null, out playback, out player, app =>
+        {
+            if (firstBrowser == null) firstBrowser = app;
+            else if (app != firstBrowser) multiple = true;
+        });
         Watch(session);
         string followed = session == null ? null : session.SourceAppUserModelId;
-        bool video = false;
-        foreach (var other in manager.GetSessions())
-        {
-            var info = other.GetPlaybackInfo();
-            if (info != null && IsCompetingVideo(other.SourceAppUserModelId,
-                info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing, followed))
-            {
-                video = true;
-                break;
-            }
-        }
-        videoSeen = video;
+        videoSeen = multiple || (firstBrowser != null && IsCompetingVideo(firstBrowser, true, followed));
         if (session == null) { followedApp = null; return null; }
         var properties = Await(session.TryGetMediaPropertiesAsync());
         var timeline = session.GetTimelineProperties();

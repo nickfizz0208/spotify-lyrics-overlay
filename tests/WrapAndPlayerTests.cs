@@ -574,6 +574,19 @@ internal static partial class OverlayUpdateTests
                 "the oldest copies are removed beyond the limit");
         }
         finally { SyncedLyrics.CacheLimit = limit; }
+        var cacheFolder = Path.Combine(SyncedLyrics.StoreRoot, "Cache");
+        var staleCopy = Directory.GetFiles(cacheFolder, "*.lyrics.gz")[0];
+        File.SetLastWriteTimeUtc(staleCopy, DateTime.UtcNow.AddDays(-32));
+        store.WriteStored(Sample("Fresh", 1, now), lines, 0);
+        Assert(!File.Exists(staleCopy), "evict inactive cache copies even below the count cap");
+        long oldBudget = SyncedLyrics.CacheBytes;
+        try
+        {
+            SyncedLyrics.CacheBytes = 1;
+            store.WriteStored(Sample("Over budget", 1, now), lines, 0);
+            Assert(Directory.GetFiles(cacheFolder, "*.lyrics.gz").Length == 0, "enforce disk cache byte cap");
+        }
+        finally { SyncedLyrics.CacheBytes = oldBudget; }
 
         int downloads = 0;
         Func<SyncedLyrics.Track, System.Threading.CancellationToken, List<SyncedLyrics.Line>> online = (t, c) =>

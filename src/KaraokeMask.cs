@@ -129,17 +129,23 @@ internal sealed class KaraokeMask
     {
         if (position >= end) return 1;
         if (advances == null) return Math.Max(0, (position - Line.Seconds) / (end - Line.Seconds));
-        double left = 0;
-        for (int i = 0; i < advances.Length; i++)
+        // Find the last word starting strictly before the playhead, even
+        // after a backward seek. Preserve the exact boundary of held words.
+        int lo = 0, hi = advances.Length;
+        while (lo < hi)
         {
-            var part = Line.Words[i];
-            if (position <= part.Start) return left;
-            double limit = i + 1 == advances.Length ? end : Line.Words[i + 1].Start;
-            double stop = part.End > part.Start ? Math.Min(part.End, limit) : limit;
-            if (position < stop) return left + (advances[i] - left) * (position - part.Start) / (stop - part.Start);
-            left = advances[i];
+            int mid = lo + (hi - lo) / 2;
+            if (Line.Words[mid].Start < position) lo = mid + 1;
+            else hi = mid;
         }
-        return 1;
+        if (lo == 0) return 0;
+        int i = lo - 1;
+        var part = Line.Words[i];
+        double left = i == 0 ? 0 : advances[i - 1];
+        double limit = lo == advances.Length ? end : Line.Words[lo].Start;
+        double stop = part.End > part.Start ? Math.Min(part.End, limit) : limit;
+        return position >= stop ? advances[i] :
+            left + (advances[i] - left) * (position - part.Start) / (stop - part.Start);
     }
 
     private unsafe bool Capture(Bitmap frame)
@@ -192,7 +198,9 @@ internal sealed class KaraokeMask
         int left = Math.Max(first, (int)Math.Min(band.Edge, next) - Feather);
         int right = Math.Min(last, (int)Math.Ceiling(Math.Max(band.Edge, next)) + Feather);
         int width = band.Area.Width;
-        var bits = frame.LockBits(band.Area, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+        if (right <= left) { band.Edge = next; return false; }
+        var strip = new Rectangle(band.Area.X + left, band.Area.Y, right - left, band.Area.Height);
+        var bits = frame.LockBits(strip, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
         try
         {
             for (int x = left; x < right; x++)
@@ -204,7 +212,7 @@ internal sealed class KaraokeMask
                     int value = band.Coverage[y * width + x];
                     if (value == 0) continue;
                     uint* dst = (uint*)((byte*)bits.Scan0 + y * bits.Stride);
-                    dst[x] = (uint)((alpha * value + 127) / 255) * 0x01010101u;
+                    dst[x - left] = (uint)((alpha * value + 127) / 255) * 0x01010101u;
                 }
             }
         }

@@ -319,16 +319,16 @@ internal sealed partial class SyncedLyrics
     // Automatic mode only: borrow word timing for lyrics that have none. NetEase
     // first unless the lookup already visited it, then Kugou's KRC. Text and time
     // must match before any word is attached.
-    private static List<Line> OptionalWords(Track track, System.Threading.CancellationToken token, bool skipNetEase)
+    private static List<Line> OptionalWords(CatalogBatch batch, System.Threading.CancellationToken token, bool skipNetEase)
     {
         List<Line> netease = null, kugou = null;
         if (!skipNetEase)
         {
-            try { netease = FromSource(NetEase, track, token); }
+            try { netease = batch.Read(NetEase, token); }
             catch (IOException) { }
             if (TimedShare(netease) >= 0.9) return netease;
         }
-        try { kugou = FromSource(Kugou, track, token); }
+        try { kugou = batch.Read(Kugou, token); }
         catch (IOException) { }
         // Keep the more completely timed version of the two.
         return TimedShare(kugou) > TimedShare(netease) ? kugou : netease ?? kugou;

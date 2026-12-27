@@ -38,7 +38,7 @@ internal sealed partial class SyncedLyrics
     private readonly Func<Track, CancellationToken, List<Line>> download;
     private readonly Func<string, List<Line>> readLocal;
     private GlobalSystemMediaTransportControlsSessionManager manager;
-    private DateTime nextRead, retryAfter, serviceRetryAfter;
+    private DateTime nextRead, retryAfter;
     private CancellationTokenSource lookup;
     private string lookupError;
     private string activeTrack;
@@ -51,6 +51,7 @@ internal sealed partial class SyncedLyrics
     internal const int Intro = -1;
     internal const int Hidden = int.MinValue;
     private int index = Hidden;
+    private List<Line> pendingRows;
     internal bool Centered = true;
     internal bool Karaoke = true;
     // Sweep lines that only have a start time by spreading the line evenly.
@@ -107,7 +108,7 @@ internal sealed partial class SyncedLyrics
             List<Line> lyrics;
             if (TryGetCachedLyrics(activeTrack, DateTime.UtcNow, out lyrics)) return "找不到同步歌詞，稍後會重試";
             if (lookup != null) return "正在查詢同步歌詞…";
-            if (DateTime.UtcNow < serviceRetryAfter) return "歌詞服務暫時限制查詢，稍後會重試";
+            if (DateTime.UtcNow < BlockedUntil(Provider)) return "歌詞服務暫時限制查詢，稍後會重試";
             if (DateTime.UtcNow < retryAfter) return lookupError ?? "歌詞服務暫時連不上";
             return "正在查詢同步歌詞…";
         }
@@ -169,12 +170,19 @@ internal sealed partial class SyncedLyrics
         }
         double position = LyricPosition(latestTrack, now);
         int nextIndex = DisplayIndex(Lines, position, latestTrack.Length);
-        if (nextIndex != index)
+        if (pendingRows != null && nextIndex != index)
+        {
+            // Switch on the visible cue boundary, using the live clock rather
+            // than the line number in the preview (providers split differently).
+            SetTrack(latestTrack, pendingRows, null, now);
+            nextIndex = index;
+        }
+        else if (nextIndex != index)
         {
             index = nextIndex;
             Notify();
         }
-        int next = FindLine(Lines, position) + 1;
+        int next = nextIndex >= 0 ? nextIndex + 1 : FindLine(Lines, position) + 1;
         double boundary = next < Lines.Count ? Lines[next].Seconds : latestTrack.Length;
         if (nextIndex >= 0) boundary = VisibleUntil(Lines, nextIndex, latestTrack.Length);
         return boundary <= position ? 150 :
@@ -265,6 +273,7 @@ internal sealed partial class SyncedLyrics
 
     private void CancelLookup()
     {
+        pendingRows = null;
         if (lookup == null) return;
         // A partially translated or unrefined result should not be reused indefinitely.
         if (activeTrack != null && HasLyrics && Lines[0].Source != 0) cache.Remove(activeTrack);
@@ -280,6 +289,7 @@ internal sealed partial class SyncedLyrics
         string key = track.Key;
         // The user may have corrected the title or artist used for this song.
         Track query = QueryFor(track);
+        var batch = new CatalogBatch((id, ct, show, skip) => FromSource(id, query, ct, skip, show));
         try
         {
             // Imported LRCs remain available offline and during a server cooldown.
@@ -295,24 +305,21 @@ internal sealed partial class SyncedLyrics
                     var rows = ReadStored(track, out chosen);
                     return Tuple.Create(rows, chosen);
                 }, token);
+                token.ThrowIfCancellationRequested();
                 if (stored.Item2 > 0) RememberVariant(key, stored.Item2);
                 lyrics = stored.Item1;
                 fromDisk = lyrics != null;
             }
             if (lyrics == null)
             {
-                if (DateTime.UtcNow < serviceRetryAfter)
-                {
-                    if (lookup == request) retryAfter = serviceRetryAfter;
-                    return;
-                }
                 await networkSlots.WaitAsync(token);
                 try
                 {
                     token.ThrowIfCancellationRequested();
-                    if (DateTime.UtcNow < serviceRetryAfter)
+                    DateTime blocked = BlockedUntil(Provider);
+                    if (DateTime.UtcNow < blocked)
                     {
-                        retryAfter = serviceRetryAfter;
+                        retryAfter = blocked;
                         return;
                     }
                     // Post only snapshots to the UI. Remember keeps the next player poll
@@ -327,7 +334,7 @@ internal sealed partial class SyncedLyrics
                     try
                     {
                         lyrics = await Task.Run(() => download != null ? download(query, token) :
-                            Fetch(query, token, preview.Report), token);
+                            Fetch(query, token, preview.Report, batch), token);
                     }
                     finally { accepting = false; }
                 }
@@ -348,8 +355,8 @@ internal sealed partial class SyncedLyrics
                 bool supplement = Karaoke && TimedShare(lyrics) < 0.9;
                 // NetEase comes right after Kugou, so any later choice has already visited it.
                 bool visited = lyrics[0].Source == NetEase || lyrics[0].Source == QQMusic || lyrics[0].Source == Lrclib;
-                var words = supplement ? Task.Run(() => OptionalWords(query, token, visited), token) : null;
-                var refined = await Task.Run(() => ImproveTiming(lyrics, query, token), token);
+                var words = supplement ? Task.Run(() => OptionalWords(batch, token, visited), token) : null;
+                var refined = await Task.Run(() => ImproveTiming(lyrics, query, token, batch), token);
                 if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
                 if (refined != lyrics)
                 {
@@ -392,10 +399,10 @@ internal sealed partial class SyncedLyrics
                 error is FormatException || error is OverflowException || error is UnauthorizedAccessException)) throw;
             var response = error as RequestStatusException;
             DateTime now = DateTime.UtcNow;
-            if (response != null && ((int)response.StatusCode == 429 || !string.IsNullOrEmpty(response.RetryAfter)))
-                serviceRetryAfter = RetryUntil(response.RetryAfter, now);
+            if (download != null && response != null) RecordFailure(Provider, response);
             if (lookup != request) return;
-            retryAfter = now.AddSeconds(30);
+            var until = BlockedUntil(Provider);
+            retryAfter = until > now ? until : now.AddSeconds(30);
             var native = error.InnerException as System.ComponentModel.Win32Exception;
             lookupError = response != null ? "歌詞服務暫時連不上（HTTP " + (int)response.StatusCode + "）" :
                 native != null ? "歌詞服務暫時連不上（Windows HTTP " + native.NativeErrorCode + "）" : null;
@@ -500,12 +507,12 @@ internal sealed partial class SyncedLyrics
         }
     }
 
-    private void SetTrack(Track track, List<Line> lyrics, Track pendingTitle = null)
+    private void SetTrack(Track track, List<Line> lyrics, Track pendingTitle = null, DateTimeOffset? clock = null)
     {
         if (track == null) latestTrack = null;
         // Each song keeps its own timing correction.
-        offset = OffsetFor(track);
         string key = track == null ? null : track.Key;
+        if (activeTrack != key) offset = OffsetFor(track);
         int nextIndex = Hidden;
         var metadata = track ?? pendingTitle;
         bool isPlaying = metadata != null && metadata.Playing;
@@ -520,7 +527,20 @@ internal sealed partial class SyncedLyrics
             lookupError = null;
         }
         if (isPlaying && lyrics != null)
-            nextIndex = DisplayIndex(lyrics, LyricPosition(track, DateTimeOffset.UtcNow), track.Length);
+        {
+            double at = LyricPosition(track, clock ?? DateTimeOffset.UtcNow);
+            nextIndex = DisplayIndex(lyrics, at, track.Length);
+            if (activeTrack == key && Lines != null && Lines != lyrics && index >= 0 &&
+                Lines[index].Source != 0 && lyrics[0].Source != 0 &&
+                DisplayIndex(Lines, at, track.Length) == index &&
+                (nextIndex < 0 || lyrics[nextIndex].Text != Lines[index].Text ||
+                 Math.Abs(lyrics[nextIndex].Seconds - Lines[index].Seconds) > 0.35))
+            {
+                pendingRows = lyrics;
+                return;
+            }
+        }
+        pendingRows = null;
         bool changedTrack = newTitle || activeTrack != key || Lines != lyrics;
         if (!changedTrack && index == nextIndex && playing == isPlaying) return;
         activeTrack = key;

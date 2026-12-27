@@ -17,6 +17,7 @@ internal sealed partial class SyncedLyrics
     internal static string StoreRoot = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SpotifyLyricsOverlay");
     internal static int CacheLimit = 2000;
+    internal static long CacheBytes = 64L * 1024 * 1024;
     internal static readonly TimeSpan CacheLifetime = TimeSpan.FromDays(30);
     internal const double OffsetStep = 0.5, OffsetLimit = 30;
     private const int CacheFormat = 1;
@@ -267,11 +268,17 @@ internal sealed partial class SyncedLyrics
             using (var unzip = new GZipStream(file, CompressionMode.Decompress))
             using (var reader = new StreamReader(unzip, Encoding.UTF8))
             {
-                var buffer = new char[4 * 1024 * 1024];
-                int length = reader.ReadBlock(buffer, 0, buffer.Length);
-                if (length == buffer.Length) return null;
-                stored = new JavaScriptSerializer { MaxJsonLength = buffer.Length }
-                    .Deserialize<StoredLyrics>(new string(buffer, 0, length));
+                const int limit = 4 * 1024 * 1024;
+                var buffer = new char[8192];
+                var json = new StringBuilder();
+                int read;
+                while ((read = reader.Read(buffer, 0, buffer.Length)) != 0)
+                {
+                    if (json.Length + read >= limit) return null;
+                    json.Append(buffer, 0, read);
+                }
+                stored = new JavaScriptSerializer { MaxJsonLength = limit }
+                    .Deserialize<StoredLyrics>(json.ToString());
             }
             if (stored == null || stored.Format != CacheFormat || stored.Lines == null || stored.Lines.Count == 0) return null;
             variant = Math.Max(0, stored.Variant);
@@ -344,10 +351,19 @@ internal sealed partial class SyncedLyrics
     private static void PruneStored(string folder)
     {
         var files = new DirectoryInfo(folder).GetFiles("*.lyrics.gz");
-        if (files.Length <= CacheLimit) return;
-        foreach (var old in files.OrderBy(f => f.LastWriteTimeUtc).Take(files.Length - CacheLimit))
+        long bytes = files.Sum(f => f.Length);
+        int count = files.Length;
+        DateTime cutoff = DateTime.UtcNow - CacheLifetime;
+        foreach (var old in files.OrderBy(f => f.LastWriteTimeUtc))
         {
-            try { old.Delete(); }
+            if (count <= CacheLimit && bytes <= CacheBytes && old.LastWriteTimeUtc >= cutoff) break;
+            try
+            {
+                long size = old.Length;
+                old.Delete();
+                bytes -= size;
+                count--;
+            }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }

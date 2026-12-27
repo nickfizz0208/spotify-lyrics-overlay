@@ -341,11 +341,11 @@ internal sealed partial class SyncedLyrics
         return result.Count == primary.Count ? primary : result;
     }
 
-    private static List<Line> ImproveTiming(List<Line> rows, Track track, CancellationToken token)
+    private static List<Line> ImproveTiming(List<Line> rows, Track track, CancellationToken token, CatalogBatch batch)
     {
         if (rows[0].Source == Kugou || !rows.Where((row, i) => row.Text.Length >= 8 &&
             (i + 1 < rows.Count ? rows[i + 1].Seconds : track.Length) - row.Seconds >= 7).Any()) return rows;
-        try { return Refine(rows, FromSource(Kugou, track, token)); }
+        try { return Refine(rows, batch.Read(Kugou, token)); }
         catch (IOException) { return rows; }
     }
 
@@ -440,7 +440,9 @@ internal sealed partial class SyncedLyrics
                             jobs[QQMusic] = start(QQMusic);
                     }
                     if (id == QQMusic && !jobs.ContainsKey(id)) jobs[id] = start(id);
-                    return jobs[id].GetAwaiter().GetResult();
+                    var job = jobs[id];
+                    if (!job.IsCompleted) Task.WaitAny(new Task[] { job }, ct);
+                    return job.GetAwaiter().GetResult();
                 });
                 token.ThrowIfCancellationRequested();
                 var netease = jobs[NetEase];
@@ -450,19 +452,17 @@ internal sealed partial class SyncedLyrics
             finally
             {
                 stop.Cancel();
+                // WinHTTP may still be in a blocking read. Its provider slot
+                // stays occupied, but the next song can use the other catalogs.
                 foreach (var job in jobs.Values)
-                {
-                    // Drain speculative requests before releasing the network slot.
-                    try { job.GetAwaiter().GetResult(); }
-                    catch (OperationCanceledException) { }
-                    catch (IOException) { }
-                    catch (WebException) { }
-                }
+                    job.ContinueWith(t => { t.Exception.Handle(e => true); },
+                        CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted |
+                        TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
         }
     }
 
-    private List<Line> Fetch(Track track, CancellationToken token, Action<List<Line>> publish)
+    private List<Line> Fetch(Track track, CancellationToken token, Action<List<Line>> publish, CatalogBatch batch)
     {
         string key = track.Identity ?? track.Key;
         int variant = VariantFor(key);
@@ -478,27 +478,27 @@ internal sealed partial class SyncedLyrics
                 publish(StripCredits(snapshot, track));
             };
             var best = FastSelection(Translation, token, (id, ct) =>
-                FromSource(id, track, ct, 0, lines => preview(id, lines)), preview);
+                batch.Read(id, ct, lines => preview(id, lines)), preview);
             return StripCredits(best, track);
         }
-        var rows = FetchVariant(track, token, variant);
+        var rows = FetchVariant(batch, token, variant);
         if (rows == null && variant > 0)
         {
             // Past the last version: start again from the first.
             RememberVariant(key, 0);
-            rows = FetchVariant(track, token, 0);
+            rows = FetchVariant(batch, token, 0);
         }
         return StripCredits(rows, track);
     }
 
     // A manual source only ever offers its own later search results.
-    private List<Line> FetchVariant(Track track, CancellationToken token, int variant)
+    private List<Line> FetchVariant(CatalogBatch batch, CancellationToken token, int variant)
     {
-        if (Provider != Automatic) return FromSource(Provider, track, token, variant);
+        if (Provider != Automatic) return batch.Read(Provider, token, null, variant);
         List<Line> netease = null;
         var rows = SelectVariant(Provider, Translation, id =>
         {
-            var result = FromSource(id, track, token);
+            var result = batch.Read(id, token);
             if (id == NetEase) netease = result;
             return result;
         }, variant);
@@ -507,26 +507,104 @@ internal sealed partial class SyncedLyrics
         return rows;
     }
 
+    // One batch per song request, never shared across edits, skips or imports.
+    // Lazy also coalesces parallel word timing and line refinement lookups.
+    internal sealed class CatalogBatch
+    {
+        private readonly Dictionary<int, Lazy<List<Line>>> results = new Dictionary<int, Lazy<List<Line>>>();
+        private readonly Func<int, CancellationToken, Action<List<Line>>, int, List<Line>> fetch;
+
+        internal CatalogBatch(Func<int, CancellationToken, Action<List<Line>>, int, List<Line>> fetch)
+        {
+            this.fetch = fetch;
+        }
+
+        internal List<Line> Read(int id, CancellationToken token, Action<List<Line>> preview = null, int skip = 0)
+        {
+            token.ThrowIfCancellationRequested();
+            if (skip != 0) return fetch(id, token, preview, skip);
+            Lazy<List<Line>> entry;
+            lock (results)
+            {
+                if (!results.TryGetValue(id, out entry))
+                    results[id] = entry = new Lazy<List<Line>>(() => fetch(id, token, preview, 0));
+            }
+            try { return entry.Value; }
+            catch (OperationCanceledException)
+            {
+                // Optional timing may still need a canceled speculative result.
+                if (token.IsCancellationRequested) throw;
+                lock (results)
+                {
+                    Lazy<List<Line>> current;
+                    if (results.TryGetValue(id, out current) && current == entry) results.Remove(id);
+                }
+                return Read(id, token, preview);
+            }
+        }
+    }
+
+    private readonly DateTime[] cooldowns = new DateTime[Providers.Length];
+    private readonly SemaphoreSlim[] slots = Providers.Select(x => new SemaphoreSlim(2, 2)).ToArray();
+
+    internal DateTime BlockedUntil(int id)
+    {
+        lock (cooldowns)
+        {
+            if (id != Automatic || download != null) return cooldowns[id];
+            return AutomaticOrder.Min(source => cooldowns[source]);
+        }
+    }
+
+    internal void RecordFailure(int id, WebException error)
+    {
+        var status = error as RequestStatusException;
+        var response = error.Response as HttpWebResponse;
+        int code = status != null ? (int)status.StatusCode : response == null ? 0 : (int)response.StatusCode;
+        string after = status != null ? status.RetryAfter : response == null ? null : response.Headers["Retry-After"];
+        DateTime now = DateTime.UtcNow;
+        DateTime until;
+        if (code == 429 || !string.IsNullOrEmpty(after)) until = RetryUntil(after, now);
+        else if (error.Status == WebExceptionStatus.Timeout || code >= 500) until = now.AddSeconds(5);
+        else return;
+        lock (cooldowns) if (until > cooldowns[id]) cooldowns[id] = until;
+    }
+
     private static bool ServiceError(Exception ex)
     {
         return ex is WebException || ex is IOException || ex is InvalidDataException || ex is FormatException ||
             ex is ArgumentException || ex is InvalidOperationException || ex is TimeoutException || ex is OverflowException;
     }
 
-    private static List<Line> FromSource(int id, Track track, CancellationToken token, int skip = 0,
+    private List<Line> FromSource(int id, Track track, CancellationToken token, int skip = 0,
         Action<List<Line>> preview = null)
     {
+        slots[id].Wait(token);
         try
         {
-            var rows = ProviderLyrics(id, track, token, null, skip, preview);
+            if (DateTime.UtcNow < BlockedUntil(id)) throw new IOException("歌詞來源暫停查詢");
+            // Observe HTTP status even when optional KRC keeps the original LRC.
+            Request send = (url, ct, referer, body) =>
+            {
+                try { return Json(url, ct, referer, body); }
+                catch (WebException error)
+                {
+                    RecordFailure(id, error);
+                    if (error.Response != null) error.Response.Close();
+                    throw;
+                }
+            };
+            var rows = ProviderLyrics(id, track, token, send, skip, preview);
             if (rows != null) foreach (var row in rows) row.Source = id;
             return rows;
         }
         catch (Exception ex)
         {
+            if (id == Lrclib && ex is WebException) RecordFailure(id, (WebException)ex);
             token.ThrowIfCancellationRequested();
             if (!ServiceError(ex) || (id == Lrclib && ex is WebException)) throw;
             throw new IOException("歌詞服務回應異常", ex);
         }
+        finally { slots[id].Release(); }
     }
 }

@@ -24,8 +24,86 @@ internal static partial class OverlayUpdateTests
         return Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
     }
 
+    private static void CheckLookupIsolation()
+    {
+        var source = new SyncedLyrics();
+        var now = DateTime.UtcNow;
+        source.RecordFailure(SyncedLyrics.Kugou, new RequestStatusException((HttpStatusCode)429, "120"));
+        source.RecordFailure(SyncedLyrics.Kugou, new RequestStatusException((HttpStatusCode)429, "30"));
+        Assert(source.BlockedUntil(SyncedLyrics.Kugou) >= now.AddSeconds(119) &&
+            source.BlockedUntil(SyncedLyrics.NetEase) <= now && source.BlockedUntil(SyncedLyrics.Automatic) <= now,
+            "a shorter throttle cannot reset a provider or block other catalogs");
+        foreach (int id in SyncedLyrics.AutomaticOrder)
+            source.RecordFailure(id, new WebException("timeout", WebExceptionStatus.Timeout));
+        Assert(source.BlockedUntil(SyncedLyrics.Automatic) > now &&
+            source.BlockedUntil(SyncedLyrics.Automatic) < source.BlockedUntil(SyncedLyrics.Kugou),
+            "automatic mode resumes at the earliest provider recovery");
+
+        int calls = 0;
+        var batch = new SyncedLyrics.CatalogBatch((id, ct, preview, skip) =>
+        {
+            Interlocked.Increment(ref calls);
+            return id == SyncedLyrics.NetEase ? null : SyncedLyrics.Parse("[00:00]test");
+        });
+        Parallel.For(0, 12, i => batch.Read(SyncedLyrics.Kugou, CancellationToken.None));
+        batch.Read(SyncedLyrics.NetEase, CancellationToken.None);
+        batch.Read(SyncedLyrics.NetEase, CancellationToken.None);
+        Assert(calls == 2, "parallel refinements share hits and misses per source");
+        batch.Read(SyncedLyrics.Kugou, CancellationToken.None, null, 1);
+        Assert(calls == 3, "a manually requested later recording is independent");
+
+        using (var release = new ManualResetEventSlim())
+        using (var entered = new ManualResetEventSlim())
+        using (var exited = new ManualResetEventSlim())
+        using (var cancel = new CancellationTokenSource())
+        {
+            var work = Task.Run(() =>
+            {
+                try
+                {
+                    SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, cancel.Token, (id, ct) =>
+                    {
+                        if (id == SyncedLyrics.Kugou)
+                        {
+                            entered.Set();
+                            release.Wait(5000);
+                            exited.Set();
+                        }
+                        return null;
+                    }, (id, rows) => { });
+                    return false;
+                }
+                catch (OperationCanceledException) { return true; }
+            });
+            try
+            {
+                Assert(entered.Wait(4000), "background provider started");
+                cancel.Cancel();
+                Assert(work.Wait(1500) && work.Result && !exited.IsSet,
+                    "skipping a track releases selection before a noncancelable read returns");
+            }
+            finally { release.Set(); exited.Wait(3000); }
+        }
+
+        var clock = DateTimeOffset.UtcNow;
+        var sample = Sample("Switch source", 1, clock);
+        var original = SyncedLyrics.Parse("[00:00]first\n[00:05]second");
+        var final = SyncedLyrics.Parse("[00:00]different split\n[00:04]replacement");
+        foreach (var row in original) row.Source = SyncedLyrics.Lrclib;
+        foreach (var row in final) row.Source = SyncedLyrics.Kugou;
+        source.Remember(sample.Key, original, now);
+        source.ApplyTrack(sample).GetAwaiter().GetResult();
+        source.Remember(sample.Key, final, now);
+        source.ApplyTrack(Sample("Switch source", 1, clock)).GetAwaiter().GetResult();
+        source.Tick(clock.AddSeconds(2));
+        Assert(source.Lines == original && source.LineIndex == 0, "a provider switch holds the sung cue");
+        source.Tick(clock.AddSeconds(4.1));
+        Assert(source.Lines == final && source.LineIndex == 1, "switch by playback time at the next boundary");
+    }
+
     private static void CheckSourceAdapters()
     {
+        CheckLookupIsolation();
         const string original = "[00:01]Hello\n[00:05]World";
         const string translated = "[00:01.12]你好\n[00:03]錯位\n[00:05]世界";
         var track = Sample("Demo", 0, DateTimeOffset.UtcNow);
