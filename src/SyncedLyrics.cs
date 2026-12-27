@@ -41,6 +41,7 @@ internal sealed partial class SyncedLyrics
     private DateTime nextRead, retryAfter;
     private CancellationTokenSource lookup;
     private string lookupError;
+    private string loadStatus = "";
     private string activeTrack;
     private string title, artist;
     private DateTimeOffset titleUntil, retryMetadataUntil;
@@ -94,7 +95,7 @@ internal sealed partial class SyncedLyrics
                 if (index != Hidden)
                 {
                     int sourceId = Lines[Math.Max(0, index)].Source;
-                    string source = sourceId == 0 ? "本機" : Providers[sourceId];
+                    string source = (sourceId == 0 ? "本機" : Providers[sourceId]) + loadStatus;
                     if (Translation != OriginalOnly && !Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)))
                         return source + (lookup != null && Translation == OnlineTranslation ? " 翻譯中" : " 僅原文");
                     return source + " 同步中";
@@ -106,7 +107,8 @@ internal sealed partial class SyncedLyrics
                     "間奏中，約 " + Math.Ceiling((Lines[next].Seconds - position) / latestTrack.Rate) + " 秒後顯示下一句";
             }
             List<Line> lyrics;
-            if (TryGetCachedLyrics(activeTrack, DateTime.UtcNow, out lyrics)) return "找不到同步歌詞，稍後會重試";
+            if (TryGetCachedLyrics(activeTrack, DateTime.UtcNow, out lyrics))
+                return cache[activeTrack].Instrumental ? "來源標示為純音樂，暫停自動重查" : "找不到同步歌詞，稍後會重試";
             if (lookup != null) return "正在查詢同步歌詞…";
             if (DateTime.UtcNow < BlockedUntil(Provider)) return "歌詞服務暫時限制查詢，稍後會重試";
             if (DateTime.UtcNow < retryAfter) return lookupError ?? "歌詞服務暫時連不上";
@@ -149,6 +151,7 @@ internal sealed partial class SyncedLyrics
     {
         internal List<Line> Lines;
         internal DateTime Expires, Used;
+        internal bool Instrumental;
     }
 
     internal string IdleStatus
@@ -266,6 +269,7 @@ internal sealed partial class SyncedLyrics
         }
         List<Line> lyrics;
         bool cached = TryGetCachedLyrics(track.Key, DateTime.UtcNow, out lyrics);
+        if (activeTrack != track.Key) loadStatus = lyrics == null ? "" : " · 記憶體";
         SetTrack(track, lyrics);
         if (cached || lookup != null || DateTime.UtcNow < retryAfter) return;
         await Lookup(track);
@@ -289,7 +293,11 @@ internal sealed partial class SyncedLyrics
         string key = track.Key;
         // The user may have corrected the title or artist used for this song.
         Track query = QueryFor(track);
-        var batch = new CatalogBatch((id, ct, show, skip) => FromSource(id, query, ct, skip, show));
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        bool instrumental = false;
+        loadStatus = "";
+        var batch = new CatalogBatch((id, ct, show, skip) =>
+            FromSource(id, query, ct, skip, show, () => instrumental = true));
         try
         {
             // Imported LRCs remain available offline and during a server cooldown.
@@ -328,6 +336,8 @@ internal sealed partial class SyncedLyrics
                     IProgress<List<Line>> preview = new Progress<List<Line>>(rows =>
                     {
                         if (!accepting || lookup != request || latestTrack == null || latestTrack.Key != key) return;
+                        if (rows == null) return;
+                        loadStatus = " · 首筆 " + timer.ElapsedMilliseconds + " ms";
                         Remember(key, rows, DateTime.UtcNow);
                         SetTrack(latestTrack, rows);
                     });
@@ -343,7 +353,9 @@ internal sealed partial class SyncedLyrics
 
             // Requests for A can finish after A -> B -> A, or after an import.
             if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
-            Remember(key, lyrics, DateTime.UtcNow);
+            if (lyrics != null && loadStatus.Length == 0)
+                loadStatus = (fromDisk ? " · 快取 " : " · 首筆 ") + timer.ElapsedMilliseconds + " ms";
+            Remember(key, lyrics, DateTime.UtcNow, instrumental);
             SetTrack(latestTrack, lyrics);
             // Publish originals immediately. An import or track switch invalidates this request.
             if (lyrics == null || lyrics[0].Source == 0 || fromDisk) return;
@@ -439,14 +451,18 @@ internal sealed partial class SyncedLyrics
         return true;
     }
 
-    internal void Remember(string key, List<Line> lyrics, DateTime now)
+    internal void Remember(string key, List<Line> lyrics, DateTime now, bool instrumental = false)
     {
         if (cache.Count >= 64 && !cache.ContainsKey(key))
         {
             var oldest = cache.OrderBy(pair => pair.Value.Expires > now).ThenBy(pair => pair.Value.Used).First();
             cache.Remove(oldest.Key);
         }
-        cache[key] = new CachedLyrics { Lines = lyrics, Used = now, Expires = lyrics == null ? now.AddMinutes(1) : DateTime.MaxValue };
+        cache[key] = new CachedLyrics
+        {
+            Lines = lyrics, Used = now, Instrumental = instrumental && lyrics == null,
+            Expires = lyrics == null ? now.AddMinutes(instrumental ? 30 : 1) : DateTime.MaxValue
+        };
     }
 
     internal bool Import(string key, string path)
@@ -468,6 +484,7 @@ internal sealed partial class SyncedLyrics
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
             CancelLookup();
+            loadStatus = "";
             Remember(key, lyrics, DateTime.UtcNow);
             SetTrack(latestTrack, lyrics);
             return true;
@@ -590,7 +607,7 @@ internal sealed partial class SyncedLyrics
     }
 
     internal static List<Line> FindLyrics(Track track, CancellationToken token,
-        Func<string, Record> get, Func<string, List<Record>> search)
+        Func<string, Record> get, Func<string, List<Record>> search, Action instrumental = null)
     {
         token.ThrowIfCancellationRequested();
         string titleQuery = "track_name=" + Uri.EscapeDataString(track.Title);
@@ -623,6 +640,15 @@ internal sealed partial class SyncedLyrics
                      !string.IsNullOrEmpty(status.RetryAfter))) throw;
             }
             token.ThrowIfCancellationRequested();
+            // Only an explicit exact-match flag can extend a miss. Keep looking
+            // for usable timed lyrics here and in the other permitted catalogs.
+            if (instrumental != null && exact != null && exact.instrumental &&
+                !string.IsNullOrWhiteSpace(exact.trackName) && !string.IsNullOrWhiteSpace(exact.artistName) &&
+                NormalizeMetadata(exact.trackName) == NormalizeMetadata(track.Title) &&
+                ArtistKey(exact.artistName) == ArtistKey(track.Artist) &&
+                Math.Abs(exact.duration - track.Length) <= 2 &&
+                (string.IsNullOrEmpty(track.Album) || NormalizeMetadata(exact.albumName) == NormalizeMetadata(track.Album)))
+                instrumental();
             var exactLyrics = BestLyrics(new[] { exact }, track.Title, track.Artist, track.Album, track.Length);
             if (exactLyrics != null) return exactLyrics;
         }

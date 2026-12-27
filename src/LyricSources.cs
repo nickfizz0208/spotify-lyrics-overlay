@@ -577,7 +577,7 @@ internal sealed partial class SyncedLyrics
     }
 
     private List<Line> FromSource(int id, Track track, CancellationToken token, int skip = 0,
-        Action<List<Line>> preview = null)
+        Action<List<Line>> preview = null, Action instrumental = null)
     {
         slots[id].Wait(token);
         try
@@ -594,7 +594,9 @@ internal sealed partial class SyncedLyrics
                     throw;
                 }
             };
-            var rows = ProviderLyrics(id, track, token, send, skip, preview);
+            var rows = id == Lrclib && skip == 0
+                ? FindLyrics(track, token, Get<Record>, Get<List<Record>>, instrumental)
+                : ProviderLyrics(id, track, token, send, skip, preview);
             if (rows != null) foreach (var row in rows) row.Source = id;
             return rows;
         }

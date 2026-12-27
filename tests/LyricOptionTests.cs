@@ -28,6 +28,23 @@ internal static partial class OverlayUpdateTests
     {
         var source = new SyncedLyrics();
         var now = DateTime.UtcNow;
+        var piece = Sample("Piano", 1, DateTimeOffset.UtcNow);
+        bool instrumental = false;
+        var info = new SyncedLyrics.Record { trackName = piece.Title, artistName = piece.Artist,
+            duration = piece.Duration, albumName = piece.Album, instrumental = true };
+        var missing = SyncedLyrics.FindLyrics(piece, CancellationToken.None, path => info,
+            path => new List<SyncedLyrics.Record>(), () => instrumental = true);
+        Assert(missing == null && instrumental, "require an explicit matching instrumental record");
+        source.Remember(piece.Key, null, now, instrumental);
+        List<SyncedLyrics.Line> cached;
+        Assert(source.TryGetCachedLyrics(piece.Key, now.AddMinutes(29), out cached) &&
+            !source.TryGetCachedLyrics(piece.Key, now.AddMinutes(30), out cached),
+            "a confirmed instrumental miss expires after thirty minutes");
+        info.duration += 20;
+        instrumental = false;
+        SyncedLyrics.FindLyrics(piece, CancellationToken.None, path => info,
+            path => new List<SyncedLyrics.Record>(), () => instrumental = true);
+        Assert(!instrumental, "do not classify a different recording as instrumental");
         source.RecordFailure(SyncedLyrics.Kugou, new RequestStatusException((HttpStatusCode)429, "120"));
         source.RecordFailure(SyncedLyrics.Kugou, new RequestStatusException((HttpStatusCode)429, "30"));
         Assert(source.BlockedUntil(SyncedLyrics.Kugou) >= now.AddSeconds(119) &&
