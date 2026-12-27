@@ -1178,7 +1178,7 @@ internal static partial class OverlayUpdateTests
                     field.TextLength == 0, "brighter hint is separate from search input");
                 field.Text = "透明度";
                 Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title)
-                    .SequenceEqual(new[] { "底色透明度", "歌詞透明度", "毛玻璃透明度" }), "opacity search follows settings order");
+                    .SequenceEqual(new[] { "底色透明度", "歌詞透明度", "毛玻璃透明度", "拼音不透明度", "譯文不透明度" }), "opacity search follows settings order");
                 field.Clear();
                 using (var toggle = new SettingsWindow.ToggleSwitch(false, on => on))
                 using (var pixels = new Bitmap(52, 28))
@@ -1213,7 +1213,7 @@ internal static partial class OverlayUpdateTests
                         dialog.Close();
                     }
                 window.ShowSearch("顏色");
-                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title).SequenceEqual(new[] { "字幕顏色" }),
+                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title).SequenceEqual(new[] { "字幕顏色", "拼音顏色", "譯文顏色" }),
                     "searching finds settings by name");
                 window.ShowSearch("翻譯");
                 Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Any(r => r.Title == "繁中翻譯"), "searching also matches choices and hints");

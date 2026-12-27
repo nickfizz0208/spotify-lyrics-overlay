@@ -20,7 +20,7 @@ internal static class Romanization
     private static string Korean(string text)
     {
         // Keep normal Korean spacing. Recover common joins in unspaced cues.
-        text = Regex.Replace(text, "(나는|너는|내가|네가|우리의|너를|나를|오늘은|지금은)(?=[가-힣]{2})", "$1 ");
+        text = Regex.Replace(text, "(?<![가-힣])(나는|너는|내가|네가|우리의|너를|나를|오늘은|지금은)(?=[가-힣]{2})", "$1 ");
         text = Regex.Replace(text, "(?<=[가-힣])(?=사랑해|보고싶어|괜찮아|기억해)", " ");
         text = text.Replace("보고싶어", "보고 싶어");
         var result = new StringBuilder();
@@ -158,7 +158,8 @@ internal static class Romanization
     {
         // Apply productive counter, time and particle contexts before longest matching.
         text = Regex.Replace(text, @"(?<=[0-9一二三四五六七八九十])時(?=半|頃|間|に|から|まで|$)", "じ");
-        text = Regex.Replace(text, @"何(?=時|度|回|年|分|人|で|だ)", "なん");
+        text = text.Replace("何時", "なんじ").Replace("何度", "なんど").Replace("何回", "なんかい")
+            .Replace("何年", "なんねん").Replace("何分", "なんぷん").Replace("何人", "なんにん");
         text = Regex.Replace(text, @"(?<![一-鿿])行(?=く|きたい|こう)", "い");
         text = text.Replace("人気者", "にんきもの").Replace("一日中", "いちにちじゅう")
             .Replace("大人", "おとな").Replace("明日も", "あした も");

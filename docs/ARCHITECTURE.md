@@ -1,5 +1,7 @@
 # Spotify 歌詞浮窗系統架構
 
+拼音預讀涵蓋目前句與下五句，切歌後重新檢查目標。原文及拼音使用獨立的繪圖範圍，依相同時間進度推進。外觀選項以 Presentation 二進位值儲存，逐項驗證，舊版忽略新值。新曲進來時若動畫尚未結束，先合成當下畫面再進入下一段動畫，最多保留一張過渡來源圖。
+
 本文依 [v1.3.0 的原始碼](https://github.com/nickfizz0208/spotify-lyrics-overlay/tree/18935680b55aab4b3a4cb0a20ba62750f7fe3bd6) 整理。數值描述此版本的實作。變更時對照 [開發規範](../AGENTS.md)、[決策紀錄](DECISIONS.md) 與 [測試指南](TESTING.md)。
 
 ## 介面主題

@@ -13,6 +13,37 @@ using System.Windows.Forms;
 
 internal static partial class OverlayUpdateTests
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetGuiResources")]
+    private static extern uint CountGdiObjects(IntPtr handle, uint kind);
+
+    // Accelerate two hours of playback, sampling one rendered cue every 15 seconds.
+    private static void CheckLongPlayback(SyncedLyrics source, DateTimeOffset start)
+    {
+        using (var process = System.Diagnostics.Process.GetCurrentProcess())
+        {
+            uint gdi = CountGdiObjects(process.Handle, 0);
+            long managed = GC.GetTotalMemory(true);
+            process.Refresh();
+            long native = process.PrivateMemorySize64;
+            for (int second = 0; second < 7200; second++)
+            {
+                var now = start.AddSeconds(second % 9);
+                source.Tick(now);
+                if (second % 15 != 0) continue;
+                using (var bmp = source.Render(new Size(640, 320), 1))
+                    if (bmp != null) source.AdvanceHighlight(bmp, now.AddMilliseconds(100));
+            }
+            long retained = GC.GetTotalMemory(true) - managed;
+            process.Refresh();
+            long privateGrowth = process.PrivateMemorySize64 - native;
+            long change = (long)CountGdiObjects(process.Handle, 0) - gdi;
+            Console.WriteLine("Playback simulation 7200 ticks 480 renders: GDI delta={0}, managed delta={1}, private delta={2}",
+                change, retained, privateGrowth);
+            Assert(change < 16 && retained < 8 * 1024 * 1024 && privateGrowth < 64 * 1024 * 1024,
+                "bounded resource use during repeated seeks and rendering");
+        }
+    }
+
     private static object Payload(object value)
     {
         var json = new JavaScriptSerializer();
@@ -392,6 +423,8 @@ internal static partial class OverlayUpdateTests
         repeated[1].Chinese = null;
         Assert(SyncedLyrics.FillRepeated(repeated) && repeated[2].Chinese == "重複", "reuse consistent translations");
         Assert(Romanization.ConvertLine("너를사랑해", false) == "neoreul saranghae", "split Korean phrases");
+        Assert(Romanization.OfflineJapanese("何時").Trim() == "nanji" &&
+            Romanization.OfflineJapanese("何を").Trim() == "nani o", "distinguish time counter from object particle");
         var smoothClock = new SpotifyTimeline();
         var epoch = DateTimeOffset.UtcNow;
         smoothClock.Accept(Sample("smooth", 10, epoch), epoch);
@@ -457,6 +490,20 @@ internal static partial class OverlayUpdateTests
             other[2].Reading == null, "share readings and translations only on matching cues");
         RunWindowsForms(async delegate
         {
+            var queue = SyncedLyrics.Parse(string.Join("\n", Enumerable.Range(0, 9)
+                .Select(n => "[00:" + n.ToString("00") + "]テスト " + n)));
+            var ahead = new SyncedLyrics((track, token) => queue, key => null) { Romanize = true };
+            await ahead.ApplyTrack(Sample("Preload", 0.1, DateTimeOffset.UtcNow));
+            for (int n = 0; n < 100 && queue[5].Reading == null; n++) await Task.Delay(20);
+            Assert(queue.Take(6).All(x => x.Reading != null) && !queue[6].ReadingChecked,
+                "reading prefetch stops after five future lines");
+            var cycle = SyncedLyrics.Parse("[00:00]テスト\n[00:04]テスト\n[00:08]テスト");
+            foreach (var item in cycle) { item.Reading = "tesuto"; item.Chinese = "測試"; }
+            var cycleTime = DateTimeOffset.UtcNow;
+            var playback = new SyncedLyrics((track, token) => cycle, key => null)
+                { Romanize = true, Translation = SyncedLyrics.ExistingTranslation };
+            await playback.ApplyTrack(Sample("Long test", 0, cycleTime));
+            CheckLongPlayback(playback, cycleTime);
             var switching = new SyncedLyrics((track, token) => SyncedLyrics.Parse("[00:00]Test cue"), key => null);
             using (var overlay = new Overlay(new IntPtr(1), new string[0], switching))
             {
