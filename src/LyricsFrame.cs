@@ -291,6 +291,18 @@ internal static class LyricsFrame
         if (progress <= 0 && from.Size == before.Size) { graphics.DrawImageUnscaled(before, from.Location); return; }
         if (progress >= 1 && to.Size == after.Size) { graphics.DrawImageUnscaled(after, to.Location); return; }
         float p = progress * progress * (3 - 2 * progress);
+        if (direction == 0)
+        {
+            graphics.CompositingMode = CompositingMode.SourceOver;
+            var mix = new ColorMatrix { Matrix33 = 1 - p };
+            attributes.SetColorMatrix(mix);
+            graphics.DrawImage(before, from, 0, 0, before.Width, before.Height, GraphicsUnit.Pixel, attributes);
+            mix.Matrix33 = p;
+            attributes.SetColorMatrix(mix);
+            graphics.DrawImage(after, to, 0, 0, after.Width, after.Height, GraphicsUnit.Pixel, attributes);
+            attributes.ClearColorMatrix();
+            return;
+        }
         Rows oldRows = Layout(before), newRows = Layout(after);
         float top = from.Top + (to.Top - from.Top) * p;
         float height = from.Height + (to.Height - from.Height) * p;

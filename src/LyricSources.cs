@@ -394,12 +394,27 @@ internal sealed partial class SyncedLyrics
     }
 
     internal static readonly int[] AutomaticOrder = { Kugou, NetEase, QQMusic, Lrclib };
+    internal int[] SourceOrder = AutomaticOrder;
+    internal static int[] ParseOrder(string value)
+    {
+        if (value == null || value.Length != 4) return AutomaticOrder;
+        int[] order = value.Select(c => c - '0').ToArray();
+        return order.Distinct().Count() == 4 && order.All(i => i >= 1 && i <= 4) ? order : AutomaticOrder;
+    }
+
+    internal void ChangeOrder(int[] order)
+    {
+        SourceOrder = ParseOrder(string.Join("", order));
+        if (Provider != Automatic) return;
+        lock (variants) variants.Clear();
+        ReloadLyrics();
+    }
 
     // Version 0 is the usual choice. Later versions are the other catalogs that
     // returned lyrics, in the automatic order; null once they run out.
-    internal static List<Line> SelectVariant(int provider, int translation, Func<int, List<Line>> fetch, int variant)
+    internal static List<Line> SelectVariant(int provider, int translation, Func<int, List<Line>> fetch, int variant, int[] priority = null)
     {
-        if (variant <= 0) return SelectLyrics(provider, translation, fetch);
+        if (variant <= 0) return SelectLyrics(provider, translation, fetch, priority);
         var seen = new Dictionary<int, List<Line>>();
         Func<int, List<Line>> once = id =>
         {
@@ -407,10 +422,10 @@ internal sealed partial class SyncedLyrics
             if (!seen.TryGetValue(id, out rows)) { rows = fetch(id); seen[id] = rows; }
             return rows;
         };
-        var first = SelectLyrics(provider, translation, once);
+        var first = SelectLyrics(provider, translation, once, priority);
         if (first == null) return null;
         var others = new List<List<Line>>();
-        foreach (int id in AutomaticOrder)
+        foreach (int id in priority ?? AutomaticOrder)
         {
             List<Line> rows;
             try { rows = once(id); }
@@ -421,12 +436,12 @@ internal sealed partial class SyncedLyrics
         return variant - 1 < others.Count ? others[variant - 1] : null;
     }
 
-    internal static List<Line> SelectLyrics(int provider, int translation, Func<int, List<Line>> fetch)
+    internal static List<Line> SelectLyrics(int provider, int translation, Func<int, List<Line>> fetch, int[] priority = null)
     {
         if (provider != Automatic) return fetch(provider);
         // Measured on 2026-12-25: Kugou had word timing for every sampled song and the
         // most translations, NetEase the next most translations, LRCLIB the least.
-        var order = AutomaticOrder;
+        var order = priority ?? AutomaticOrder;
         List<Line> original = null;
         double bestCoverage = -1;
         Exception failure = null;
@@ -474,7 +489,7 @@ internal sealed partial class SyncedLyrics
     // AutomaticOrder and QQ fills a free slot only when a fallback is needed.
     internal static List<Line> FastSelection(int translation, CancellationToken token,
         Func<int, CancellationToken, List<Line>> fetch, Action<int, List<Line>> preview,
-        bool readings = false, bool timing = false)
+        bool readings = false, bool timing = false, int[] priority = null)
     {
         using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
@@ -488,13 +503,13 @@ internal sealed partial class SyncedLyrics
             var jobs = new Dictionary<int, Task<List<Line>>>();
             try
             {
-                jobs[Kugou] = start(Kugou);
-                jobs[NetEase] = start(NetEase);
-                jobs[Lrclib] = start(Lrclib);
+                bool custom = priority != null && !priority.SequenceEqual(AutomaticOrder);
+                var initial = custom ? priority.Take(3).ToArray() : new[] { Kugou, NetEase, Lrclib };
+                foreach (int source in initial) jobs[source] = start(source);
                 var selected = SelectLyrics(Automatic, translation, id =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (id == Kugou)
+                    if (!custom && id == Kugou)
                     {
                         // A slow Kugou request must not block QQ after a NetEase miss.
                         var other = jobs[NetEase];
@@ -509,11 +524,11 @@ internal sealed partial class SyncedLyrics
                             other.Result == null || !Preferred(other.Result, translation)))
                             jobs[QQMusic] = start(QQMusic);
                     }
-                    if (id == QQMusic && !jobs.ContainsKey(id)) jobs[id] = start(id);
+                    if (!jobs.ContainsKey(id)) jobs[id] = start(id);
                     var job = jobs[id];
                     if (!job.IsCompleted) Task.WaitAny(new Task[] { job }, ct);
                     return job.GetAwaiter().GetResult();
-                });
+                }, priority);
                 token.ThrowIfCancellationRequested();
                 // First frame already published. Allow a bounded grace period for
                 // matching extras, never a second round of network requests.
@@ -531,7 +546,7 @@ internal sealed partial class SyncedLyrics
                         pending.RemoveAt(done);
                     }
                 }
-                foreach (int id in AutomaticOrder)
+                foreach (int id in priority ?? AutomaticOrder)
                     if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion)
                     {
                         var other = jobs[id].Result;
@@ -571,7 +586,7 @@ internal sealed partial class SyncedLyrics
                     publish(clean);
             };
             var best = FastSelection(Translation, token, (id, ct) =>
-                batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke);
+                batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke, SourceOrder);
             return StripCredits(best, track);
         }
         var rows = FetchVariant(batch, token, variant);
@@ -594,7 +609,7 @@ internal sealed partial class SyncedLyrics
             var result = batch.Read(id, token);
             if (id == NetEase) netease = result;
             return result;
-        }, variant);
+        }, variant, SourceOrder);
         // The translation search may already have visited NetEase.
         MatchTiming(rows, netease);
         FillExtras(rows, netease, Translation != OriginalOnly);

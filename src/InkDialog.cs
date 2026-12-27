@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 // Changes are staged here until Apply.
-internal sealed class InkDialog : GlassDialog
+internal sealed class InkDialog : Form
 {
     private readonly TextBox[] fields = new TextBox[2];
     private readonly SettingsWindow.ToggleSwitch gradient;
@@ -16,6 +16,7 @@ internal sealed class InkDialog : GlassDialog
     {
         Text = title;
         Value = initial;
+        // Native edits and buttons need an opaque destination for GDI text.
         BackColor = SettingsWindow.Surface;
         ForeColor = SettingsWindow.Ink;
         Font = new Font(SettingsWindow.FontName, 10);

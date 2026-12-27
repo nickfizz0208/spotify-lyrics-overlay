@@ -38,9 +38,10 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         { "底色透明度", "只調整目前歌詞下方的底色" },
         { "歌詞行數", "目前唱的這句永遠在中間" },
         { "KTV 逐字高亮", "「含估算」讓沒有逐字時間的句子也會動" },
-        { "歌詞來源", "自動：酷狗 → 網易雲 → QQ → LRCLIB" },
+        { "歌詞來源", "自動模式依順序及譯文完整度選用" },
         { "日韓羅馬拼音", "在日文、韓文原文下方顯示讀音，可搭配繁中翻譯" },
         { "繁中翻譯", "「僅現成譯文」不會把歌詞送去翻譯" },
+        { "跟隨播放器", "鎖定目前 App 到程式結束" },
         { "讀取瀏覽器播放", "YouTube Music 使用者請安裝成 App 並打開" },
         { "影片播放時自動隱藏", "瀏覽器在播影片時，歌詞自動淡出" },
         { "自動檢查更新", "啟動時和之後每六小時檢查一次" },
@@ -602,7 +603,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         switch (index)
         {
             case 0:
-                blocks.Add(Heading("外觀", "字幕的大小、顏色與樣式，調整後立刻套用。"));
+                blocks.Add(Heading("外觀", "即時預覽字幕樣式。Ctrl+Z 復原，Ctrl+Y 重做。"));
                 preview = new PreviewBox(overlay, lyrics) { Height = 184 };
                 blocks.Add(preview);
                 var appearance = SettingsCard(menu.Appearance.Items);
@@ -611,7 +612,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 break;
             case 1:
                 blocks.Add(Heading("歌詞", "歌詞從哪裡來、要不要翻譯，以及目前這首歌的調整。"));
-                blocks.Add(SettingsCard(menu.Lyrics.Items));
+                var lyricSettings = SettingsCard(menu.Lyrics.Items);
+                AddPriority(lyricSettings);
+                blocks.Add(lyricSettings);
                 blocks.Add(SectionTitle("目前這首歌"));
                 blocks.Add(CurrentSongCard());
                 break;
@@ -796,6 +799,72 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         return !item.HasDropDownItems && (item.CheckOnClick || item.Text == "自動檢查更新" || item.Text == "開機自動啟動");
     }
 
+    private void AddPriority(Card card)
+    {
+        var order = lyrics.SourceOrder;
+        var names = order.Select(i => Short(SyncedLyrics.Providers[i])).Concat(new[] { "重設" }).ToArray();
+        var buttons = new Segmented(names, -1, index =>
+        {
+            int[] next = index == 4 ? SyncedLyrics.AutomaticOrder :
+                new[] { order[index] }.Concat(order.Where(id => id != order[index])).ToArray();
+            if (!next.SequenceEqual(order))
+            {
+                lyrics.ChangeOrder(next);
+                overlay.SaveAppearance();
+                BeginInvoke(new Action(() => { if (!IsDisposed && CurrentCategory == 1) ShowCategory(1); }));
+            }
+            return -1;
+        });
+        card.AddRow(new Row("自動來源順序", "點選移到最前，左側優先", buttons));
+    }
+
+    private readonly List<Action> undo = new List<Action>(), redo = new List<Action>();
+    private Action AppearanceState()
+    {
+        var selected = menu.Appearance.Items.SelectMany(item => item.DropDownItems.OfType<ToolStripMenuItem>())
+            .Where(choice => choice.Checked).ToArray();
+        var text = overlay.CustomText;
+        var outline = overlay.Caption.Outline;
+        var back = overlay.Caption.Back;
+        int theme = UiTheme.Rgb;
+        return delegate
+        {
+            UiTheme.Rgb = theme;
+            overlay.ApplyInk(0, text);
+            overlay.ApplyInk(1, outline);
+            overlay.ApplyInk(2, back);
+            foreach (var choice in selected) if (!choice.Checked) choice.PerformClick();
+            menu.Invalidate();
+        };
+    }
+
+    private void RememberAppearance()
+    {
+        if (undo.Count >= 32) undo.RemoveAt(0);
+        undo.Add(AppearanceState());
+        redo.Clear();
+    }
+
+    internal bool RestoreAppearance(bool forward)
+    {
+        var source = forward ? redo : undo;
+        if (source.Count == 0) return false;
+        (forward ? undo : redo).Add(AppearanceState());
+        var apply = source[source.Count - 1];
+        source.RemoveAt(source.Count - 1);
+        apply();
+        ShowCategory(0);
+        return true;
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (CurrentCategory == 0 && !search.Focused && search.Text.Length == 0 &&
+            (keyData == (Keys.Control | Keys.Z) || keyData == (Keys.Control | Keys.Y)))
+            return RestoreAppearance(keyData == (Keys.Control | Keys.Y));
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     private bool EditInk(int target)
     {
         editingInk = true;
@@ -805,6 +874,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             using (var dialog = new InkDialog(new[] { "自訂字幕顏色", "描邊色", "背景底色" }[target], initial))
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return false;
+                RememberAppearance();
                 overlay.ApplyInk(target, dialog.Value);
                 if (preview != null) preview.Invalidate();
                 return true;
@@ -850,6 +920,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         public override Size GetPreferredSize(Size proposed) { return new Size(254, 32); }
         internal void Choose(int rgb)
         {
+            if (UiTheme.Rgb != rgb) owner.RememberAppearance();
             UiTheme.Rgb = rgb;
             owner.overlay.SaveAppearance();
             owner.menu.Invalidate();
@@ -898,7 +969,11 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 Func<int> selected = () => choices.FindIndex(c => c.Checked);
                 Func<int, int> choose = index =>
                 {
-                    if (item.Text == "字幕顏色" && index == Overlay.TextColors.Length && !EditInk(0)) return selected();
+                    if (item.Text == "字幕顏色" && index == Overlay.TextColors.Length)
+                    {
+                        if (!EditInk(0)) return selected();
+                    }
+                    else if (!choices[index].Checked && menu.Appearance.Items.Contains(item)) RememberAppearance();
                     if (!choices[index].Checked) choices[index].PerformClick();
                     if (preview != null) preview.Invalidate();
                     return selected();
@@ -941,7 +1016,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string detail = lyrics.HasTrack ? lyrics.Status + (lyrics.HasLyrics ? " · " + lyrics.Lines.Count(l => l.Text.Length > 0) +
             " 句，" + lyrics.Lines.Count(l => l.Words != null) + " 句逐字，" + lyrics.Lines.Count(l => l.Chinese != null) + " 句譯文" : "") : "播放歌曲後可以調整這首歌";
         card.AddRow(new Row(title, detail, new FlatButton("換一個歌詞版本", false, delegate { overlay.NextLyricVersion(); ShowCategory(1); })));
-        card.AddRow(new Row("歌詞時間", overlay.Shortcuts.Describe(5) + " ／ " + overlay.Shortcuts.Describe(6), new OffsetControl(lyrics, overlay)));
+        card.AddRow(new Row("歌詞時間", "±0.1 秒　Shift 0.05 秒　Ctrl 0.5 秒", new OffsetControl(lyrics, overlay)));
         card.AddRow(new Row("找不到或抓錯歌詞", "用曲庫的寫法重新搜尋，或匯入自己的 LRC", new ButtonPair(
             new FlatButton("手動搜尋", false, delegate { overlay.SearchLyrics(); ShowCategory(1); }),
             new FlatButton("匯入 LRC", false, delegate { overlay.ImportLyrics(); ShowCategory(1); }))));
@@ -1342,12 +1417,14 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         private readonly SyncedLyrics lyrics;
         private readonly Label value;
+        private static double Step { get { return (ModifierKeys & Keys.Shift) != 0 ? 0.05 :
+            (ModifierKeys & Keys.Control) != 0 ? 0.5 : 0.1; } }
         internal OffsetControl(SyncedLyrics lyrics, Overlay overlay)
         {
             this.lyrics = lyrics;
             BackColor = CardColor;
-            var minus = new FlatButton("−", false, delegate { overlay.ShiftLyrics(-SyncedLyrics.OffsetStep); Refresh(); });
-            var plus = new FlatButton("+", false, delegate { overlay.ShiftLyrics(SyncedLyrics.OffsetStep); Refresh(); });
+            var minus = new FlatButton("−", false, delegate { overlay.ShiftLyrics(-Step); Refresh(); });
+            var plus = new FlatButton("+", false, delegate { overlay.ShiftLyrics(Step); Refresh(); });
             var reset = new FlatButton("重設", false, delegate { overlay.ShiftLyrics(0); Refresh(); });
             value = new GlassLabel { ForeColor = Accent, Font = new Font(FontName, 10, FontStyle.Bold), TextAlign = ContentAlignment.MiddleCenter };
             Controls.AddRange(new Control[] { minus, value, plus, reset });
@@ -1362,7 +1439,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             double offset = lyrics.Offset;
             value.Text = Math.Abs(offset) < 0.05 ? "原本的時間" :
-                (offset > 0 ? "提早 " : "延後 ") + Math.Abs(offset).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " 秒";
+                (offset > 0 ? "提早 " : "延後 ") + Math.Abs(offset).ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture) + " 秒";
             value.ForeColor = Math.Abs(offset) < 0.05 ? Muted : Accent;
             base.Refresh();
         }

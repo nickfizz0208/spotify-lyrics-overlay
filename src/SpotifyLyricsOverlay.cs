@@ -58,6 +58,8 @@ internal sealed class Overlay : Form
     private readonly Icon trayIcon, gameIcon;
     private readonly Timer timer = new Timer();
     private readonly Timer animation = new Timer();
+    private readonly Stopwatch lastSongChange = new Stopwatch();
+    private int transitionMs = 260;
     private readonly Stopwatch slide = new Stopwatch();
     private readonly Stopwatch fade = new Stopwatch();
     private const int FadeInMilliseconds = 330;
@@ -210,6 +212,13 @@ internal sealed class Overlay : Form
             UpdateOverlay();
         };
         menu.Players.Add(browsers);
+        menu.Players.Add(AppearanceMenu("跟隨播放器", new[] { "自動", "Spotify", "YT Music", "鎖定目前" },
+            syncedLyrics.PlayerMode, value => UpdateOverlay(), value =>
+            {
+                if (syncedLyrics.SetPlayerMode(value)) return true;
+                Hint("播放器", "請先播放歌曲再鎖定");
+                return false;
+            }));
         var videos = new ToolStripMenuItem("影片播放時自動隱藏") { Checked = syncedLyrics.HideDuringVideo, CheckOnClick = true,
             ToolTipText = "瀏覽器正在播放影片（例如 YouTube）時暫時隱藏歌詞，影片暫停後自動恢復。" };
         videos.Click += delegate
@@ -384,6 +393,9 @@ internal sealed class Overlay : Form
                 syncedLyrics.Centered = !object.Equals(key.GetValue("LyricAlignment"), 0);
                 syncedLyrics.IncludeBrowsers = object.Equals(key.GetValue("IncludeBrowsers"), 1);
                 syncedLyrics.HideDuringVideo = object.Equals(key.GetValue("HideDuringVideo"), 1);
+                int playerMode = key.GetValue("PlayerMode") as int? ?? 0;
+                syncedLyrics.PlayerMode = playerMode == 1 || playerMode == 2 ? playerMode : 0;
+                syncedLyrics.SourceOrder = SyncedLyrics.ParseOrder(key.GetValue("SourceOrder") as string);
                 int provider = key.GetValue("LyricProvider") as int? ?? 0;
                 syncedLyrics.Romanize = object.Equals(key.GetValue("Romanize"), 1);
                 int translation = key.GetValue("Translation") as int? ?? SyncedLyrics.ExistingTranslation;
@@ -447,6 +459,8 @@ internal sealed class Overlay : Form
                 key.SetValue("LyricAlignment", syncedLyrics.Centered ? 1 : 0);
                 key.SetValue("IncludeBrowsers", syncedLyrics.IncludeBrowsers ? 1 : 0);
                 key.SetValue("HideDuringVideo", syncedLyrics.HideDuringVideo ? 1 : 0);
+                key.SetValue("PlayerMode", syncedLyrics.PlayerMode == 3 ? 0 : syncedLyrics.PlayerMode);
+                key.SetValue("SourceOrder", string.Join("", syncedLyrics.SourceOrder));
                 key.SetValue("LyricProvider", syncedLyrics.Provider);
                 key.SetValue("Translation", syncedLyrics.Translation);
                 key.SetValue("Romanize", syncedLyrics.Romanize ? 1 : 0);
@@ -640,12 +654,25 @@ internal sealed class Overlay : Form
         if (message.Msg == 0x0312) HandleHotkey(Shortcuts.ActionFor(message.WParam.ToInt32()));
         base.WndProc(ref message);
         const int displayChange = 0x007e, compositionChange = 0x031e, powerBroadcast = 0x0218;
-        if (message.Msg == displayChange || message.Msg == compositionChange ||
-            (message.Msg == powerBroadcast && message.WParam.ToInt64() == 18))
+        bool resume = message.Msg == powerBroadcast && (message.WParam.ToInt64() == 18 || message.WParam.ToInt64() == 7);
+        bool reposition = message.Msg == displayChange || message.Msg == 0x02e0 || resume;
+        if (reposition || message.Msg == compositionChange)
         {
             // The layered surface can be lost without a change to the current lyric.
             retryFrame = shownFrame != null;
-            if (message.Msg == powerBroadcast) syncedLyrics.Resync();
+            if (resume) syncedLyrics.Resync();
+            if (reposition && !adjusting && IsHandleCreated && !IsDisposed && !Disposing)
+            {
+                Rectangle work = Screen.FromRectangle(Bounds).WorkingArea;
+                Size fit = new Size(Math.Min(Width, work.Width), Math.Min(Height, work.Height));
+                if (fit.Width > 0 && fit.Height > 0)
+                {
+                    bool resized = fit != Size;
+                    Bounds = new Rectangle(ClampLocation(Location, fit, work), fit);
+                    if (resized || message.Msg == 0x02e0) ClearFrame();
+                }
+                UpdateOverlay();
+            }
         }
     }
 
@@ -680,7 +707,7 @@ internal sealed class Overlay : Form
     {
         if (Math.Abs(value) < 0.05) return "已回到原本的時間";
         return (value > 0 ? "這首歌的歌詞提早 " : "這首歌的歌詞延後 ") +
-            Math.Abs(value).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " 秒";
+            Math.Abs(value).ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture) + " 秒";
     }
 
     private SettingsWindow settingsWindow;
@@ -889,18 +916,31 @@ internal sealed class Overlay : Form
         if (frame == null) StartFade(0, FadeOutMilliseconds);
         else
         {
-            ReplaceFrame(frame, adjacent ? Math.Sign(difference) : 0);
+            bool rapid = lastSongChange.IsRunning && lastSongChange.ElapsedMilliseconds < 700;
+            if (newSong) lastSongChange.Restart();
+            // Replace the destination in place when late lyrics arrive during a dissolve.
+            if (!newSong && previousFrame != null && slideDirection == 0 && switchesTitle)
+            {
+                shownFrame.Dispose();
+                shownFrame = frame;
+            }
+            else
+            {
+                int dissolve = newSong ? (rapid ? 100 : 180) : switchesTitle ? 150 : 0;
+                ReplaceFrame(frame, adjacent ? Math.Sign(difference) : 0, dissolve);
+            }
             StartFade(255, changedTrack || switchesTitle ? TrackFadeMilliseconds : FadeInMilliseconds);
         }
         DrawFrame();
     }
 
-    private void ReplaceFrame(Bitmap frame, int direction)
+    private void ReplaceFrame(Bitmap frame, int direction, int dissolve = 0)
     {
         slide.Reset();
         if (previousFrame != null) previousFrame.Dispose();
-        previousFrame = direction == 0 ? null : shownFrame;
-        if (direction == 0 && shownFrame != null) shownFrame.Dispose();
+        transitionMs = dissolve > 0 ? dissolve : 260;
+        previousFrame = direction == 0 && dissolve == 0 ? null : shownFrame;
+        if (previousFrame == null && shownFrame != null) shownFrame.Dispose();
         shownFrame = frame;
         slideDirection = direction;
         if (previousFrame != null) slide.Start();
@@ -929,7 +969,7 @@ internal sealed class Overlay : Form
         {
             ReplaceFrame(null, 0);
         }
-        float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / 260);
+        float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / transitionMs);
         if (progress >= 1 && previousFrame != null)
         {
             slide.Reset();

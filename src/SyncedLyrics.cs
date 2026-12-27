@@ -260,7 +260,12 @@ internal sealed partial class SyncedLyrics
     {
         // Spotify may briefly clear the session or artist during a skip.
         // Avoid dropping straight to the idle 750 ms poll in that gap.
-        if (track != null) retryMetadataUntil = DateTimeOffset.MinValue;
+        if (track != null)
+        {
+            if (latestTrack != null && track.Song == latestTrack.Song && DateTimeOffset.UtcNow < retryMetadataUntil)
+                nextRead = DateTime.UtcNow.AddMilliseconds(60);
+            else retryMetadataUntil = DateTimeOffset.MinValue;
+        }
         else if (playing) retryMetadataUntil = DateTimeOffset.UtcNow.AddMilliseconds(600);
         if (!AcceptTimeline(track))
         {

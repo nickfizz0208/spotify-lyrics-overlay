@@ -76,7 +76,7 @@ internal sealed partial class SyncedLyrics
             Directory.CreateDirectory(StoreRoot);
             string temporary = OffsetFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllLines(temporary, offsets.Select(pair =>
-                pair.Key + "\t" + pair.Value.ToString("0.0", CultureInfo.InvariantCulture)));
+                pair.Key + "\t" + pair.Value.ToString("0.0#", CultureInfo.InvariantCulture)));
             if (File.Exists(OffsetFile)) File.Replace(temporary, OffsetFile, null);
             else File.Move(temporary, OffsetFile);
         }
@@ -89,7 +89,7 @@ internal sealed partial class SyncedLyrics
     {
         if (latestTrack == null) return offset;
         LoadOffsets();
-        double next = Math.Round(Math.Max(-OffsetLimit, Math.Min(OffsetLimit, offset + delta)) * 10) / 10;
+        double next = Math.Round(Math.Max(-OffsetLimit, Math.Min(OffsetLimit, offset + delta)) * 20, MidpointRounding.AwayFromZero) / 20;
         string key = Hash(latestTrack.Song);
         if (Math.Abs(next) < 0.05) offsets.Remove(key);
         else offsets[key] = next;
@@ -235,7 +235,8 @@ internal sealed partial class SyncedLyrics
 
     private string CachePath(Track track)
     {
-        return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + Translation) + ".lyrics.gz");
+        return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + Translation +
+            (Provider == Automatic && !SourceOrder.SequenceEqual(AutomaticOrder) ? "\n" + string.Join("", SourceOrder) : "")) + ".lyrics.gz");
     }
 
     private sealed class StoredLyrics
