@@ -826,10 +826,13 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         var text = overlay.CustomText;
         var outline = overlay.Caption.Outline;
         var back = overlay.Caption.Back;
-        int theme = UiTheme.Rgb;
+        int theme = UiTheme.Rgb, opacity = UiTheme.Opacity, blurLevel = UiTheme.Blur;
         return delegate
         {
             UiTheme.Rgb = theme;
+            UiTheme.Opacity = opacity;
+            UiTheme.Blur = blurLevel;
+            UpdateGlass(true);
             overlay.ApplyInk(0, text);
             overlay.ApplyInk(1, outline);
             overlay.ApplyInk(2, back);
@@ -892,6 +895,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 UiTheme.Levels.Select(level => level + "%").ToArray(), Array.IndexOf(UiTheme.Levels, UiTheme.Opacity),
                 index =>
                 {
+                    if (UiTheme.Opacity != UiTheme.Levels[index]) RememberAppearance();
                     UiTheme.Opacity = UiTheme.Levels[index];
                     overlay.SaveAppearance();
                     UpdateGlass(true);
@@ -902,6 +906,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             var choices = new Segmented(new[] { "輕微", "標準", "強烈", "極強" }, UiTheme.Blur, index =>
             {
                 if (!BlurActive) return UiTheme.Blur;
+                if (UiTheme.Blur != index) RememberAppearance();
                 UiTheme.Blur = index;
                 UpdateGlass(true);
                 overlay.SaveAppearance();

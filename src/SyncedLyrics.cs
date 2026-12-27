@@ -1315,7 +1315,21 @@ internal sealed partial class SyncedLyrics
         float room, ref float longest)
     {
         float width = measure.MeasureString(value, font, PointF.Empty, format).Width;
-        string[] rows = wrap && width > room ? LineWrap.Split(value) : null;
+        string[] rows = null;
+        if (wrap && width > room)
+        {
+            // For mixed scripts, a character midpoint can leave most of the ink on one side.
+            int low = 0, high = value.Length;
+            while (high - low > 1)
+            {
+                int mid = (low + high) / 2;
+                int at = char.IsLowSurrogate(value[mid]) ? mid - 1 : mid;
+                float left = measure.MeasureString(value.Substring(0, at), font, PointF.Empty, format).Width;
+                if (left < width / 2) low = mid;
+                else high = mid;
+            }
+            rows = LineWrap.Split(value, high);
+        }
         if (rows == null)
         {
             longest = Math.Max(longest, width);

@@ -405,6 +405,11 @@ internal static partial class OverlayUpdateTests
         var clock = new SpotifyTimeline();
         var now = DateTimeOffset.UtcNow;
         var stale = now.AddMinutes(-10);
+        var resumedClock = new SpotifyTimeline();
+        resumedClock.Accept(Sample("Pause", 10, now, playing: false), now);
+        var staleResume = Sample("Pause", 11, now.AddSeconds(1));
+        Assert(resumedClock.Accept(staleResume, now.AddSeconds(90)) &&
+            staleResume.PositionAt(now.AddSeconds(91)) == 12, "ignore elapsed pause on a delayed timestamp");
         var first = Sample("A", 12, stale);
         Assert(clock.Accept(first, now) && first.PositionAt(now) == 12,
             "a stale first sample does not skip to the end of the song");

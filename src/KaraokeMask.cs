@@ -16,6 +16,14 @@ internal sealed class KaraokeMask
     private readonly SyncedLyrics.Word[] parts;
     private const int Feather = 4;
     internal int Rows { get { return bands.Length; } }
+    internal bool Rapid
+    {
+        get
+        {
+            return parts != null && parts.Length >= 4 &&
+                parts[parts.Length - 1].Start - parts[0].Start < (parts.Length - 1) * 0.18;
+        }
+    }
     internal bool Complete
     {
         get

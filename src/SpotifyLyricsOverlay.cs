@@ -826,9 +826,7 @@ internal sealed class Overlay : Form
             if (syncedLyrics.AdvanceHighlight(shownFrame, now) && !animation.Enabled) DrawFrame();
             if (!((KaraokeMask)shownFrame.Tag).Complete)
             {
-                var words = shownWords;
-                bool rapid = words != null && words.Length >= 4 &&
-                    words[words.Length - 1].Start - words[0].Start < (words.Length - 1) * 0.18;
+                bool rapid = ((KaraokeMask)shownFrame.Tag).Rapid;
                 delay = Math.Min(delay, rapid ? 16 : 32);
             }
         }
@@ -911,7 +909,7 @@ internal sealed class Overlay : Form
             DrawFrame();
             return;
         }
-        // Keep the visible surface lit across A -> B and preview -> final.
+        // Crossfade masks without fading the whole window to black.
         // Only fade out when there is actually nothing to display.
         if (frame == null) StartFade(0, FadeOutMilliseconds);
         else
@@ -919,7 +917,7 @@ internal sealed class Overlay : Form
             bool rapid = lastSongChange.IsRunning && lastSongChange.ElapsedMilliseconds < 700;
             if (newSong) lastSongChange.Restart();
             // Replace the destination in place when late lyrics arrive during a dissolve.
-            if (!newSong && previousFrame != null && slideDirection == 0 && switchesTitle)
+            if (!newSong && previousFrame != null && slideDirection == 0 && (switchesTitle || difference == 0))
             {
                 shownFrame.Dispose();
                 shownFrame = frame;

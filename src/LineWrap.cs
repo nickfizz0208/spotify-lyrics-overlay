@@ -10,11 +10,11 @@ internal static class LineWrap
 
     // Returns the index where the second row starts, or -1 when the text
     // cannot be split. Spaces near the middle win over CJK boundaries.
-    internal static int Break(string text)
+    internal static int Break(string text, int target = -1)
     {
         if (string.IsNullOrEmpty(text) || text.Trim().Length < 2) return -1;
         int length = text.Length;
-        int middle = length / 2;
+        int middle = target > 0 && target < length ? target : length / 2;
         int best = -1, bestScore = int.MaxValue;
         for (int i = 1; i < length; i++)
         {
@@ -23,7 +23,8 @@ internal static class LineWrap
             bool wide = !char.IsWhiteSpace(text[i - 1]) && !char.IsWhiteSpace(text[i]) &&
                 (IsWide(text[i - 1]) || IsWide(text[i]));
             if (!space && !wide) continue;
-            if (Closing.IndexOf(text[i]) >= 0 || Opening.IndexOf(text[i - 1]) >= 0) continue;
+            if (Closing.IndexOf(text[i]) >= 0 || Opening.IndexOf(text[i - 1]) >= 0 ||
+                (space && i >= 2 && Opening.IndexOf(text[i - 2]) >= 0)) continue;
             int score = Math.Abs(i - middle) * 4 - (space ? length / 2 : 0);
             int before = space ? i - 2 : i - 1;
             if (before >= 0 && "、。，,.!?！？;；".IndexOf(text[before]) >= 0) score -= 6;
@@ -38,9 +39,9 @@ internal static class LineWrap
         return -1;
     }
 
-    internal static string[] Split(string text)
+    internal static string[] Split(string text, int target = -1)
     {
-        int at = Break(text);
+        int at = Break(text, target);
         if (at <= 0) return null;
         string first = text.Substring(0, at).TrimEnd(), second = text.Substring(at).TrimStart();
         return first.Length == 0 || second.Length == 0 ? null : new[] { first, second };

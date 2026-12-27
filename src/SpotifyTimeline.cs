@@ -86,7 +86,9 @@ internal sealed class SpotifyTimeline
             track.PositionTime = track.Updated;
             // A stale timestamp can already put the very first poll past the
             // outro. Re-anchor only once, never once per unchanged sample.
-            if (sameStamp || track.Updated.Year < 2000 || track.Updated > now ||
+            bool staleResume = previous != null && !changed && !previous.Playing && track.Playing &&
+                (now - track.Updated).TotalSeconds > 2;
+            if (staleResume || sameStamp || track.Updated.Year < 2000 || track.Updated > now ||
                 (previous != null && track.Updated < previous.Updated) ||
                 (track.Duration > 0 && track.Position < track.Duration && track.PositionAt(now) >= track.Duration))
                 track.PositionTime = now;

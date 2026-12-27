@@ -9,6 +9,19 @@ internal static partial class OverlayUpdateTests
 {
     private static void CheckLineWrap()
     {
+        using (var before = new Bitmap(24, 12))
+        using (var after = new Bitmap(24, 12))
+        using (var blended = new Bitmap(24, 12))
+        using (var g = Graphics.FromImage(blended))
+        using (var attr = new System.Drawing.Imaging.ImageAttributes())
+        {
+            using (var a = Graphics.FromImage(before)) a.FillRectangle(Brushes.White, 0, 0, 10, 12);
+            using (var b = Graphics.FromImage(after)) b.FillRectangle(Brushes.White, 14, 0, 10, 12);
+            Rectangle area = new Rectangle(Point.Empty, blended.Size);
+            LyricsFrame.DrawTransition(g, blended.Size, before, after, area, area, 0.5f, 0, true, attr);
+            Assert(Math.Abs(blended.GetPixel(4, 6).A - 128) < 3 && Math.Abs(blended.GetPixel(18, 6).A - 128) < 3,
+                "both songs visible halfway through crossfade");
+        }
         var latin = LineWrap.Split("I keep on running through the night until the morning light");
         Assert(latin != null && latin.Length == 2 && !latin[0].EndsWith(" ") && !latin[1].StartsWith(" ") &&
             string.Join(" ", latin) == "I keep on running through the night until the morning light" &&
@@ -1290,6 +1303,13 @@ internal static partial class OverlayUpdateTests
             "explicit player filters also constrain commands");
         Assert(SyncedLyrics.ParseOrder("1234").SequenceEqual(new[] { 1, 2, 3, 4 }) &&
             SyncedLyrics.ParseOrder("1123").SequenceEqual(SyncedLyrics.AutomaticOrder), "validate source permutations");
+        int requested = 0;
+        SyncedLyrics.SelectLyrics(0, 0, id =>
+        {
+            if (requested == 0) requested = id;
+            return null;
+        }, SyncedLyrics.ParseOrder("3241"));
+        Assert(requested == 3, "custom priority applies to automatic lookup");
         int app = SyncedLyrics.SessionRank(SyncedLyrics.YouTubeMusicPlayer, true, false);
         Assert(app > SyncedLyrics.SessionRank(SyncedLyrics.BrowserPlayer, true, false) &&
             app == SyncedLyrics.SessionRank(SyncedLyrics.SpotifyPlayer, true, false),
