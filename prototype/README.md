@@ -4,7 +4,7 @@
 
 在專案根目錄以 Windows PowerShell 執行 `./Build.ps1 -BlurLab`，只帶走 `dist/BlurLab.exe`。雙擊會開啟黑白測試圖，等測量結束後可按 1 到 4 切換模糊量 1、6、16、32。偵測不到四檔差異時退回原有 Acrylic，再不支援則為純色。Esc 離開。模式不寫入登錄檔。
 
-從 GitHub Actions 下載 `BlurLab-only` 時，先解壓縮，在放有 `BlurLab.exe` 的資料夾以 PowerShell 執行 `.\BlurLab.exe --measure`。自行建置可在專案根目錄執行 `.\dist\BlurLab.exe --measure`。只在測試畫面範圍內取樣，不儲存或上傳圖片。記錄 Win10 或 Win11 的組建、DPI、GPU 與透明效果設定。遠端桌面、高對比及系統停用透明效果時另測。CI 的 Server 測試不能替代桌面實測。
+從 GitHub Actions 下載 `BlurLab-only` 時，先解壓縮，在放有 `BlurLab.exe` 的資料夾以 PowerShell 執行 `.\BlurLab.exe --measure`。自行建置可在專案根目錄執行 `.\dist\BlurLab.exe --measure`。預設只取樣，不儲存圖片。焦點測試工作在隔離的 Windows 桌面設定 `BLUR_FOCUS_TEST=1`，僅保存測試設定視窗的作用中與失焦 PNG，供比較四邊顏色。記錄 Win10 或 Win11 的組建、DPI、GPU 與透明效果設定。遠端桌面、高對比及系統停用透明效果時另測。CI 的 Server 測試不能替代桌面實測。
 
 ## 判讀四檔模糊
 

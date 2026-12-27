@@ -253,6 +253,67 @@ internal sealed class BlurLab : Form
         }
     }
 
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute,
+        out Native.Rect bounds, int size);
+
+    private static async Task<Bitmap> FocusFrame(SettingsWindow window, Form foreground, string name)
+    {
+        foreground.Activate();
+        await Task.Delay(850);
+        DwmFlush();
+        if (GetForegroundWindow() != foreground.Handle || !window.BlurActive)
+            throw new InvalidOperationException("Unexpected foreground or glass state for " + name);
+        Native.Rect rect;
+        Marshal.ThrowExceptionForHR(DwmGetWindowAttribute(window.Handle, 9, out rect, Marshal.SizeOf(typeof(Native.Rect))));
+        var area = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+        if (!Screen.PrimaryScreen.Bounds.Contains(area) || (foreground != window && foreground.Bounds.IntersectsWith(area)))
+            throw new InvalidOperationException("Frame is not fully visible");
+        var image = new Bitmap(area.Width, area.Height);
+        using (var g = Graphics.FromImage(image))
+            g.CopyFromScreen(area.Location, Point.Empty, area.Size);
+        image.Save(name + ".png", System.Drawing.Imaging.ImageFormat.Png);
+        Console.WriteLine("FOCUS {0} foreground={1} visible={2} window={3} client={4}",
+            name, foreground == window ? "settings" : "other", area, window.Bounds, window.RectangleToScreen(window.ClientRectangle));
+        return image;
+    }
+
+    private static async Task FocusTest(SettingsWindow window, Form panel)
+    {
+        panel.Tag = Color.FromArgb(58, 96, 139);
+        panel.Refresh();
+        using (var other = new Form { StartPosition = FormStartPosition.Manual, FormBorderStyle = FormBorderStyle.None,
+            Bounds = new Rectangle(panel.Left, panel.Top, 12, 12), ShowInTaskbar = false })
+        {
+            other.Show();
+            using (var active = await FocusFrame(window, window, "active"))
+            using (var inactive = await FocusFrame(window, other, "inactive"))
+            {
+                if (active.Size != inactive.Size) throw new InvalidOperationException("Focus resized the window");
+                int w = active.Width, h = active.Height;
+                int failed = 0;
+                for (int side = 0; side < 4; side++)
+                {
+                    int length = side < 2 ? w : h;
+                    int changed = 0, white = 0;
+                    for (int i = 16; i < length - 16; i++)
+                    {
+                        int x = side < 2 ? i : (side == 2 ? 0 : w - 1);
+                        int y = side >= 2 ? i : (side == 0 ? 0 : h - 1);
+                        Color a = active.GetPixel(x, y), b = inactive.GetPixel(x, y);
+                        if (Math.Abs(a.R - b.R) > 3 || Math.Abs(a.G - b.G) > 3 || Math.Abs(a.B - b.B) > 3) changed++;
+                        if (a.GetBrightness() > 0.8f || b.GetBrightness() > 0.8f) white++;
+                    }
+                    Console.WriteLine("FOCUS side {0} changed {1} white {2} count {3}", side, changed, white, length - 32);
+                    failed += changed + white;
+                }
+                if (failed > 0) throw new InvalidOperationException("Frame changes on deactivation");
+            }
+        }
+        window.Activate();
+        await Task.Delay(350);
+    }
+
     // Run the actual settings form with a fake player, no saved settings.
     private static async Task CaptionTest(Form panel)
     {
@@ -269,6 +330,7 @@ internal sealed class BlurLab : Form
             panel.Refresh();
             await Task.Delay(1500);
             DwmFlush();
+            if (Environment.GetEnvironmentVariable("BLUR_FOCUS_TEST") == "1") await FocusTest(window, panel);
             var appearance = window.Content.Controls.OfType<SettingsWindow.Card>().First();
             var blur = (SettingsWindow.Segmented)appearance.Rows.Single(r => r.Title == "毛玻璃模糊度").Control;
             ((SettingsWindow.Segmented)appearance.Rows.Single(r => r.Title == "毛玻璃透明度").Control).Choose(4);
@@ -342,7 +404,7 @@ internal sealed class BlurLab : Form
         }
     }
 
-    // Only sample rectangles inside the synthetic test scene. Never persist images.
+    // Only sample rectangles inside the synthetic test scene.
     private async Task<Bitmap> Sample(Rectangle rect)
     {
         await Task.Delay(240);

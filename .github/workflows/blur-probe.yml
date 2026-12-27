@@ -10,7 +10,11 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -23,10 +27,20 @@ jobs:
           New-Item -Type Directory -Path lab
           Copy-Item dist\BlurLab.exe lab\
           Set-Location lab
+          $env:BLUR_FOCUS_TEST = '1'
           .\BlurLab.exe --measure
           if ($LASTEXITCODE) { throw 'Blur probe failed' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: BlurLab-only
+          name: BlurLab-only-${{ matrix.os }}
           path: lab/BlurLab.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Settings-focus-${{ matrix.os }}
+          path: |
+            lab/active.png
+            lab/inactive.png
           if-no-files-found: error

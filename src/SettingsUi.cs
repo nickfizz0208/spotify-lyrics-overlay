@@ -260,6 +260,16 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 
     internal bool HasSystemCaption { get { return (ReadStyle(Handle, -16) & 0xc00000) == 0xc00000; } }
 
+    private void SyncFrameColor()
+    {
+        // DWMWA_BORDER_COLOR uses COLORREF. Return native captions to the
+        // system default when glass is unavailable (including high contrast).
+        int color = GlassActive ? ColorTranslator.ToWin32(Raised) : -1;
+        try { DwmSetWindowAttribute(Handle, 34, ref color, sizeof(int)); }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
+    }
+
     private void SyncCaption()
     {
         const int style = -16, caption = 0xc00000; // WS_CAPTION, retain WS_THICKFRAME
@@ -271,6 +281,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x37);
         }
         titleBar.Visible = !HasSystemCaption;
+        SyncFrameColor();
     }
 
     private void UpdateGlass(bool force = false)
@@ -473,6 +484,15 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x86 && GlassActive && !HasSystemCaption) // WM_NCACTIVATE
+        {
+            // Keep the active non-client palette on older Windows without
+            // changing actual activation, focus or native resize hit testing.
+            m.WParam = new IntPtr(1);
+            base.WndProc(ref m);
+            SyncFrameColor();
+            return;
+        }
         if (m.Msg == 0x83 && GlassActive && !HasSystemCaption) // WM_NCCALCSIZE
         {
             // Both RECT and NCCALCSIZE_PARAMS start with the proposed window RECT.
