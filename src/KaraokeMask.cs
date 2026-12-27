@@ -1,6 +1,8 @@
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Text.RegularExpressions;
+using System.Collections.Generic;
 
 // Keep the rendered glyph shapes for the active row. Moving the sweep should
 // never relayout the song or dim the translation and neighboring lines.
@@ -9,16 +11,28 @@ internal sealed class KaraokeMask
 {
     internal readonly SyncedLyrics.Line Line;
     private readonly Band[] bands;
+    private KaraokeMask readingMask;
+    internal bool HasReading { get { return readingMask != null; } }
+    private int color = 0xffffff;
     private readonly double end;
     private readonly float[] advances;
+    private readonly SyncedLyrics.Word[] parts;
     private const int Feather = 4;
     internal int Rows { get { return bands.Length; } }
+    internal bool Rapid
+    {
+        get
+        {
+            return parts != null && parts.Length >= 4 &&
+                parts[parts.Length - 1].Start - parts[0].Start < (parts.Length - 1) * 0.18;
+        }
+    }
     internal bool Complete
     {
         get
         {
             foreach (var band in bands) if (band.HasInk && band.Edge < band.Last + Feather) return false;
-            return true;
+            return readingMask == null || readingMask.Complete;
         }
     }
 
@@ -33,11 +47,12 @@ internal sealed class KaraokeMask
         internal bool HasInk { get { return Last > First; } }
     }
 
-    private KaraokeMask(Rectangle[] areas, float[] starts, SyncedLyrics.Line line, double end, float[] advances)
+    private KaraokeMask(Rectangle[] areas, float[] starts, SyncedLyrics.Line line, double end, float[] advances, SyncedLyrics.Word[] parts)
     {
         this.Line = line;
         this.end = end;
         this.advances = advances;
+        this.parts = parts;
         bands = new Band[areas.Length];
         for (int i = 0; i < areas.Length; i++)
         {
@@ -65,10 +80,24 @@ internal sealed class KaraokeMask
         }
         float[] starts = RowStarts(line.Text, breaks, areas.Length, measure, font);
         if (starts == null) return;
-        var mask = new KaraokeMask(areas, starts, line, end, MeasureStops(line, end, measure, font));
+        var parts = line.Words ?? Estimate(line, end);
+        var mask = new KaraokeMask(areas, starts, line, end, MeasureStops(line, end, measure, font, parts), parts);
         if (!mask.Capture(frame)) return;
         frame.Tag = mask;
         mask.Advance(frame, position);
+    }
+
+    // Reading text has its own wrap widths, but follows the same timed fraction.
+    internal void AttachReading(Bitmap frame, Rectangle[] areas, string text, int[] breaks,
+        Graphics measure, Font font, double position, int rgb)
+    {
+        if (areas.Length == 0) return;
+        float[] starts = RowStarts(text, breaks, areas.Length, measure, font);
+        if (starts == null) return;
+        var layer = new KaraokeMask(areas, starts, Line, end, null, null) { color = rgb };
+        if (!layer.Capture(frame)) return;
+        readingMask = layer;
+        layer.Sweep(frame, Fraction(position));
     }
 
     private static StringFormat Typographic()
@@ -102,9 +131,55 @@ internal sealed class KaraokeMask
 
     // Use typographic advances, not character counts. For example "ill" and
     // "WWW" span very different parts of the same run in a proportional font.
-    private static float[] MeasureStops(SyncedLyrics.Line line, double end, Graphics g, Font font)
+    // Relative syllable/mora weights are used only for the rendered frame.
+    // Never serialize estimates or promote them to synchronized source data.
+    private static readonly Regex Units = new Regex(
+        @"[A-Za-z]+(?:['’][A-Za-z]+)*|[ぁ-ヺ][ゃゅょぁぃぅぇぉャュョァィゥェォ]?|ー|[一-鿿가-힣]|\d+", RegexOptions.Compiled);
+    internal static SyncedLyrics.Word[] Estimate(SyncedLyrics.Line line, double end)
     {
-        var parts = line.Words;
+        string text = line.Text;
+        if (end <= line.Seconds || text.Length > 512 || end - line.Seconds > 10 ||
+            !Regex.IsMatch(text, "[A-Za-zぁ-ヺ가-힣]")) return null;
+        var units = Units.Matches(text);
+        if (units.Count < 2 || units.Count > 80) return null;
+        var weights = new List<double>();
+        var pauses = new List<double>();
+        double total = 0;
+        for (int i = 0; i < units.Count; i++)
+        {
+            var unit = units[i];
+            int stop = unit.Index + unit.Length;
+            int next = i + 1 < units.Count ? units[i+1].Index : text.Length;
+            string gap = text.Substring(stop, next - stop);
+            if (Regex.IsMatch(gap, @"[\p{L}\p{N}]")) return null;
+            double weight = 1;
+            if (Regex.IsMatch(unit.Value, "[A-Za-z]"))
+            {
+                string word = unit.Value.ToLowerInvariant();
+                int vowels = Regex.Matches(word, "[aeiouy]+").Count;
+                if (word.Length > 3 && Regex.IsMatch(word, "[^aeiouyl]e$")) vowels--;
+                weight = Math.Max(1, vowels) + Math.Min(0.4, word.Length * 0.04);
+            }
+            else if (Regex.IsMatch(unit.Value, "[一-鿿]")) weight = 1.8;
+            if (gap.Contains("〜") || gap.Contains("~")) weight += 1;
+            double pause = Regex.IsMatch(gap, "[、。，,.!?！？…;；]") ? 0.45 : 0;
+            weights.Add(weight);
+            pauses.Add(pause);
+            total += weight + pause;
+        }
+        var result = new SyncedLyrics.Word[units.Count];
+        double scale = (end - line.Seconds) / total, start = line.Seconds;
+        for (int i = 0; i < units.Count; i++)
+        {
+            result[i] = new SyncedLyrics.Word { Start = start, End = start + scale * weights[i],
+                Until = i + 1 < units.Count ? units[i+1].Index : text.Length };
+            start = result[i].End + scale * pauses[i];
+        }
+        return result;
+    }
+
+    private static float[] MeasureStops(SyncedLyrics.Line line, double end, Graphics g, Font font, SyncedLyrics.Word[] parts)
+    {
         if (parts == null || parts.Length == 0 || parts[parts.Length - 1].Start >= end) return null;
         var stops = new float[parts.Length];
         using (var format = Typographic())
@@ -129,17 +204,23 @@ internal sealed class KaraokeMask
     {
         if (position >= end) return 1;
         if (advances == null) return Math.Max(0, (position - Line.Seconds) / (end - Line.Seconds));
-        double left = 0;
-        for (int i = 0; i < advances.Length; i++)
+        // Find the last word starting strictly before the playhead, even
+        // after a backward seek. Preserve the exact boundary of held words.
+        int lo = 0, hi = advances.Length;
+        while (lo < hi)
         {
-            var part = Line.Words[i];
-            if (position <= part.Start) return left;
-            double limit = i + 1 == advances.Length ? end : Line.Words[i + 1].Start;
-            double stop = part.End > part.Start ? Math.Min(part.End, limit) : limit;
-            if (position < stop) return left + (advances[i] - left) * (position - part.Start) / (stop - part.Start);
-            left = advances[i];
+            int mid = lo + (hi - lo) / 2;
+            if (parts[mid].Start < position) lo = mid + 1;
+            else hi = mid;
         }
-        return 1;
+        if (lo == 0) return 0;
+        int i = lo - 1;
+        var part = parts[i];
+        double left = i == 0 ? 0 : advances[i - 1];
+        double limit = lo == advances.Length ? end : parts[lo].Start;
+        double stop = part.End > part.Start ? Math.Min(part.End, limit) : limit;
+        return position >= stop ? advances[i] :
+            left + (advances[i] - left) * (position - part.Start) / (stop - part.Start);
     }
 
     private unsafe bool Capture(Bitmap frame)
@@ -175,6 +256,13 @@ internal sealed class KaraokeMask
     internal bool Advance(Bitmap frame, double position)
     {
         double progress = Fraction(position);
+        bool updated = Sweep(frame, progress);
+        if (readingMask != null) updated |= readingMask.Sweep(frame, progress);
+        return updated;
+    }
+
+    private bool Sweep(Bitmap frame, double progress)
+    {
         bool changed = false;
         foreach (var band in bands)
             if (band.HasInk) changed |= Advance(frame, band, (progress - band.Start) / band.Span);
@@ -192,7 +280,9 @@ internal sealed class KaraokeMask
         int left = Math.Max(first, (int)Math.Min(band.Edge, next) - Feather);
         int right = Math.Min(last, (int)Math.Ceiling(Math.Max(band.Edge, next)) + Feather);
         int width = band.Area.Width;
-        var bits = frame.LockBits(band.Area, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+        if (right <= left) { band.Edge = next; return false; }
+        var strip = new Rectangle(band.Area.X + left, band.Area.Y, right - left, band.Area.Height);
+        var bits = frame.LockBits(strip, ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
         try
         {
             for (int x = left; x < right; x++)
@@ -204,7 +294,8 @@ internal sealed class KaraokeMask
                     int value = band.Coverage[y * width + x];
                     if (value == 0) continue;
                     uint* dst = (uint*)((byte*)bits.Scan0 + y * bits.Stride);
-                    dst[x] = (uint)((alpha * value + 127) / 255) * 0x01010101u;
+                    uint pixel = (uint)((alpha * value + 127) / 255) * 0x01010101u;
+                    dst[x - left] = color == 0xffffff ? pixel : LyricsFrame.Tint(pixel, color);
                 }
             }
         }

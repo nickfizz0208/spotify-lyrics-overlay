@@ -201,6 +201,28 @@ internal sealed partial class SyncedLyrics
         row.Words = mapped.ToArray();
     }
 
+    // Only augment identical cues. Never wait for a slower catalog for extras.
+    internal static void FillExtras(List<Line> rows, List<Line> source, bool translations = true)
+    {
+        if (rows == null || source == null || rows == source) return;
+        foreach (var row in rows)
+        {
+            if (row.Text.Length == 0 || ((!translations || row.Chinese != null) && row.Reading != null && !row.ReadingChecked)) continue;
+            int i = PairedCue(row, rows, source);
+            if (i < 0) continue;
+            var other = source[i];
+            if (other.Chinese == null && other.Reading == null) continue;
+            string key = Compact(row.Text);
+            if (key.Length == 0 || key != Compact(other.Text)) continue;
+            if (translations && row.Chinese == null) row.Chinese = other.Chinese;
+            if ((row.Reading == null || row.ReadingChecked) && other.Reading != null && !other.ReadingChecked)
+            {
+                row.Reading = other.Reading;
+                row.ReadingChecked = false;
+            }
+        }
+    }
+
     internal static void MatchTiming(List<Line> lines, List<Line> timed)
     {
         if (lines == null || timed == null || lines == timed) return;
@@ -231,7 +253,7 @@ internal sealed partial class SyncedLyrics
     // another provider returned the same recording almost fully timed, show that
     // version. The provider search already matched title, artist and length, and
     // the two must also cover the same span. Translations move over by timestamp.
-    internal static List<Line> PreferTimed(List<Line> chosen, List<Line> timed)
+    internal static List<Line> PreferTimed(List<Line> chosen, List<Line> timed, bool translations = true)
     {
         if (chosen == null || timed == null || chosen == timed) return chosen;
         if (TimedShare(chosen) >= 0.8 || TimedShare(timed) < 0.9) return chosen;
@@ -241,12 +263,22 @@ internal sealed partial class SyncedLyrics
         // Same recording: most chosen lines start within a second of a timed line.
         int aligned = a.Count(x => b.Any(y => Math.Abs(y.Seconds - x.Seconds) <= 1.0));
         if (aligned < a.Count * 0.7) return chosen;
+        // Similar timestamps alone do not establish that two texts match.
+        // Allow a romanized track to be replaced by its native script.
+        bool nativeScript = !a.Any(x => ContainsKana(x.Text) || ContainsHan(x.Text) || Regex.IsMatch(x.Text, "[가-힣]")) &&
+            b.Any(x => ContainsKana(x.Text) || Regex.IsMatch(x.Text, "[가-힣]"));
+        if (!nativeScript)
+        {
+            var keys = new HashSet<string>(b.Select(x => Compact(x.Text)).Where(x => x.Length != 0));
+            if (a.Count(x => keys.Contains(Compact(x.Text))) < a.Count * 0.5) return chosen;
+        }
+        FillExtras(timed, chosen, translations);
+        if (!translations || !nativeScript) return timed;
         foreach (var row in timed)
         {
             if (row.Chinese != null || row.Text.Trim().Length == 0) continue;
-            Line source = a.Where(x => x.Chinese != null && Math.Abs(x.Seconds - row.Seconds) <= 0.5)
-                .OrderBy(x => Math.Abs(x.Seconds - row.Seconds)).FirstOrDefault();
-            if (source != null) row.Chinese = source.Chinese;
+            int match = PairedCue(row, b, a);
+            if (match >= 0) row.Chinese = a[match].Chinese;
         }
         return timed;
     }
@@ -319,16 +351,16 @@ internal sealed partial class SyncedLyrics
     // Automatic mode only: borrow word timing for lyrics that have none. NetEase
     // first unless the lookup already visited it, then Kugou's KRC. Text and time
     // must match before any word is attached.
-    private static List<Line> OptionalWords(Track track, System.Threading.CancellationToken token, bool skipNetEase)
+    private static List<Line> OptionalWords(CatalogBatch batch, System.Threading.CancellationToken token, bool skipNetEase)
     {
         List<Line> netease = null, kugou = null;
         if (!skipNetEase)
         {
-            try { netease = FromSource(NetEase, track, token); }
+            try { netease = batch.Read(NetEase, token); }
             catch (IOException) { }
             if (TimedShare(netease) >= 0.9) return netease;
         }
-        try { kugou = FromSource(Kugou, track, token); }
+        try { kugou = batch.Read(Kugou, token); }
         catch (IOException) { }
         // Keep the more completely timed version of the two.
         return TimedShare(kugou) > TimedShare(netease) ? kugou : netease ?? kugou;

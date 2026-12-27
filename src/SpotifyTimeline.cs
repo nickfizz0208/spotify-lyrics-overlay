@@ -72,6 +72,8 @@ internal sealed class SpotifyTimeline
             {
                 track.Anchor = previous.Anchor;
                 track.PositionTime = previous.PositionTime;
+                track.Correction = previous.Correction;
+                track.CorrectionStart = previous.CorrectionStart;
             }
             else
             {
@@ -86,12 +88,28 @@ internal sealed class SpotifyTimeline
             track.PositionTime = track.Updated;
             // A stale timestamp can already put the very first poll past the
             // outro. Re-anchor only once, never once per unchanged sample.
-            if (sameStamp || track.Updated.Year < 2000 || track.Updated > now ||
+            bool staleResume = previous != null && !changed && !previous.Playing && track.Playing &&
+                (now - track.Updated).TotalSeconds > 2;
+            if (staleResume || sameStamp || track.Updated.Year < 2000 || track.Updated > now ||
                 (previous != null && track.Updated < previous.Updated) ||
                 (track.Duration > 0 && track.Position < track.Duration && track.PositionAt(now) >= track.Duration))
                 track.PositionTime = now;
         }
 
+        // Only ease small discrepancies on fresh, advancing playback reports.
+        // Never smooth seeks, starts, pauses, rate changes or estimated samples.
+        if (previous != null && !changed && !samePosition && !refreshAnchor && !restartClock &&
+            track.Playing && previous.Playing && track.Rate == previous.Rate && !previous.Estimated &&
+            !track.Estimated && track.Updated > previous.Updated && track.Position > previous.Position &&
+            track.Updated <= now && (now - track.Updated).TotalSeconds < 1)
+        {
+            double drift = previous.PositionAt(now) - track.PositionAt(now);
+            if (Math.Abs(drift) >= 0.015 && Math.Abs(drift) <= Math.Min(0.18, track.Rate * 0.35))
+            {
+                track.CorrectionStart = now;
+                track.Correction = drift;
+            }
+        }
         if (changed) restartedAt = default(DateTimeOffset);
         else if (reset) restartedAt = now;
         else if (!samePosition && track.Position > 2) restartedAt = default(DateTimeOffset);

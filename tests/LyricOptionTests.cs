@@ -13,6 +13,37 @@ using System.Windows.Forms;
 
 internal static partial class OverlayUpdateTests
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetGuiResources")]
+    private static extern uint CountGdiObjects(IntPtr handle, uint kind);
+
+    // Accelerate two hours of playback, sampling one rendered cue every 15 seconds.
+    private static void CheckLongPlayback(SyncedLyrics source, DateTimeOffset start)
+    {
+        using (var process = System.Diagnostics.Process.GetCurrentProcess())
+        {
+            uint gdi = CountGdiObjects(process.Handle, 0);
+            long managed = GC.GetTotalMemory(true);
+            process.Refresh();
+            long native = process.PrivateMemorySize64;
+            for (int second = 0; second < 7200; second++)
+            {
+                var now = start.AddSeconds(second % 9);
+                source.Tick(now);
+                if (second % 15 != 0) continue;
+                using (var bmp = source.Render(new Size(640, 320), 1))
+                    if (bmp != null) source.AdvanceHighlight(bmp, now.AddMilliseconds(100));
+            }
+            long retained = GC.GetTotalMemory(true) - managed;
+            process.Refresh();
+            long privateGrowth = process.PrivateMemorySize64 - native;
+            long change = (long)CountGdiObjects(process.Handle, 0) - gdi;
+            Console.WriteLine("Playback simulation 7200 ticks 480 renders: GDI delta={0}, managed delta={1}, private delta={2}",
+                change, retained, privateGrowth);
+            Assert(change < 16 && retained < 8 * 1024 * 1024 && privateGrowth < 64 * 1024 * 1024,
+                "bounded resource use during repeated seeks and rendering");
+        }
+    }
+
     private static object Payload(object value)
     {
         var json = new JavaScriptSerializer();
@@ -24,8 +55,111 @@ internal static partial class OverlayUpdateTests
         return Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
     }
 
+    private static void CheckLookupIsolation()
+    {
+        var source = new SyncedLyrics();
+        var now = DateTime.UtcNow;
+        var piece = Sample("Piano", 1, DateTimeOffset.UtcNow);
+        bool instrumental = false;
+        var info = new SyncedLyrics.Record { trackName = piece.Title, artistName = piece.Artist,
+            duration = piece.Duration, albumName = piece.Album, instrumental = true };
+        var missing = SyncedLyrics.FindLyrics(piece, CancellationToken.None, path => info,
+            path => new List<SyncedLyrics.Record>(), () => instrumental = true);
+        Assert(missing == null && instrumental, "require an explicit matching instrumental record");
+        source.Remember(piece.Key, null, now, instrumental);
+        List<SyncedLyrics.Line> cached;
+        Assert(source.TryGetCachedLyrics(piece.Key, now.AddMinutes(29), out cached) &&
+            !source.TryGetCachedLyrics(piece.Key, now.AddMinutes(30), out cached),
+            "a confirmed instrumental miss expires after thirty minutes");
+        info.duration += 20;
+        instrumental = false;
+        SyncedLyrics.FindLyrics(piece, CancellationToken.None, path => info,
+            path => new List<SyncedLyrics.Record>(), () => instrumental = true);
+        Assert(!instrumental, "do not classify a different recording as instrumental");
+        source.RecordFailure(SyncedLyrics.Kugou, new RequestStatusException((HttpStatusCode)429, "120"));
+        source.RecordFailure(SyncedLyrics.Kugou, new RequestStatusException((HttpStatusCode)429, "30"));
+        Assert(source.BlockedUntil(SyncedLyrics.Kugou) >= now.AddSeconds(119) &&
+            source.BlockedUntil(SyncedLyrics.NetEase) <= now && source.BlockedUntil(SyncedLyrics.Automatic) <= now,
+            "a shorter throttle cannot reset a provider or block other catalogs");
+        foreach (int id in SyncedLyrics.AutomaticOrder)
+            source.RecordFailure(id, new WebException("timeout", WebExceptionStatus.Timeout));
+        Assert(source.BlockedUntil(SyncedLyrics.Automatic) > now &&
+            source.BlockedUntil(SyncedLyrics.Automatic) < source.BlockedUntil(SyncedLyrics.Kugou),
+            "automatic mode resumes at the earliest provider recovery");
+
+        int calls = 0;
+        var batch = new SyncedLyrics.CatalogBatch((id, ct, preview, skip) =>
+        {
+            Interlocked.Increment(ref calls);
+            return id == SyncedLyrics.NetEase ? null : SyncedLyrics.Parse("[00:00]test");
+        });
+        Parallel.For(0, 12, i => batch.Read(SyncedLyrics.Kugou, CancellationToken.None));
+        batch.Read(SyncedLyrics.NetEase, CancellationToken.None);
+        batch.Read(SyncedLyrics.NetEase, CancellationToken.None);
+        Assert(calls == 2, "parallel refinements share hits and misses per source");
+        batch.Read(SyncedLyrics.Kugou, CancellationToken.None, null, 1);
+        Assert(calls == 3, "a manually requested later recording is independent");
+
+        using (var release = new ManualResetEventSlim())
+        using (var entered = new ManualResetEventSlim())
+        using (var exited = new ManualResetEventSlim())
+        using (var cancel = new CancellationTokenSource())
+        {
+            var work = Task.Run(() =>
+            {
+                try
+                {
+                    SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, cancel.Token, (id, ct) =>
+                    {
+                        if (id == SyncedLyrics.Kugou)
+                        {
+                            entered.Set();
+                            release.Wait(5000);
+                            exited.Set();
+                        }
+                        return null;
+                    }, (id, rows) => { });
+                    return false;
+                }
+                catch (OperationCanceledException) { return true; }
+            });
+            try
+            {
+                Assert(entered.Wait(4000), "background provider started");
+                cancel.Cancel();
+                Assert(work.Wait(1500) && work.Result && !exited.IsSet,
+                    "skipping a track releases selection before a noncancelable read returns");
+            }
+            finally { release.Set(); exited.Wait(3000); }
+        }
+
+        var clock = DateTimeOffset.UtcNow;
+        var sample = Sample("Switch source", 1, clock);
+        var original = SyncedLyrics.Parse("[00:00]first\n[00:05]second");
+        var final = SyncedLyrics.Parse("[00:00]different split\n[00:04]replacement");
+        foreach (var row in original) row.Source = SyncedLyrics.Lrclib;
+        foreach (var row in final) row.Source = SyncedLyrics.Kugou;
+        source.Remember(sample.Key, original, now);
+        source.ApplyTrack(sample).GetAwaiter().GetResult();
+        source.Remember(sample.Key, final, now);
+        source.ApplyTrack(Sample("Switch source", 1, clock)).GetAwaiter().GetResult();
+        source.Tick(clock.AddSeconds(2));
+        Assert(source.Lines == original && source.LineIndex == 0, "a provider switch holds the sung cue");
+        final[0].Chinese = "不同句子";
+        source.ApplyTrack(Sample("Switch source", 1, clock)).GetAwaiter().GetResult();
+        Assert(original[0].Chinese == null, "never transfer translations between different words");
+        final[0].Text = "first!";
+        final[0].Chinese = "第一句";
+        source.ApplyTrack(Sample("Switch source", 1, clock)).GetAwaiter().GetResult();
+        Assert(original[0].Chinese == "第一句" && source.Lines == original,
+            "aligned punctuation-only edits can carry a translation without replacing glyphs");
+        source.Tick(clock.AddSeconds(4.1));
+        Assert(source.Lines == final && source.LineIndex == 1, "switch by playback time at the next boundary");
+    }
+
     private static void CheckSourceAdapters()
     {
+        CheckLookupIsolation();
         const string original = "[00:01]Hello\n[00:05]World";
         const string translated = "[00:01.12]你好\n[00:03]錯位\n[00:05]世界";
         var track = Sample("Demo", 0, DateTimeOffset.UtcNow);
@@ -232,8 +366,183 @@ internal static partial class OverlayUpdateTests
 
     private static void CheckRowOptions()
     {
+        Assert(Romanization.ReadKana("がっこう キャット コーヒー") == "gakkou kyatto koohii", "kana clusters, stops and long vowels");
+        Assert(Romanization.ConvertLine("안녕하세요", false) == "annyeonghaseyo" &&
+            Romanization.ConvertLine("한국어 같이 좋아", false) == "hangugeo gachi joa", "Korean liaison and palatalization");
+        Assert(Romanization.ConvertLine("많아 싫어", false) == "mana sireo", "weak h before vowels");
+        Assert(Romanization.ConvertLine("오늘 Love", false) == "oneul Love", "keep mixed English");
+        Assert(Romanization.ConvertLine("晴天", false) == null && Romanization.ConvertLine("English", true) == null,
+            "no duplicate text on Chinese or English cues");
+        Assert(Romanization.ConvertLine("電車が走る", true) != null, "Japanese without a language pack");
+        Assert(Romanization.OfflineJapanese("小さく丸まって").Replace(" ", "") == "chiisakumarumatte",
+            "adjective and gemination across a dictionary boundary");
+        Assert(Romanization.OfflineJapanese("なにを怖がってるの").Replace(" ", "") == "naniokowagatteruno",
+            "kana prefix and conjugated kanji on an offline cue");
+        Assert(Romanization.OfflineJapanese("理屈と張り付いた").Replace(" ", "") == "rikutsutoharitsuita",
+            "compound nouns and inflections use embedded readings");
+        Assert(Romanization.OfflineJapanese("龘と電車").Contains("densha"), "an unknown name keeps the remaining reading");
+        Assert(SyncedLyrics.SongKey("Can’t (feat. Guest)", "A") == SyncedLyrics.SongKey("Cant", "A") &&
+            SyncedLyrics.SongKey("Idol", "YOASOBI") == SyncedLyrics.SongKey("アイドル", "YOASOBI") &&
+            SyncedLyrics.SongKey("Idol", "Other") != SyncedLyrics.SongKey("アイドル", "Other"), "scope title aliases to the artist");
+        foreach (var version in new[] { "Live", "Remix", "TV Size", "Acoustic", "Clean", "Explicit" })
+            Assert(SyncedLyrics.SongKey("Sample (" + version + ")", "A") != "sample", "preserve version " + version);
+        Assert(SyncedLyrics.SongKey("Ｕ．Ｓ．Ａ．（feat. Guest）", "Artist") == "usa" &&
+            SyncedLyrics.SongKey("Sample ft. Guest", "Artist") == "sample", "normalize full-width guest credits and initials");
+        Assert(SyncedLyrics.CatalogTitle("Peace Sign", "Kenshi Yonezu") == "ピースサイン" &&
+            SyncedLyrics.CatalogTitle("Kanden", "米津玄師") == "感電" &&
+            SyncedLyrics.CatalogTitle("Peace Sign", "Other") == "Peace Sign", "catalog aliases preserve Japanese spelling");
+        Assert(SyncedLyrics.SongKey("Sample (TV Size)", "A") == SyncedLyrics.SongKey("Sample - TV Edit", "A") &&
+            SyncedLyrics.SongKey("Sample (OP)", "A") != SyncedLyrics.SongKey("Sample (ED)", "A") &&
+            SyncedLyrics.SongKey("Sample (Full Version)", "A") != SyncedLyrics.SongKey("Sample (TV Size)", "A"),
+            "distinguish animation cuts");
+        var partialSong = new SyncedLyrics.Record { trackName = "Demo", artistName = "A", duration = 100,
+            syncedLyrics = "[00:01]start" };
+        var completeSong = new SyncedLyrics.Record { trackName = "Demo", artistName = "A", duration = 100,
+            syncedLyrics = "[00:01]start\n[00:45]middle\n[01:30]finish" };
+        Assert(SyncedLyrics.BestLyrics(new[] { partialSong, completeSong }, "Demo", "A & B", "", 100).Count == 3,
+            "prefer complete lyrics among equally close recordings");
+        Assert(SyncedLyrics.SameRecordingTitle("カラフル", "Karafuru", "Artist", 180) &&
+            !SyncedLyrics.SameRecordingTitle("カラフル", "Karafuru", "Artist", 0) &&
+            !SyncedLyrics.SameRecordingTitle("カラフル (Live)", "Karafuru", "Artist", 180),
+            "use kana aliases only for identified recordings");
+        Assert(!SyncedLyrics.SameRecordingTitle("Song (feat. A)", "Song ft. B", "Artist", 160) &&
+            SyncedLyrics.SameRecordingTitle("Song (feat. A)", "Song ft. A", "Artist", 160),
+            "reject conflicting featured artist credits");
+        Assert(SyncedLyrics.SongKey("불티 (Spark)", "태연 (TAEYEON)") == SyncedLyrics.SongKey("Spark", "TAEYEON") &&
+            SyncedLyrics.SongKey("불티 (Live)", "태연") != SyncedLyrics.SongKey("Spark", "TAEYEON") &&
+            SyncedLyrics.SongKey("Spark", "태연 (Cover Band)") != SyncedLyrics.SongKey("불티", "태연"),
+            "recognize bilingual artist credits without ignoring conflicting credits or edits");
+        var rests = SyncedLyrics.Parse("[00:00]start\n[00:25]end");
+        Assert(SyncedLyrics.CountIn(rests, 1, 22.4, 40) == 3 && SyncedLyrics.CountIn(rests, 1, 24.2, 40) == 1 &&
+            SyncedLyrics.CountIn(rests, 1, 12, 40) == 0, "count only the last three seconds of a long break");
+        var repeated = SyncedLyrics.Parse("[00:01]repeat\n[00:03]repeat\n[00:06]repeat");
+        foreach (var cue in repeated) cue.Source = 1;
+        repeated[0].Chinese = "重複";
+        repeated[1].Chinese = "另一種說法";
+        Assert(!SyncedLyrics.FillRepeated(repeated) && repeated[2].Chinese == null, "do not guess conflicting translations");
+        repeated[1].Chinese = null;
+        Assert(SyncedLyrics.FillRepeated(repeated) && repeated[2].Chinese == "重複", "reuse consistent translations");
+        Assert(Romanization.ConvertLine("너를사랑해", false) == "neoreul saranghae", "split Korean phrases");
+        Assert(Romanization.OfflineJapanese("何時").Trim() == "nanji" &&
+            Romanization.OfflineJapanese("何を").Trim() == "nani o", "distinguish time counter from object particle");
+        var smoothClock = new SpotifyTimeline();
+        var epoch = DateTimeOffset.UtcNow;
+        smoothClock.Accept(Sample("smooth", 10, epoch), epoch);
+        var corrected = Sample("smooth", 11.12, epoch.AddSeconds(1));
+        smoothClock.Accept(corrected, epoch.AddSeconds(1));
+        Assert(Math.Abs(corrected.PositionAt(epoch.AddSeconds(1)) - 11) < 0.001 &&
+            Math.Abs(corrected.PositionAt(epoch.AddSeconds(1.5)) - 11.62) < 0.001, "ease drift then converge");
+        var fastCue = SyncedLyrics.Parse("[00:01]あした");
+        var lateCue = SyncedLyrics.Parse("[00:01.05]あした");
+        lateCue[0].Reading = "ashita";
+        using (var shown = new ManualResetEventSlim())
+        {
+            var enriched = SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, CancellationToken.None, (id, ct) =>
+            {
+                if (id == SyncedLyrics.Kugou) return fastCue;
+                if (id != SyncedLyrics.NetEase || !shown.Wait(1500, ct)) return null;
+                Thread.Sleep(35);
+                return lateCue;
+            }, (id, items) => { if (id == SyncedLyrics.Kugou) shown.Set(); }, true);
+            Assert(enriched == fastCue && enriched[0].Reading == "ashita" && enriched[0].Chinese == null,
+                "a late source can supply reading after the original is visible with translation disabled");
+        }
+        var sparse = SyncedLyrics.Parse("[00:01]one\n[00:02]two\n[00:03]three\n[00:04]four");
+        var rich = SyncedLyrics.Parse("[00:01]one\n[00:02]two\n[00:03]three\n[00:04]four");
+        sparse[0].Chinese = "一";
+        rich[1].Chinese = "二"; rich[2].Chinese = "三"; rich[3].Chinese = "四";
+        var selected = SyncedLyrics.FastSelection(SyncedLyrics.ExistingTranslation, CancellationToken.None,
+            (id, ct) => id == SyncedLyrics.Kugou ? sparse : id == SyncedLyrics.NetEase ? rich : null, (id, rowsFound) => {});
+        Assert(selected == rich && SyncedLyrics.TranslationShare(selected) == 1, "rank by coverage and fill complementary translations");
+        Assert(SyncedLyrics.SongKey("Four Seasons", "Taeyeon") == SyncedLyrics.SongKey("사계", "태연") &&
+            SyncedLyrics.CatalogTitle("Gurenge", "LiSA") == "紅蓮華", "Korean and Japanese recording aliases");
+        Assert(Romanization.ConvertLine("놓는 같이 닫히다", false) == "nonneun gachi dachida", "Korean nasalization and palatalized h");
+        var spoken = SyncedLyrics.Parse("[00:01]go, tomorrow now")[0];
+        var beats = KaraokeMask.Estimate(spoken, 3);
+        Assert(beats.Length == 3 && beats[0].End < beats[1].Start &&
+            beats[1].End - beats[1].Start > beats[0].End - beats[0].Start && spoken.Words == null,
+            "English estimates use syllables and pauses without caching synthetic words");
+        Assert(KaraokeMask.Estimate(SyncedLyrics.Parse("[00:01]きょう")[0], 3).Length == 2,
+            "keep Japanese contracted sounds together");
+        var rapid = SyncedLyrics.Parse("[00:01.00]あ\n[00:01.20]い\n[00:01.40]う");
+        SyncedLyrics.AttachReadings(rapid, SyncedLyrics.Parse("[00:01.19]i"));
+        SyncedLyrics.AttachTranslations(rapid, SyncedLyrics.Parse("[00:01.19]中間"));
+        Assert(rapid.Count(x => x.Chinese != null || x.Reading != null) == 1 &&
+            rapid[1].Chinese == "中間" && rapid[1].Reading == "i", "one reading and translation per rapid cue");
+        var dense = SyncedLyrics.Parse("[00:01.00]go fast now\n[00:01.40]next");
+        SyncedLyrics.AttachYrc(dense, "[1000,400](1000,105,0)go (1105,115,0)fast (1220,175,0)now");
+        Assert(dense[0].Words.Length == 3 && Math.Abs(dense[0].Words[2].Start - 1.22) < 0.001,
+            "preserve tightly spaced English word boundaries");
+        var wrong = SyncedLyrics.Parse("[00:01.00]different words");
+        Assert(SyncedLyrics.PreferTimed(wrong, dense.Take(1).ToList()) == wrong,
+            "matching timestamps alone cannot replace unrelated English lyrics");
+        var cues = SyncedLyrics.Parse("[00:01]ねこ\n[00:03]とり\n[00:05]あめ");
+        SyncedLyrics.AttachReadings(cues, SyncedLyrics.Parse("[00:01.15]neko\n[00:03.50]tori\n[00:05]ame"));
+        cues[0].Chinese = "貓";
+        var other = SyncedLyrics.Parse("[00:01]ねこ！\n[00:03]とり\n[00:05]くも");
+        other[0].ReadingChecked = true;
+        other[0].Reading = "estimate";
+        SyncedLyrics.FillExtras(other, cues, false);
+        Assert(other[0].Reading == "neko" && !other[0].ReadingChecked && other[0].Chinese == null,
+            "a source reading replaces an estimate independently of translation");
+        SyncedLyrics.FillExtras(other, cues);
+        Assert(other[0].Reading == "neko" && other[0].Chinese == "貓" && cues[1].Reading == null &&
+            other[2].Reading == null, "share readings and translations only on matching cues");
         RunWindowsForms(async delegate
         {
+            var queue = SyncedLyrics.Parse(string.Join("\n", Enumerable.Range(0, 9)
+                .Select(n => "[00:" + n.ToString("00") + "]テスト " + n)));
+            var ahead = new SyncedLyrics((track, token) => queue, key => null) { Romanize = true };
+            await ahead.ApplyTrack(Sample("Preload", 0.1, DateTimeOffset.UtcNow));
+            for (int n = 0; n < 100 && queue[5].Reading == null; n++) await Task.Delay(20);
+            Assert(queue.Take(6).All(x => x.Reading != null) && !queue[6].ReadingChecked,
+                "reading prefetch stops after five future lines");
+            var cycle = SyncedLyrics.Parse("[00:00]テスト\n[00:04]テスト\n[00:08]テスト");
+            foreach (var item in cycle) { item.Reading = "tesuto"; item.Chinese = "測試"; }
+            var cycleTime = DateTimeOffset.UtcNow;
+            var playback = new SyncedLyrics((track, token) => cycle, key => null)
+                { Romanize = true, Translation = SyncedLyrics.ExistingTranslation };
+            await playback.ApplyTrack(Sample("Long test", 0, cycleTime));
+            CheckLongPlayback(playback, cycleTime);
+            var switching = new SyncedLyrics((track, token) => SyncedLyrics.Parse("[00:00]Test cue"), key => null);
+            using (var overlay = new Overlay(new IntPtr(1), new string[0], switching))
+            {
+                overlay.Show();
+                try
+                {
+                    for (int n = 0; n < 100; n++)
+                    {
+                        var snapshotTime = DateTimeOffset.UtcNow;
+                        await switching.ApplyTrack(Sample("Switch " + n, 0.1, snapshotTime));
+                        if (n % 10 == 0) await Task.Delay(16);
+                    }
+                    await Task.Delay(350);
+                    Assert(switching.Title == "Switch 99" && switching.HasLyrics && switching.LineIndex == 0,
+                        "100 rapid track changes leave the final recording visible");
+                }
+                finally { overlay.Close(); }
+            }
+            var practice = SyncedLyrics.Parse("[00:00]안녕하세요\n[00:04]キャット\n[00:08]電車が走る\n[00:12]English");
+            var reader = new SyncedLyrics((track, token) => practice, key => null) { Romanize = true };
+            var start = DateTimeOffset.UtcNow;
+            await reader.ApplyTrack(Sample("Practice", 1, start));
+            for (int wait = 0; wait < 100 && practice[1].Reading == null; wait++) await Task.Delay(20);
+            Assert(reader.CurrentReading == "annyeonghaseyo" && practice[1].Reading != null, "precompute next line locally");
+            reader.Tick(start.AddSeconds(8));
+            for (int wait = 0; wait < 100 && practice[2].Reading == null; wait++) await Task.Delay(20);
+            Assert(!string.IsNullOrWhiteSpace(reader.CurrentReading),
+                "Japanese analysis always yields a reading on the background thread");
+            reader.Tick(start.AddSeconds(12));
+            Assert(reader.CurrentReading == null, "English rows clear the preceding reading");
+            var burst = SyncedLyrics.Parse(string.Join("\n", Enumerable.Range(0, 32)
+                .Select(n => "[00:" + n.ToString("00") + "]오늘 " + n)));
+            var seeker = new SyncedLyrics((track, token) => burst, key => null) { Romanize = true };
+            var timestamp = DateTimeOffset.UtcNow;
+            await seeker.ApplyTrack(Sample("Seek test", 0.1, timestamp));
+            for (int n = 1; n < burst.Count; n++) seeker.Tick(timestamp.AddSeconds(n));
+            for (int n = 0; n < 100 && seeker.CurrentReading == null; n++) await Task.Delay(20);
+            Assert(seeker.CurrentReading == "oneul 31" && burst.Count(x => x.ReadingChecked) < 8,
+                "rapid seeks skip stale reading work and finish the current cue");
             var rows = SyncedLyrics.Parse("[00:00]街の灯りが揺れる\n[00:04]夜風が頬をなでる\n[00:10]遠くで電車が走る");
             rows[1].Chinese = "晚風輕拂臉頰";
             var engine = new SyncedLyrics((track, token) => rows, key => null);
@@ -248,6 +557,25 @@ internal static partial class OverlayUpdateTests
                     await Task.Delay(30);
                     menu.ApplyScale(96);
                     var settings = menu.SettingItems.ToArray();
+                    var roman = settings.Single(x => x.Text == "日韓羅馬拼音");
+                    Assert(!engine.Romanize && engine.CurrentReading == null, "romanization defaults off");
+                    engine.Translation = SyncedLyrics.ExistingTranslation;
+                    Assert(rows[1].Reading == null, "cache-like row starts without a reading");
+                    roman.PerformClick();
+                    for (int wait = 0; wait < 100 && engine.CurrentReading == null; wait++) await Task.Delay(20);
+                    Assert(engine.CurrentReading != null && engine.CurrentReading == rows[1].Reading && engine.CurrentTranslation == rows[1].Chinese,
+                        "show reading and translation without seeking");
+                    using (var three = engine.Render(new Size(820, 310), 1))
+                        {
+                            Assert(three != null, "render original with reading and translation");
+                            var sweep = three.Tag as KaraokeMask;
+                            Assert(sweep != null && sweep.HasReading, "reading and original share a sweep");
+                            Assert(sweep.Advance(three, 9.9) && sweep.Advance(three, 4.1), "reading sweep seeks both ways");
+                        }
+                    engine.Translation = SyncedLyrics.OriginalOnly;
+                    Assert(engine.CurrentReading != null && engine.CurrentTranslation == null, "reading works independently");
+                    roman.PerformClick();
+                    Assert(!engine.Romanize && engine.CurrentReading == null && engine.Lines == rows, "hide reading in place");
                     var karaoke = settings.Single(x => x.Text == "KTV 逐字高亮");
                     Assert(engine.Karaoke && karaoke.DropDownItems.Count == 3 &&
                         ((ToolStripMenuItem)karaoke.DropDownItems[2]).Checked, "the test engine sweeps with estimates");

@@ -58,6 +58,9 @@ internal sealed class Overlay : Form
     private readonly Icon trayIcon, gameIcon;
     private readonly Timer timer = new Timer();
     private readonly Timer animation = new Timer();
+    private readonly Stopwatch lastSongChange = new Stopwatch();
+    private int transitionMs = 260, shownDots;
+    private bool networkHook;
     private readonly Stopwatch slide = new Stopwatch();
     private readonly Stopwatch fade = new Stopwatch();
     private const int FadeInMilliseconds = 330;
@@ -84,7 +87,7 @@ internal sealed class Overlay : Form
     private int fadeDuration;
     private object shownSyncedTrack;
     private string shownTitle, shownArtist;
-    private string shownTranslation;
+    private string shownTranslation, shownReading;
     private SyncedLyrics.Word[] shownWords;
     internal TrayMenu MenuView { get { return menu; } }
     private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
@@ -210,6 +213,13 @@ internal sealed class Overlay : Form
             UpdateOverlay();
         };
         menu.Players.Add(browsers);
+        menu.Players.Add(AppearanceMenu("跟隨播放器", new[] { "自動", "Spotify", "YT Music", "鎖定目前" },
+            syncedLyrics.PlayerMode, value => UpdateOverlay(), value =>
+            {
+                if (syncedLyrics.SetPlayerMode(value)) return true;
+                Hint("播放器", "請先播放歌曲再鎖定");
+                return false;
+            }));
         var videos = new ToolStripMenuItem("影片播放時自動隱藏") { Checked = syncedLyrics.HideDuringVideo, CheckOnClick = true,
             ToolTipText = "瀏覽器正在播放影片（例如 YouTube）時暫時隱藏歌詞，影片暫停後自動恢復。" };
         videos.Click += delegate
@@ -237,6 +247,16 @@ internal sealed class Overlay : Form
                 MessageBox.Show("缺少譯文時，會把線上歌詞送到 Google 翻譯。匯入的 LRC 不會送出。要開啟嗎？",
                     "線上翻譯", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
         menu.Lyrics.Add(translationMenu);
+        var reading = new ToolStripMenuItem("日韓羅馬拼音")
+            { Checked = syncedLyrics.Romanize, CheckOnClick = true };
+        reading.Click += delegate
+        {
+            syncedLyrics.Romanize = reading.Checked;
+            SaveAppearance();
+            syncedLyrics.PrepareReading();
+            UpdateSyncedFrame();
+        };
+        menu.Lyrics.Add(reading);
         menu.SettingsModel.DropDownItems.Add("使用說明", null, delegate { ShowHelp(); });
         menu.Resync.Click += delegate { ResyncLyrics(); };
         menu.Quit.Click += delegate { Close(); };
@@ -258,6 +278,14 @@ internal sealed class Overlay : Form
         Shown += delegate
         {
             if (testSource != IntPtr.Zero) { UpdateOverlay(); return; }
+            try
+            {
+                System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += NetworkChanged;
+                networkHook = true;
+            }
+            catch (System.Net.NetworkInformation.NetworkInformationException) { }
+            string root = SyncedLyrics.StoreRoot;
+            Task.Run(() => SyncedLyrics.MaintainCache(root));
             string failed = Shortcuts.Start();
             RefreshEditCommands();
             if (failed.Length > 0) Hint("快捷鍵未啟用", failed + "。請在設定 → 快捷鍵更改。");
@@ -348,6 +376,10 @@ internal sealed class Overlay : Form
                 if (key == null) return;
                 Shortcuts.Load(key);
                 UiTheme.Load(key);
+                var choices = key.GetValue("Presentation") as byte[];
+                if (choices != null && choices.Length == syncedLyrics.Presentation.Length)
+                    for (int i = 0; i < choices.Length; i++)
+                        if (choices[i] < SyncedLyrics.Choices[i]) syncedLyrics.Presentation[i] = choices[i];
                 object storedSize = key.GetValue("TextSize", 1);
                 int size = storedSize is int ? (int)storedSize : 1;
                 if (size >= 0 && size < TextScales.Length) textSize = size;
@@ -374,7 +406,11 @@ internal sealed class Overlay : Form
                 syncedLyrics.Centered = !object.Equals(key.GetValue("LyricAlignment"), 0);
                 syncedLyrics.IncludeBrowsers = object.Equals(key.GetValue("IncludeBrowsers"), 1);
                 syncedLyrics.HideDuringVideo = object.Equals(key.GetValue("HideDuringVideo"), 1);
+                int playerMode = key.GetValue("PlayerMode") as int? ?? 0;
+                syncedLyrics.PlayerMode = playerMode == 1 || playerMode == 2 ? playerMode : 0;
+                syncedLyrics.SourceOrder = SyncedLyrics.ParseOrder(key.GetValue("SourceOrder") as string);
                 int provider = key.GetValue("LyricProvider") as int? ?? 0;
+                syncedLyrics.Romanize = object.Equals(key.GetValue("Romanize"), 1);
                 int translation = key.GetValue("Translation") as int? ?? SyncedLyrics.ExistingTranslation;
                 if (provider >= 0 && provider < SyncedLyrics.Providers.Length) syncedLyrics.Provider = provider;
                 if (translation >= 0 && translation <= SyncedLyrics.OnlineTranslation) syncedLyrics.Translation = translation;
@@ -430,14 +466,18 @@ internal sealed class Overlay : Form
             {
                 if (key == null) return;
                 UiTheme.Save(key);
+                key.SetValue("Presentation", Array.ConvertAll(syncedLyrics.Presentation, x => (byte)x));
                 key.SetValue("LyricRows", syncedLyrics.RowCount);
                 key.SetValue("KaraokeMode", KaraokeMode);
                 key.SetValue("Karaoke", KaraokeMode == 0 ? 0 : 1);
                 key.SetValue("LyricAlignment", syncedLyrics.Centered ? 1 : 0);
                 key.SetValue("IncludeBrowsers", syncedLyrics.IncludeBrowsers ? 1 : 0);
                 key.SetValue("HideDuringVideo", syncedLyrics.HideDuringVideo ? 1 : 0);
+                key.SetValue("PlayerMode", syncedLyrics.PlayerMode == 3 ? 0 : syncedLyrics.PlayerMode);
+                key.SetValue("SourceOrder", string.Join("", syncedLyrics.SourceOrder));
                 key.SetValue("LyricProvider", syncedLyrics.Provider);
                 key.SetValue("Translation", syncedLyrics.Translation);
+                key.SetValue("Romanize", syncedLyrics.Romanize ? 1 : 0);
                 key.SetValue("TextSize", textSize);
                 key.SetValue("ShadowStyle", shadowStyle);
                 key.SetValue("TextColor", textColor);
@@ -628,12 +668,25 @@ internal sealed class Overlay : Form
         if (message.Msg == 0x0312) HandleHotkey(Shortcuts.ActionFor(message.WParam.ToInt32()));
         base.WndProc(ref message);
         const int displayChange = 0x007e, compositionChange = 0x031e, powerBroadcast = 0x0218;
-        if (message.Msg == displayChange || message.Msg == compositionChange ||
-            (message.Msg == powerBroadcast && message.WParam.ToInt64() == 18))
+        bool resume = message.Msg == powerBroadcast && (message.WParam.ToInt64() == 18 || message.WParam.ToInt64() == 7);
+        bool reposition = message.Msg == displayChange || message.Msg == 0x02e0 || resume;
+        if (reposition || message.Msg == compositionChange)
         {
             // The layered surface can be lost without a change to the current lyric.
             retryFrame = shownFrame != null;
-            if (message.Msg == powerBroadcast) syncedLyrics.Resync();
+            if (resume) syncedLyrics.Resync();
+            if (reposition && !adjusting && IsHandleCreated && !IsDisposed && !Disposing)
+            {
+                Rectangle work = Screen.FromRectangle(Bounds).WorkingArea;
+                Size fit = new Size(Math.Min(Width, work.Width), Math.Min(Height, work.Height));
+                if (fit.Width > 0 && fit.Height > 0)
+                {
+                    bool resized = fit != Size;
+                    Bounds = new Rectangle(ClampLocation(Location, fit, work), fit);
+                    if (resized || message.Msg == 0x02e0) ClearFrame();
+                }
+                UpdateOverlay();
+            }
         }
     }
 
@@ -668,7 +721,7 @@ internal sealed class Overlay : Form
     {
         if (Math.Abs(value) < 0.05) return "已回到原本的時間";
         return (value > 0 ? "這首歌的歌詞提早 " : "這首歌的歌詞延後 ") +
-            Math.Abs(value).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " 秒";
+            Math.Abs(value).ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture) + " 秒";
     }
 
     private SettingsWindow settingsWindow;
@@ -773,6 +826,29 @@ internal sealed class Overlay : Form
         UpdateOverlay();
     }
 
+    private void NetworkChanged(object sender, System.Net.NetworkInformation.NetworkAvailabilityEventArgs e)
+    {
+        if (!e.IsAvailable || !IsHandleCreated || IsDisposed) return;
+        try
+        {
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed || !networkHook) return;
+                syncedLyrics.NetworkRestored();
+                UpdateOverlay();
+            }));
+        }
+        catch (InvalidOperationException) { }
+    }
+
+    internal void RefreshPresentation()
+    {
+        SaveAppearance();
+        shownSyncedTrack = null;
+        shownDots = -1;
+        UpdateOverlay();
+    }
+
     private void UpdateOverlay()
     {
         if (!Visible || IsDisposed || adjusting) return;
@@ -785,7 +861,11 @@ internal sealed class Overlay : Form
             // The media session still has its own 300 ms throttle. Reuse the glyphs
             // and only present a new surface when the highlight has actually moved.
             if (syncedLyrics.AdvanceHighlight(shownFrame, now) && !animation.Enabled) DrawFrame();
-            if (!((KaraokeMask)shownFrame.Tag).Complete) delay = Math.Min(delay, 32);
+            if (!((KaraokeMask)shownFrame.Tag).Complete)
+            {
+                bool rapid = ((KaraokeMask)shownFrame.Tag).Rapid;
+                delay = Math.Min(delay, rapid ? 16 : 32);
+            }
         }
         timer.Interval = delay;
     }
@@ -836,7 +916,9 @@ internal sealed class Overlay : Form
         bool changedTrack = newSong || shownSyncedTrack != syncedLyrics.Lines;
         // While a video plays, present the lyrics as hidden so they fade out and back in.
         int line = syncedLyrics.Suppressed ? SyncedLyrics.Hidden : syncedLyrics.LineIndex;
-        if (!changedTrack && line == shownSyncedLine && shownTranslation == syncedLyrics.CurrentTranslation &&
+        int dots = syncedLyrics.Suppressed ? 0 : syncedLyrics.Countdown;
+        if (shownDots == dots && !changedTrack && line == shownSyncedLine && shownTranslation == syncedLyrics.CurrentTranslation &&
+            shownReading == syncedLyrics.CurrentReading &&
             shownWords == syncedLyrics.CurrentWords)
         {
             if (retryFrame) DrawFrame();
@@ -849,13 +931,15 @@ internal sealed class Overlay : Form
         bool refreshDuringSlide = !changedTrack && difference == 0 && previousFrame != null;
         bool switchesTitle = (line == SyncedLyrics.Intro && shownSyncedLine >= 0) ||
             (line >= 0 && shownSyncedLine == SyncedLyrics.Intro);
+        shownDots = dots;
         shownTitle = syncedLyrics.Title;
         shownArtist = syncedLyrics.Artist;
         shownSyncedTrack = syncedLyrics.Lines;
         shownSyncedLine = line;
         shownTranslation = syncedLyrics.CurrentTranslation;
+        shownReading = syncedLyrics.CurrentReading;
         shownWords = syncedLyrics.CurrentWords;
-        Bitmap frame = line == SyncedLyrics.Hidden ? null : syncedLyrics.Render(ClientSize, TextScales[textSize]);
+        Bitmap frame = line == SyncedLyrics.Hidden && dots == 0 ? null : syncedLyrics.Render(ClientSize, TextScales[textSize]);
         if (refreshDuringSlide && frame != null)
         {
             // A late translation or word timing update only changes the destination.
@@ -864,23 +948,46 @@ internal sealed class Overlay : Form
             DrawFrame();
             return;
         }
-        // Keep the visible surface lit across A -> B and preview -> final.
+        // Crossfade masks without fading the whole window to black.
         // Only fade out when there is actually nothing to display.
         if (frame == null) StartFade(0, FadeOutMilliseconds);
         else
         {
-            ReplaceFrame(frame, adjacent ? Math.Sign(difference) : 0);
+            bool rapid = lastSongChange.IsRunning && lastSongChange.ElapsedMilliseconds < 700;
+            if (newSong) lastSongChange.Restart();
+            // Replace the destination in place when late lyrics arrive during a dissolve.
+            if (!newSong && previousFrame != null && slideDirection == 0 && (switchesTitle || difference == 0))
+            {
+                shownFrame.Dispose();
+                shownFrame = frame;
+            }
+            else
+            {
+                int dissolve = newSong ? (rapid ? 100 : 180) : switchesTitle ? 150 : 0;
+                ReplaceFrame(frame, adjacent ? Math.Sign(difference) : 0, dissolve);
+            }
             StartFade(255, changedTrack || switchesTitle ? TrackFadeMilliseconds : FadeInMilliseconds);
         }
         DrawFrame();
     }
 
-    private void ReplaceFrame(Bitmap frame, int direction)
+    private void ReplaceFrame(Bitmap frame, int direction, int dissolve = 0)
     {
+        if (dissolve > 0 && previousFrame != null && shownFrame != null && slide.IsRunning &&
+            slide.Elapsed.TotalMilliseconds < transitionMs && ClientSize.Width > 0 && ClientSize.Height > 0)
+        {
+            float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / transitionMs);
+            var visible = LyricsFrame.Snapshot(ClientSize, previousFrame, shownFrame, progress, slideDirection,
+                syncedLyrics.Centered);
+            shownFrame.Dispose();
+            shownFrame = visible;
+        }
         slide.Reset();
         if (previousFrame != null) previousFrame.Dispose();
-        previousFrame = direction == 0 ? null : shownFrame;
-        if (direction == 0 && shownFrame != null) shownFrame.Dispose();
+        int speed = syncedLyrics.Presentation[6];
+        transitionMs = (int)((dissolve > 0 ? dissolve : 260) * (speed == 0 ? 0.65 : speed == 2 ? 1.4 : 1));
+        previousFrame = direction == 0 && dissolve == 0 ? null : shownFrame;
+        if (previousFrame == null && shownFrame != null) shownFrame.Dispose();
         shownFrame = frame;
         slideDirection = direction;
         if (previousFrame != null) slide.Start();
@@ -909,7 +1016,7 @@ internal sealed class Overlay : Form
         {
             ReplaceFrame(null, 0);
         }
-        float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / 260);
+        float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / transitionMs);
         if (progress >= 1 && previousFrame != null)
         {
             slide.Reset();
@@ -1038,6 +1145,11 @@ internal sealed class Overlay : Form
 
     protected override void OnFormClosed(FormClosedEventArgs args)
     {
+        if (networkHook)
+        {
+            networkHook = false;
+            System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= NetworkChanged;
+        }
         syncedLyrics.Changed -= UpdateSyncedFrame;
         timer.Stop();
         syncedLyrics.StopReading();

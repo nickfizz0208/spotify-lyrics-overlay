@@ -49,6 +49,24 @@ internal sealed partial class SyncedLyrics
         Notify();
     }
     private volatile string followedApp;
+    private volatile string pinnedApp;
+    internal volatile int PlayerMode;
+    internal bool SetPlayerMode(int mode)
+    {
+        string app = followedApp;
+        if (mode == 3 && string.IsNullOrEmpty(app)) return false;
+        pinnedApp = mode == 3 ? app : null;
+        PlayerMode = mode;
+        Resync();
+        return true;
+    }
+
+    internal static bool AllowedPlayer(int mode, string pinned, int kind, string app)
+    {
+        return mode == 0 || (mode == 1 && kind == SpotifyPlayer) ||
+            (mode == 2 && kind == YouTubeMusicPlayer) ||
+            (mode == 3 && !string.IsNullOrEmpty(pinned) && app == pinned);
+    }
     internal int Player { get { return latestTrack == null ? NoPlayer : latestTrack.Player; } }
     internal static readonly string[] PlayerNames = { "Spotify", "YouTube Music", "瀏覽器" };
 
@@ -99,7 +117,8 @@ internal sealed partial class SyncedLyrics
     // Commands go to the session already shown; reads follow the ranking above.
     private static GlobalSystemMediaTransportControlsSession SelectSession(
         GlobalSystemMediaTransportControlsSessionManager sessions, bool browsers, string preferred,
-        out GlobalSystemMediaTransportControlsSessionPlaybackInfo playback, out int player)
+        out GlobalSystemMediaTransportControlsSessionPlaybackInfo playback, out int player,
+        Action<string> playingBrowser = null, int mode = 0, string pinned = null, string current = null)
     {
         GlobalSystemMediaTransportControlsSession session = null;
         playback = null;
@@ -108,13 +127,17 @@ internal sealed partial class SyncedLyrics
         foreach (var candidate in sessions.GetSessions())
         {
             string app = candidate.SourceAppUserModelId;
-            int kind = PlayerKind(app, browsers);
-            if (kind == NoPlayer) continue;
+            int kind = PlayerKind(app, browsers || playingBrowser != null);
+            bool browser = playingBrowser != null && kind == BrowserPlayer;
+            if (!browsers && browser) kind = NoPlayer;
+            if (kind == NoPlayer && !browser) continue;
             var info = candidate.GetPlaybackInfo();
             if (info == null || info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed ||
                 info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped) continue;
             bool active = info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-            int rank = SessionRank(kind, active, preferred != null && app == preferred);
+            if (browser && active) playingBrowser(app);
+            if (kind == NoPlayer || !AllowedPlayer(mode, pinned, kind, app)) continue;
+            int rank = 2 * SessionRank(kind, active, preferred != null && app == preferred) + (app == current ? 1 : 0);
             if (rank <= best) continue;
             best = rank;
             session = candidate;
@@ -142,6 +165,10 @@ internal sealed partial class SyncedLyrics
                 catch (COMException) { }
                 catch (InvalidOperationException) { }
                 catch (UnauthorizedAccessException) { }
+                try { watched.PlaybackInfoChanged -= PlaybackChanged; }
+                catch (COMException) { }
+                catch (InvalidOperationException) { }
+                catch (UnauthorizedAccessException) { }
                 watched = null;
             }
             if (session == null) return;
@@ -149,11 +176,18 @@ internal sealed partial class SyncedLyrics
             {
                 session.MediaPropertiesChanged += MetadataChanged;
                 watched = session;
+                session.PlaybackInfoChanged += PlaybackChanged;
             }
             catch (COMException) { }
             catch (InvalidOperationException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    private void PlaybackChanged(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args)
+    {
+        // Playback and metadata often arrive together. Share one posted wake.
+        MetadataChanged(sender, null);
     }
 
     private void MetadataChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args)
@@ -165,7 +199,7 @@ internal sealed partial class SyncedLyrics
             context.Post(delegate
             {
                 Interlocked.Exchange(ref wakePosted, 0);
-                if (stopped || unavailable || MediaWake == null) return;
+                if (stopped || unavailable || MediaWake == null || sender != watched) return;
                 metadataPending = true;
                 nextRead = DateTime.MinValue;
                 MediaWake();
@@ -191,27 +225,24 @@ internal sealed partial class SyncedLyrics
         if (manager == null) manager = Await(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
         GlobalSystemMediaTransportControlsSessionPlaybackInfo playback;
         int player;
-        var session = SelectSession(manager, IncludeBrowsers, null, out playback, out player);
+        // Observe competing video during ranking, using the same playback
+        // snapshot. Two distinct active browsers always imply a competitor.
+        string firstBrowser = null;
+        bool multiple = false;
+        var session = SelectSession(manager, IncludeBrowsers, null, out playback, out player, app =>
+        {
+            if (firstBrowser == null) firstBrowser = app;
+            else if (app != firstBrowser) multiple = true;
+        }, PlayerMode, pinnedApp, followedApp);
         Watch(session);
         string followed = session == null ? null : session.SourceAppUserModelId;
-        bool video = false;
-        foreach (var other in manager.GetSessions())
-        {
-            var info = other.GetPlaybackInfo();
-            if (info != null && IsCompetingVideo(other.SourceAppUserModelId,
-                info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing, followed))
-            {
-                video = true;
-                break;
-            }
-        }
-        videoSeen = video;
+        videoSeen = multiple || (firstBrowser != null && IsCompetingVideo(firstBrowser, true, followed));
         if (session == null) { followedApp = null; return null; }
         var properties = Await(session.TryGetMediaPropertiesAsync());
         var timeline = session.GetTimelineProperties();
         if (properties == null || timeline == null || string.IsNullOrWhiteSpace(properties.Title) ||
             string.IsNullOrWhiteSpace(properties.Artist)) return null;
-        followedApp = session.SourceAppUserModelId;
+        followedApp = followed;
         string title = properties.Title.Trim(), artist = properties.Artist.Trim();
         CleanMetadata(player, ref title, ref artist);
         double duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;
@@ -242,7 +273,7 @@ internal sealed partial class SyncedLyrics
                 var sessions = manager ?? Await(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
                 GlobalSystemMediaTransportControlsSessionPlaybackInfo playback;
                 int player;
-                var session = SelectSession(sessions, browsers, preferred, out playback, out player);
+                var session = SelectSession(sessions, browsers, preferred, out playback, out player, null, PlayerMode, pinnedApp);
                 if (session == null) return false;
                 IAsyncOperation<bool> result = command == PreviousTrack ? session.TrySkipPreviousAsync() :
                     command == NextTrack ? session.TrySkipNextAsync() : session.TryTogglePlayPauseAsync();
@@ -258,6 +289,12 @@ internal sealed partial class SyncedLyrics
         }
         // Read the new state promptly instead of waiting for the next throttle window.
         nextRead = DateTime.MinValue;
+        if (sent && command != TogglePlayback)
+        {
+            metadataPending = pending;
+            retryMetadataUntil = DateTimeOffset.UtcNow.AddMilliseconds(650);
+            if (MediaWake != null) MediaWake();
+        }
         return sent;
     }
 }

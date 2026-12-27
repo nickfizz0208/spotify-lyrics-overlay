@@ -9,6 +9,19 @@ internal static partial class OverlayUpdateTests
 {
     private static void CheckLineWrap()
     {
+        using (var before = new Bitmap(24, 12))
+        using (var after = new Bitmap(24, 12))
+        using (var blended = new Bitmap(24, 12))
+        using (var g = Graphics.FromImage(blended))
+        using (var attr = new System.Drawing.Imaging.ImageAttributes())
+        {
+            using (var a = Graphics.FromImage(before)) a.FillRectangle(Brushes.White, 0, 0, 10, 12);
+            using (var b = Graphics.FromImage(after)) b.FillRectangle(Brushes.White, 14, 0, 10, 12);
+            Rectangle area = new Rectangle(Point.Empty, blended.Size);
+            LyricsFrame.DrawTransition(g, blended.Size, before, after, area, area, 0.5f, 0, true, attr);
+            Assert(Math.Abs(blended.GetPixel(4, 6).A - 128) < 3 && Math.Abs(blended.GetPixel(18, 6).A - 128) < 3,
+                "both songs visible halfway through crossfade");
+        }
         var latin = LineWrap.Split("I keep on running through the night until the morning light");
         Assert(latin != null && latin.Length == 2 && !latin[0].EndsWith(" ") && !latin[1].StartsWith(" ") &&
             string.Join(" ", latin) == "I keep on running through the night until the morning light" &&
@@ -451,11 +464,11 @@ internal static partial class OverlayUpdateTests
             {
                 var names = overlay.MenuView.SettingsModel.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
                     .Select(i => i is System.Windows.Forms.ToolStripSeparator ? "-" : i.Text).ToArray();
-                Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,字幕描邊,背景底色,底色形狀,底色透明度,歌詞透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,-," +
-                    "播放器,讀取瀏覽器播放,影片播放時自動隱藏,-,一般,自動檢查更新,開機自動啟動,-,使用說明,關於",
+                Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,字幕描邊,背景底色,底色形狀,底色透明度,歌詞透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,日韓羅馬拼音,-," +
+                    "播放器,讀取瀏覽器播放,跟隨播放器,影片播放時自動隱藏,-,一般,自動檢查更新,開機自動啟動,-,使用說明,關於",
                     "settings stay one level deep with captions and separators (" + string.Join(",", names) + ")");
-                Assert(overlay.MenuView.Appearance.Items.Count == 11 && overlay.MenuView.Lyrics.Items.Count == 2 &&
-                    overlay.MenuView.Players.Items.Count == 2 && overlay.MenuView.General.Items.Count == 2,
+                Assert(overlay.MenuView.Appearance.Items.Count == 11 && overlay.MenuView.Lyrics.Items.Count == 3 &&
+                    overlay.MenuView.Players.Items.Count == 3 && overlay.MenuView.General.Items.Count == 2,
                     "every setting sits in its section");
                 Assert(overlay.MenuView.SettingItems.Single(x => x.Text == "歌詞來源").DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
                     .All(x => !((System.Windows.Forms.ToolStripMenuItem)x).HasDropDownItems), "choice lists are the deepest level");
@@ -534,6 +547,7 @@ internal static partial class OverlayUpdateTests
         other.Remember(otherSong.Key, rows, now.UtcDateTime);
         other.ApplyTrack(otherSong).GetAwaiter().GetResult();
         Assert(other.Offset == 0, "other songs keep their own timing");
+        Assert(engine.AdjustOffset(0.05) == 0.55 && Overlay.DescribeOffset(0.55).Contains("0.55"), "50ms step");
         Assert(engine.ResetOffset() == 0 && engine.LineIndex == 0, "reset returns to the original timing");
         engine.AdjustOffset(-SyncedLyrics.OffsetStep);
         Assert(engine.Offset == -0.5 && Overlay.DescribeOffset(-0.5) == "這首歌的歌詞延後 0.5 秒" &&
@@ -574,6 +588,23 @@ internal static partial class OverlayUpdateTests
                 "the oldest copies are removed beyond the limit");
         }
         finally { SyncedLyrics.CacheLimit = limit; }
+        var cacheFolder = Path.Combine(SyncedLyrics.StoreRoot, "Cache");
+        var staleCopy = Directory.GetFiles(cacheFolder, "*.lyrics.gz")[0];
+        File.SetLastWriteTimeUtc(staleCopy, DateTime.UtcNow.AddDays(-32));
+        store.WriteStored(Sample("Fresh", 1, now), lines, 0);
+        Assert(!File.Exists(staleCopy), "evict inactive cache copies even below the count cap");
+        long oldBudget = SyncedLyrics.CacheBytes;
+        try
+        {
+            SyncedLyrics.CacheBytes = 1;
+            string unrelated = Path.Combine(cacheFolder, "unrelated.lyrics.gz");
+            File.WriteAllText(unrelated, "preserve");
+            store.WriteStored(Sample("Over budget", 1, now), lines, 0);
+            Assert(Directory.GetFiles(cacheFolder, "*.lyrics.gz").Length == 1 && File.Exists(unrelated),
+                "enforce disk cache byte cap without deleting unrelated files");
+            File.Delete(unrelated);
+        }
+        finally { SyncedLyrics.CacheBytes = oldBudget; }
 
         int downloads = 0;
         Func<SyncedLyrics.Track, System.Threading.CancellationToken, List<SyncedLyrics.Line>> online = (t, c) =>
@@ -1076,6 +1107,8 @@ internal static partial class OverlayUpdateTests
                 Assert(overlay.TextColorIndex == 3 && Overlay.TextOpacities[overlay.TextOpacityIndex] == 40 &&
                     swatches.Selected == 3 && opacity.Selected == 3 && plate.Selected == 2 && overlay.BackOpacityIndex == 2, "choices in the window change the overlay at once");
                 Assert(Descendants(window.Content).OfType<SettingsWindow.PreviewBox>().Count() == 1, "the appearance page shows a preview");
+                Assert(window.RestoreAppearance(false) && overlay.TextOpacityIndex != 3 &&
+                    window.RestoreAppearance(true) && overlay.TextOpacityIndex == 3, "undo/redo appearance");
                 window.ShowCategory(2);
                 var browsers = Descendants(window.Content).OfType<SettingsWindow.Row>().Single(r => r.Title == "讀取瀏覽器播放");
                 ((SettingsWindow.ToggleSwitch)browsers.Control).Flip();
@@ -1145,7 +1178,7 @@ internal static partial class OverlayUpdateTests
                     field.TextLength == 0, "brighter hint is separate from search input");
                 field.Text = "透明度";
                 Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title)
-                    .SequenceEqual(new[] { "底色透明度", "歌詞透明度", "毛玻璃透明度" }), "opacity search follows settings order");
+                    .SequenceEqual(new[] { "底色透明度", "歌詞透明度", "毛玻璃透明度", "拼音不透明度", "譯文不透明度" }), "opacity search follows settings order");
                 field.Clear();
                 using (var toggle = new SettingsWindow.ToggleSwitch(false, on => on))
                 using (var pixels = new Bitmap(52, 28))
@@ -1163,6 +1196,8 @@ internal static partial class OverlayUpdateTests
                     using (var dialog = new InkDialog(title, new CaptionInk(0xffffff)))
                     {
                         dialog.Show();
+                        Assert(dialog.GetType().BaseType == typeof(System.Windows.Forms.Form) && dialog.BackColor.A == 255,
+                            "opaque editor for native text");
                         var controls = Descendants(dialog).ToList();
                         var boxes = controls.OfType<System.Windows.Forms.TextBox>().ToArray();
                         boxes[0].Text = "#7C797A";
@@ -1178,7 +1213,7 @@ internal static partial class OverlayUpdateTests
                         dialog.Close();
                     }
                 window.ShowSearch("顏色");
-                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title).SequenceEqual(new[] { "字幕顏色" }),
+                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title).SequenceEqual(new[] { "字幕顏色", "拼音顏色", "譯文顏色" }),
                     "searching finds settings by name");
                 window.ShowSearch("翻譯");
                 Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Any(r => r.Title == "繁中翻譯"), "searching also matches choices and hints");
@@ -1261,6 +1296,20 @@ internal static partial class OverlayUpdateTests
             SyncedLyrics.PlayerKind("VLC", true) == SyncedLyrics.NoPlayer && SyncedLyrics.PlayerKind(null, true) == SyncedLyrics.NoPlayer,
             "follow browsers only after opting in, never unrelated players");
 
+        Assert(SyncedLyrics.AllowedPlayer(1, null, 0, "spotify") &&
+            !SyncedLyrics.AllowedPlayer(1, null, 1, "youtube-music") &&
+            SyncedLyrics.AllowedPlayer(2, null, 1, "youtube-music") &&
+            !SyncedLyrics.AllowedPlayer(3, "a", 0, "b") && SyncedLyrics.AllowedPlayer(3, "a", 0, "a"),
+            "explicit player filters also constrain commands");
+        Assert(SyncedLyrics.ParseOrder("1234").SequenceEqual(new[] { 1, 2, 3, 4 }) &&
+            SyncedLyrics.ParseOrder("1123").SequenceEqual(SyncedLyrics.AutomaticOrder), "validate source permutations");
+        int requested = 0;
+        SyncedLyrics.SelectLyrics(0, 0, id =>
+        {
+            if (requested == 0) requested = id;
+            return null;
+        }, SyncedLyrics.ParseOrder("3241"));
+        Assert(requested == 3, "custom priority applies to automatic lookup");
         int app = SyncedLyrics.SessionRank(SyncedLyrics.YouTubeMusicPlayer, true, false);
         Assert(app > SyncedLyrics.SessionRank(SyncedLyrics.BrowserPlayer, true, false) &&
             app == SyncedLyrics.SessionRank(SyncedLyrics.SpotifyPlayer, true, false),

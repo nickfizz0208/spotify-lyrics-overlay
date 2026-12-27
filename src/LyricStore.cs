@@ -17,6 +17,7 @@ internal sealed partial class SyncedLyrics
     internal static string StoreRoot = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SpotifyLyricsOverlay");
     internal static int CacheLimit = 2000;
+    internal static long CacheBytes = 64L * 1024 * 1024;
     internal static readonly TimeSpan CacheLifetime = TimeSpan.FromDays(30);
     internal const double OffsetStep = 0.5, OffsetLimit = 30;
     private const int CacheFormat = 1;
@@ -75,7 +76,7 @@ internal sealed partial class SyncedLyrics
             Directory.CreateDirectory(StoreRoot);
             string temporary = OffsetFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllLines(temporary, offsets.Select(pair =>
-                pair.Key + "\t" + pair.Value.ToString("0.0", CultureInfo.InvariantCulture)));
+                pair.Key + "\t" + pair.Value.ToString("0.0#", CultureInfo.InvariantCulture)));
             if (File.Exists(OffsetFile)) File.Replace(temporary, OffsetFile, null);
             else File.Move(temporary, OffsetFile);
         }
@@ -88,7 +89,7 @@ internal sealed partial class SyncedLyrics
     {
         if (latestTrack == null) return offset;
         LoadOffsets();
-        double next = Math.Round(Math.Max(-OffsetLimit, Math.Min(OffsetLimit, offset + delta)) * 10) / 10;
+        double next = Math.Round(Math.Max(-OffsetLimit, Math.Min(OffsetLimit, offset + delta)) * 20, MidpointRounding.AwayFromZero) / 20;
         string key = Hash(latestTrack.Song);
         if (Math.Abs(next) < 0.05) offsets.Remove(key);
         else offsets[key] = next;
@@ -234,7 +235,8 @@ internal sealed partial class SyncedLyrics
 
     private string CachePath(Track track)
     {
-        return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + Translation) + ".lyrics.gz");
+        return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + Translation +
+            (Provider == Automatic && !SourceOrder.SequenceEqual(AutomaticOrder) ? "\n" + string.Join("", SourceOrder) : "")) + ".lyrics.gz");
     }
 
     private sealed class StoredLyrics
@@ -247,7 +249,7 @@ internal sealed partial class SyncedLyrics
     private sealed class StoredLine
     {
         public double S;
-        public string T, C;
+        public string T, C, R;
         public int O;
         public double[] W;
     }
@@ -267,11 +269,17 @@ internal sealed partial class SyncedLyrics
             using (var unzip = new GZipStream(file, CompressionMode.Decompress))
             using (var reader = new StreamReader(unzip, Encoding.UTF8))
             {
-                var buffer = new char[4 * 1024 * 1024];
-                int length = reader.ReadBlock(buffer, 0, buffer.Length);
-                if (length == buffer.Length) return null;
-                stored = new JavaScriptSerializer { MaxJsonLength = buffer.Length }
-                    .Deserialize<StoredLyrics>(new string(buffer, 0, length));
+                const int limit = 4 * 1024 * 1024;
+                var buffer = new char[8192];
+                var json = new StringBuilder();
+                int read;
+                while ((read = reader.Read(buffer, 0, buffer.Length)) != 0)
+                {
+                    if (json.Length + read >= limit) return null;
+                    json.Append(buffer, 0, read);
+                }
+                stored = new JavaScriptSerializer { MaxJsonLength = limit }
+                    .Deserialize<StoredLyrics>(json.ToString());
             }
             if (stored == null || stored.Format != CacheFormat || stored.Lines == null || stored.Lines.Count == 0) return null;
             variant = Math.Max(0, stored.Variant);
@@ -279,14 +287,26 @@ internal sealed partial class SyncedLyrics
             var lines = new List<Line>();
             foreach (var row in stored.Lines)
             {
-                if (row.T == null || row.O <= 0) return null;
-                var line = new Line { Seconds = row.S, Text = row.T, Chinese = row.C, Source = row.O };
+                if (row == null || row.T == null || row.O < 1 || row.O > Kugou ||
+                    double.IsNaN(row.S) || double.IsInfinity(row.S) ||
+                    (lines.Count > 0 && row.S < lines[lines.Count - 1].Seconds)) return null;
+                var line = new Line { Seconds = row.S, Text = row.T, Chinese = row.C, Reading = row.R, Source = row.O };
                 if (row.W != null && row.W.Length > 0 && row.W.Length % 3 == 0)
                 {
                     line.Words = new Word[row.W.Length / 3];
                     for (int i = 0; i < line.Words.Length; i++)
                         line.Words[i] = new Word { Start = row.W[3 * i], End = row.W[3 * i + 1], Until = (int)row.W[3 * i + 2] };
-                    if (line.Words.Last().Until != line.Text.Length) line.Words = null;
+                    int last = 0;
+                    double start = double.NegativeInfinity;
+                    foreach (var part in line.Words)
+                    {
+                        if (double.IsNaN(part.Start) || double.IsInfinity(part.Start) ||
+                            double.IsNaN(part.End) || double.IsInfinity(part.End) ||
+                            part.Start < start || part.Until <= last || part.Until > line.Text.Length) return null;
+                        start = part.Start;
+                        last = part.Until;
+                    }
+                    if (last != line.Text.Length) return null;
                 }
                 lines.Add(line);
             }
@@ -297,6 +317,8 @@ internal sealed partial class SyncedLyrics
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
         catch (InvalidDataException) { return null; }
+        catch (FormatException) { return null; }
+        catch (OverflowException) { return null; }
         catch (ArgumentException) { return null; }
         catch (InvalidOperationException) { return null; }
     }
@@ -319,7 +341,7 @@ internal sealed partial class SyncedLyrics
                 Format = CacheFormat, Variant = variant, Fetched = fetched.Ticks,
                 Lines = lines.Select(line => new StoredLine
                 {
-                    S = line.Seconds, T = line.Text, C = line.Chinese, O = line.Source,
+                    S = line.Seconds, T = line.Text, C = line.Chinese, R = line.ReadingChecked ? null : line.Reading, O = line.Source,
                     W = line.Words == null ? null : line.Words.SelectMany(w => new[] { w.Start, w.End, w.Until }).ToArray(),
                 }).ToList(),
             };
@@ -341,13 +363,38 @@ internal sealed partial class SyncedLyrics
         catch (InvalidOperationException) { }
     }
 
+    internal static void MaintainCache(string root)
+    {
+        try
+        {
+            var folder = Path.Combine(root, "Cache");
+            if (Directory.Exists(folder)) PruneStored(folder);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     private static void PruneStored(string folder)
     {
-        var files = new DirectoryInfo(folder).GetFiles("*.lyrics.gz");
-        if (files.Length <= CacheLimit) return;
-        foreach (var old in files.OrderBy(f => f.LastWriteTimeUtc).Take(files.Length - CacheLimit))
+        // Never evict an unrelated file that happens to use the same extension.
+        const string suffix = ".lyrics.gz";
+        var files = new DirectoryInfo(folder).GetFiles("*" + suffix)
+            .Where(f => f.Name.Length == 64 + suffix.Length &&
+                f.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) &&
+                f.Name.Take(64).All(Uri.IsHexDigit)).ToArray();
+        long bytes = files.Sum(f => f.Length);
+        int count = files.Length;
+        DateTime cutoff = DateTime.UtcNow - CacheLifetime;
+        foreach (var old in files.OrderBy(f => f.LastWriteTimeUtc))
         {
-            try { old.Delete(); }
+            if (count <= CacheLimit && bytes <= CacheBytes && old.LastWriteTimeUtc >= cutoff) break;
+            try
+            {
+                long size = old.Length;
+                old.Delete();
+                bytes -= size;
+                count--;
+            }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }

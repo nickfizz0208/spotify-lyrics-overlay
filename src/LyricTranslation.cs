@@ -14,6 +14,22 @@ internal sealed partial class SyncedLyrics
         get { return Translation != OriginalOnly && Lines != null && index >= 0 ? Lines[index].Chinese : null; }
     }
 
+    // A sparse translation must not be duplicated onto the next rapid cue.
+    private static int ClosestCue(List<Line> rows, double at)
+    {
+        int i = FindLine(rows, at);
+        if (i + 1 < rows.Count && (i < 0 || rows[i + 1].Seconds - at < at - rows[i].Seconds)) i++;
+        return i;
+    }
+
+    private static int PairedCue(Line row, List<Line> original, List<Line> extras)
+    {
+        int i = ClosestCue(extras, row.Seconds);
+        if (i < 0 || Math.Abs(extras[i].Seconds - row.Seconds) > 0.35) return -1;
+        int back = ClosestCue(original, extras[i].Seconds);
+        return back >= 0 && original[back] == row ? i : -1;
+    }
+
     internal static void AttachTranslations(List<Line> lines, List<Line> translated)
     {
         if (translated == null) return;
@@ -21,10 +37,8 @@ internal sealed partial class SyncedLyrics
         foreach (var line in lines)
         {
             if (line.Text.Length == 0) continue;
-            int i = FindLine(translated, line.Seconds);
-            if (i + 1 < translated.Count && (i < 0 ||
-                translated[i + 1].Seconds - line.Seconds < line.Seconds - translated[i].Seconds)) i++;
-            if (i < 0 || Math.Abs(translated[i].Seconds - line.Seconds) > 0.35) continue;
+            int i = PairedCue(line, lines, translated);
+            if (i < 0) continue;
             var row = translated[i];
             if (row.Text != line.Text && ContainsHan(row.Text) && !ContainsKana(row.Text))
                 line.Chinese = Traditional(row.Text);
@@ -34,7 +48,7 @@ internal sealed partial class SyncedLyrics
     internal static bool ChineseLyrics(List<Line> rows)
     {
         var sung = rows.Where(r => r.Text.Trim().Length > 0).ToList();
-        if (sung.Count == 0) return false;
+        if (sung.Count == 0 || sung.Any(r => ContainsKana(r.Text))) return false;
         int chinese = sung.Count(r => ContainsHan(r.Text) && !ContainsKana(r.Text) && !Regex.IsMatch(r.Text, @"[\uac00-\ud7af]"));
         return chinese * 2 > sung.Count;
     }
@@ -83,10 +97,25 @@ internal sealed partial class SyncedLyrics
 
     // Publish each batch back on the UI thread. Keep both the timing list and current
     // line identity stable so an arriving translation cannot restart the transition.
+    internal static bool FillRepeated(List<Line> rows)
+    {
+        bool changed = false;
+        foreach (var group in rows.Where(x => x.Source > 0 && !string.IsNullOrWhiteSpace(x.Text))
+            .GroupBy(x => x.Text.Trim(), StringComparer.Ordinal))
+        {
+            var known = group.Select(x => x.Chinese).Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct().Take(2).ToArray();
+            if (known.Length != 1) continue;
+            foreach (var line in group)
+                if (string.IsNullOrWhiteSpace(line.Chinese)) { line.Chinese = known[0]; changed = true; }
+        }
+        return changed;
+    }
+
     internal async Task TranslateMissing(List<Line> rows, CancellationToken token,
         Func<string[], CancellationToken, string, string[]> translate)
     {
-        bool japanese = rows.Any(row => ContainsKana(row.Text));
+        bool japanese = (Lines == rows && japaneseSong) || rows.Any(row => ContainsKana(row.Text));
         int start = index < 0 || index >= rows.Count ? 0 : index;
         var pending = rows.Skip(start).Concat(rows.Take(start))
             .Where(x => x.Source != 0 && x.Chinese == null && x.Text.Length > 0 && x.Text.Length <= 300)
@@ -122,7 +151,7 @@ internal sealed partial class SyncedLyrics
                 if (result == null || result.Length != batch.Length) continue;
                 for (int j = 0; j < batch.Length; j++)
                 {
-                    string text = result[j].Trim();
+                    string text = (result[j] ?? "").Trim();
                     if (text == batch[j] || !ContainsHan(text)) continue;
                     foreach (var line in groups[first + j]) line.Chinese = text;
                 }
