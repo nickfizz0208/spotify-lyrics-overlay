@@ -341,6 +341,36 @@ internal static partial class OverlayUpdateTests
 
     private static async Task CheckLanguageBatches()
     {
+        var before = Sample("Before", 10, DateTimeOffset.UtcNow);
+        var queued = Sample("Queued", 0, DateTimeOffset.UtcNow);
+        var replacement = Sample("Replacement", 0, DateTimeOffset.UtcNow);
+        int requests = 0;
+        var preload = new SyncedLyrics((song, ct) =>
+        {
+            requests++;
+            var result = SyncedLyrics.Parse("[00:00]" + song.Title);
+            result[0].RecordingLength = 180;
+            result[0].Source = SyncedLyrics.Lrclib;
+            return result;
+        }, key => null) { Provider = SyncedLyrics.Lrclib };
+        await preload.WarmQueue(before, queued);
+        Assert(!preload.HasLyrics && requests == 1, "queue preparation never publishes to the playing track");
+        await preload.WarmQueue(before, replacement);
+        await preload.ApplyTrack(replacement);
+        Assert(preload.Lines[0].Text == replacement.Title && requests == 2, "queue replacement consumed without new request");
+        var other = Sample("Queued", 0, DateTimeOffset.UtcNow);
+        other.Artist = "Different";
+        Assert(!SyncedLyrics.SameQueueSong(queued, other), "reject another artist with identical title");
+        other.Artist = queued.Artist;
+        other.Player = SyncedLyrics.BrowserPlayer;
+        Assert(!SyncedLyrics.SameQueueSong(queued, other), "do not transfer Spotify preload to browser");
+        Assert(!SyncedLyrics.ValidRecording(preload.Lines, 0) && !SyncedLyrics.ValidRecording(preload.Lines, 185),
+            "reject unknown duration or a different recording");
+        var localFirst = new SyncedLyrics((song, ct) => preload.Lines, key => SyncedLyrics.Parse("[00:00]Imported"))
+            { Provider = SyncedLyrics.Lrclib };
+        await localFirst.WarmQueue(before, queued);
+        await localFirst.ApplyTrack(queued);
+        Assert(localFirst.Lines[0].Text == "Imported", "import takes priority over prepared online lyrics");
         Func<int,double,List<SyncedLyrics.Line>> sample = (source, shift) => Enumerable.Range(0, 8)
             .Select(i => new SyncedLyrics.Line { Source = source, Text = "anchor" + (char)('a'+i), Seconds = 5*i + shift }).ToList();
         var late = sample(1, 0.5);

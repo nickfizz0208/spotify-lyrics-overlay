@@ -139,12 +139,13 @@ internal sealed partial class SyncedLyrics
 
     internal sealed class Line
     {
-        internal double Seconds, AutomaticOffset;
+        internal double Seconds, AutomaticOffset, RecordingLength;
         internal string Text, Chinese, Reading;
         internal bool ReadingChecked;
         internal string ReviewedSource;
         internal int[] ReadingEnds;
         internal Word[] Words;
+        internal Line QueueCopy() { return (Line)MemberwiseClone(); }
         internal int Source;
     }
 
@@ -232,6 +233,7 @@ internal sealed partial class SyncedLyrics
 
     internal void Resync()
     {
+        DropPreload();
         reconnect = true;
         timeline.Resync();
         nextRead = retryAfter = DateTime.MinValue;
@@ -277,7 +279,11 @@ internal sealed partial class SyncedLyrics
         // A notification during the read can invalidate its entire snapshot.
         if (metadataPending) { Refresh(); return; }
         SetVideoPlaying(videoSeen);
-        if (!reconnect) await ApplyTrack(track);
+        if (!reconnect)
+        {
+            await ApplyTrack(track);
+            if (!stopped && latestTrack == track) PollQueue(track);
+        }
     }
 
     internal bool AcceptTimeline(Track track)
@@ -311,6 +317,11 @@ internal sealed partial class SyncedLyrics
             return;
         }
         List<Line> lyrics;
+        if (preloadOwner != null && preloadOwner != track.Key)
+        {
+            CancelWarmup();
+            nextQueueRead = DateTime.MinValue;
+        }
         bool cached = TryGetCachedLyrics(track.Key, DateTime.UtcNow, out lyrics);
         if (activeTrack != track.Key) loadStatus = lyrics == null ? "" : " · 記憶體";
         // Start local I/O before the synchronous title render on a cold switch.
@@ -361,6 +372,11 @@ internal sealed partial class SyncedLyrics
             }, token);
             token.ThrowIfCancellationRequested();
             if (storedVariant > 0) RememberVariant(key, storedVariant);
+            if (lyrics == null && query == track && VariantFor(key) == 0)
+            {
+                lyrics = TakePreload(track);
+                if (lyrics != null) loadStatus = " · 預載 " + timer.ElapsedMilliseconds + " ms";
+            }
             if (lyrics == null)
             {
                 await networkSlots.WaitAsync(token);
@@ -989,6 +1005,7 @@ internal sealed partial class SyncedLyrics
             double score = Math.Min(1, span / Math.Max(1, duration)) * 60 +
                 Math.Min(20, sung.Count) + 20 * TimedShare(lyrics) - delta;
             if (score <= bestScore) continue;
+            foreach (var row in lyrics) row.RecordingLength = match.Record.duration;
             best = lyrics;
             bestScore = score;
             sameAlbum = match.SameAlbum;

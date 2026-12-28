@@ -18,6 +18,9 @@ $eventFacade = Get-ChildItem -LiteralPath $eventRoot -Filter System.Runtime.Inte
     Where-Object DirectoryName -like '*v4.0_4.0.0.0__*' | Select-Object -First 1
 $metadata = Join-Path $env:WINDIR 'System32\WinMetadata'
 $references = @(
+    "/r:$framework\WPF\UIAutomationClient.dll"
+    "/r:$framework\WPF\UIAutomationTypes.dll"
+    "/r:$framework\WPF\WindowsBase.dll"
     "/r:$($facade.FullName)"
     "/r:$($eventFacade.FullName)"
     "/r:$framework\System.Runtime.WindowsRuntime.dll"
@@ -54,6 +57,7 @@ using System.Reflection;
         'src\LyricsFrame.cs'
         'src\CaptionStyle.cs'
         'src\LyricQuality.cs'
+        'src\QueuePreload.cs'
         'src\OverlayOptions.cs'
         'src\InkDialog.cs'
         'src\SyncedLyrics.cs'

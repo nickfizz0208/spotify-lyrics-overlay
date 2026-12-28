@@ -331,7 +331,12 @@ internal sealed partial class SyncedLyrics
                 if (preview != null && (track.Length <= 0 || lines.Last().Seconds <= track.Length + 3))
                     preview(lines);
             });
-            if (rows != null && (track.Length <= 0 || rows.Last().Seconds <= track.Length + 3)) return rows;
+            if (rows != null && (track.Length <= 0 || rows.Last().Seconds <= track.Length + 3))
+            {
+                double length = Duration(source, song);
+                foreach (var row in rows) row.RecordingLength = length;
+                return rows;
+            }
         }
         return null;
     }

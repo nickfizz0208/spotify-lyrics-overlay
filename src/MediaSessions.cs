@@ -214,6 +214,7 @@ internal sealed partial class SyncedLyrics
         {
             Watch(null);
             stopped = true;
+            DropPreload();
             mediaContext = null;
             MediaWake = null;
         }
