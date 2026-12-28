@@ -141,6 +141,7 @@ internal sealed partial class SyncedLyrics
         internal string Text, Chinese, Reading;
         internal bool ReadingChecked;
         internal string ReviewedSource;
+        internal int[] ReadingEnds;
         internal Word[] Words;
         internal int Source;
     }
@@ -615,6 +616,7 @@ internal sealed partial class SyncedLyrics
                     }
                     if ((current.Reading == null || current.ReadingChecked) && other.Reading != null && !other.ReadingChecked)
                     {
+                        current.ReadingEnds = null;
                         current.Reading = other.Reading;
                         current.ReadingChecked = false;
                         redraw = true;
@@ -659,7 +661,14 @@ internal sealed partial class SyncedLyrics
     {
         try
         {
-            for (int i = 0; i < 100 && result.Status == AsyncStatus.Started; i++) Thread.Sleep(10);
+            if (result.Status == AsyncStatus.Started)
+            {
+                // Complete as soon as GSMTC responds. The callback can safely arrive
+                // after timeout because it owns no disposable wait handle.
+                var ready = new TaskCompletionSource<bool>();
+                result.Completed = delegate { ready.TrySetResult(true); };
+                ready.Task.Wait(1000);
+            }
             if (result.Status == AsyncStatus.Error) throw result.ErrorCode;
             if (result.Status != AsyncStatus.Completed) throw new TimeoutException();
             return result.GetResults();

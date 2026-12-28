@@ -72,7 +72,7 @@ internal static class LyricsFrame
             Rectangle shadow = previous == null ? area : Rectangle.Union(area, oldArea);
             shadow.Inflate(6, 6);
             AddShadow(pixels, size, Rectangle.Intersect(shadow, new Rectangle(Point.Empty, size)), deeperShadow, scaledCapture, tint,
-                style, PlateBounds(mask, area), area, textOpacity);
+                style, PlateBounds(mask, area), area, textOpacity, previous == null ? 0 : progress);
         }, layer);
     }
 
@@ -217,6 +217,26 @@ internal static class LyricsFrame
         return (int)(255 * Math.Max(0, Math.Min(1, radius + 1 - Math.Sqrt(dx * dx + dy * dy))));
     }
 
+    // Two cycles along the top edge. Only the edge pixels need a wave sample.
+    // Identical end phases avoid a jump when the compositor goes idle.
+    private static readonly byte[] WaveTable = MakeWave();
+    private static byte[] MakeWave()
+    {
+        var table = new byte[256];
+        for (int i = 0; i < table.Length; i++)
+            table[i] = (byte)Math.Round(127.5 + 127.5 * Math.Sin(i * Math.PI / 128));
+        return table;
+    }
+
+    internal static int WaveCoverage(Rectangle plate, int x, int y, int phase)
+    {
+        int height = Math.Min(5, plate.Height / 8);
+        int dy = y - plate.Top;
+        if (dy >= height || height == 0) return 255;
+        int sample = ((x - plate.Left) * 512 / plate.Width - phase) & 255;
+        return Math.Max(0, Math.Min(255, (dy + 1) * 255 - height * WaveTable[sample]));
+    }
+
     // Scale premultiplied RGB along with alpha before placing the background underneath.
     private static uint Attenuate(uint pixel, uint percent)
     {
@@ -226,12 +246,13 @@ internal static class LyricsFrame
     }
 
     private static unsafe void AddShadow(IntPtr pixels, Size surface, Rectangle area, bool deeper, bool sharpen,
-        int tint, CaptionStyle style, Rectangle plate, Rectangle frame, int textOpacity)
+        int tint, CaptionStyle style, Rectangle plate, Rectangle frame, int textOpacity, float progress = 0)
     {
         CaptionInk ink = style == null ? new CaptionInk(tint) : style.Text;
         bool shadowEnabled = style == null || !style.HideShadow;
         bool stroke = style != null && style.Stroke;
         bool back = style != null && style.Background && !plate.IsEmpty;
+        int phase = (int)(256 * progress * progress * (3 - 2 * progress));
         if (textOpacity == 100 && !shadowEnabled && !stroke && !back && ink.Left == 0xffffff && ink.Right == ink.Left) return;
         int width = area.Width, height = area.Height;
         if (width < 7 || height < 7) return;
@@ -350,6 +371,8 @@ internal static class LyricsFrame
                 if (back && plate.Contains(px, py))
                 {
                     int coverage = style.Rounded ? CornerAlpha(plate, px, py) : 255;
+                    if (style.Wave && py - plate.Top < 5)
+                        coverage = Math.Min(coverage, WaveCoverage(plate, px, py, phase));
                     text = Under(text, style.Back.At(px, plate), coverage * style.BackOpacity / 100);
                 }
                 row[x] = text;

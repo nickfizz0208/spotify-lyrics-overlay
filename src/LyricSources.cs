@@ -517,13 +517,13 @@ internal sealed partial class SyncedLyrics
                         int first = Task.WaitAny(new Task[] { jobs[Kugou], other, quick }, ct);
                         // Hedge only after a slot is free and both primary sources are slow.
                         if (first == 2 && quick.Status == TaskStatus.RanToCompletion && quick.Result == null &&
-                            Task.WaitAny(new Task[] { jobs[Kugou], other }, 140, ct) == -1)
+                            Task.WaitAny(new Task[] { jobs[Kugou], other }, 90, ct) == -1)
                             jobs[QQMusic] = start(QQMusic);
                         else if (first == 2) Task.WaitAny(new Task[] { jobs[Kugou], other }, ct);
                         // A Kugou miss also frees a slot. Allow NetEase a short head start.
                         if (!jobs.ContainsKey(QQMusic) && jobs[Kugou].Status == TaskStatus.RanToCompletion &&
                             jobs[Kugou].Result == null && !other.IsCompleted &&
-                            Task.WaitAny(new Task[] { other }, 140, ct) == -1)
+                            Task.WaitAny(new Task[] { other }, 90, ct) == -1)
                             jobs[QQMusic] = start(QQMusic);
                         if (!jobs.ContainsKey(QQMusic) && !jobs[Kugou].IsCompleted && (other.Status != TaskStatus.RanToCompletion ||
                             other.Result == null || !Preferred(other.Result, translation)))

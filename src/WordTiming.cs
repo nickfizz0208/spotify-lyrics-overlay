@@ -217,6 +217,7 @@ internal sealed partial class SyncedLyrics
             if (translations && row.Chinese == null) row.Chinese = other.Chinese;
             if ((row.Reading == null || row.ReadingChecked) && other.Reading != null && !other.ReadingChecked)
             {
+                row.ReadingEnds = null;
                 row.Reading = other.Reading;
                 row.ReadingChecked = false;
             }

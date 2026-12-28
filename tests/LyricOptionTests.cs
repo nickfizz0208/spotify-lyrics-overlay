@@ -513,6 +513,35 @@ internal static partial class OverlayUpdateTests
             Romanization.Review("未知", "HTTPS://invalid", null) == null, "reading confidence and invalid cache entries");
         Assert(Romanization.ConvertLine("강아지 희망 앉고 싫니", false) == "gangaji himang ankko silli" &&
             Romanization.ConvertLine("사랑하고있어", false) == "saranghago isseo", "Korean complex finals, vowels and auxiliary spacing");
+        var readings = new Dictionary<string,string> {
+            {"君の声","kimi no koe"}, {"今日も","kyou mo"}, {"雨が降った","ame ga futta"},
+            {"学校へ行った","gakkou e itta"}, {"電車で行く","densha de iku"}, {"きゃっと","kyatto"},
+            {"국물","gungmul"}, {"꽃이","kkochi"}, {"같이","gachi"}, {"좋아","joa"},
+            {"설날","seollal"}, {"밟다","baptta"}, {"넓다","neoltta"}, {"한국말","hangungmal"}
+        };
+        foreach (var entry in readings)
+        {
+            string value = Romanization.ConvertLine(entry.Key, true);
+            var ends = Romanization.Align(entry.Key, value);
+            Assert(value == entry.Value && ends != null && ends[entry.Key.Length] == value.Length,
+                "reading and verified end boundary " + entry.Key);
+        }
+        Assert(Romanization.Align("학교", "different") == null &&
+            Romanization.Align("きゃっと", "kyatto")[2] == 3, "no fabricated boundary for unmatched or contracted syllables");
+        var korean = SyncedLyrics.Parse("[00:00]<00:00>강<00:01>아<00:03>지<00:05>")[0];
+        korean.Reading = "gangaji";
+        korean.ReadingEnds = Romanization.Align(korean.Text, korean.Reading);
+        var mapped = KaraokeMask.ReadingWords(korean, korean.Words, korean.Reading);
+        Assert(mapped.Length == 3 && mapped[0].Until == 4 && mapped[1].Until == 5 &&
+            mapped[1].Start == 1 && mapped[1].End == 3 && korean.Words[0].Until == 1,
+            "Korean liaison maps to reading width and exact source times without mutating original");
+        var compound = SyncedLyrics.Parse("[00:00]<00:00>今<00:01>日<00:02>も<00:03>")[0];
+        compound.Reading = "kyou mo";
+        compound.ReadingEnds = Romanization.Align(compound.Text, compound.Reading);
+        var groups = KaraokeMask.ReadingWords(compound, compound.Words, compound.Reading);
+        Assert(groups.Length == 2 && groups[0].Until == 4 && groups[0].Start == 0 && groups[0].End == 2 &&
+            KaraokeMask.ReadingWords(compound, compound.Words, "stale") == null,
+            "group indivisible Japanese compound and invalidate stale mapping");
         var heldBeat = KaraokeMask.Estimate(SyncedLyrics.Parse("[00:00]きっと…ね！")[0], 4);
         Assert(heldBeat[1].End - heldBeat[1].Start < heldBeat[0].End &&
             heldBeat[2].End < heldBeat[3].Start && Math.Abs(heldBeat[3].End - 4) < 0.001,

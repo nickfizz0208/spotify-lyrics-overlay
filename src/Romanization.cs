@@ -17,7 +17,7 @@ internal static class Romanization
     private static readonly int[] Remain = { 0,0,0,1,0,4,4,0,0,8,8,8,8,8,8,8,0,0,17,0,0,21,0,0,0,0,0,0 };
     private static bool Hangul(char c) { return c >= '가' && c <= '힣'; }
 
-    private static string Korean(string text)
+    private static string Korean(string text, Action<string> emit = null)
     {
         // Keep normal Korean spacing. Recover common joins in unspaced cues.
         text = Regex.Replace(text, "(?<![가-힣])(나는|너는|내가|네가|우리의|너를|나를|오늘은|지금은)(?=[가-힣]{2})", "$1 ");
@@ -34,6 +34,7 @@ internal static class Romanization
         for (int i = 0; i < text.Length; i++)
         {
             if (!Hangul(text[i])) { result.Append(text[i]); carry = -1; continue; }
+            int begin = result.Length;
             int syllable = text[i] - '가', onset = carry < 0 ? syllable / 588 : carry;
             int vowel = syllable / 28 % 21, tail = syllable % 28;
             carry = -1;
@@ -41,6 +42,8 @@ internal static class Romanization
             if (tail != 0 && i + 1 < text.Length && Hangul(text[i+1]))
             {
                 int following = text[i+1] - '가', next = following / 588;
+                if (tail == 11 && next != 11 &&
+                    (text[i] == '밟' || text[i] == '넓' && "죽둥적".IndexOf(text[i+1]) >= 0)) end = "p";
                 if (next == 11)
                 {
                     // ㄳ, ㄽ and ㅄ release a tense s before a vowel.
@@ -52,7 +55,7 @@ internal static class Romanization
                         carry = tail == 7 ? 12 : 14;
                 }
                 else if (tail == 15 && next == 2) { end = "l"; carry = 19; }
-                else if ((tail == 5 || tail == 10) && (next == 0 || next == 3 || next == 9 || next == 12))
+                else if ((tail == 5 || tail == 10 || tail == 11 || tail == 13) && (next == 0 || next == 3 || next == 9 || next == 12))
                     carry = next + 1;
                 else if (tail == 9 && next == 0) { end = "l"; carry = 1; }
                 else if (tail == 5 && next == 18) { end = "n"; carry = 14; }
@@ -101,6 +104,7 @@ internal static class Romanization
                 (i+1 == text.Length || !Hangul(text[i+1]))) result.Append("e");
             else result.Append(Vowel[vowel]);
             if (end != "_") result.Append(end);
+            if (emit != null) emit(result.ToString(begin, result.Length - begin));
         }
         return result.ToString();
     }
@@ -369,6 +373,78 @@ internal static class Romanization
         return offline != null && offline.Replace(" ", "") == local.Replace(" ", "");
     }
 
+    // Exclusive UTF-16 ends in each script. Only accept a complete match,
+    // allowing spaces and punctuation to differ between catalogue and local text.
+    internal static int[] Align(string text, string reading)
+    {
+        if (string.IsNullOrEmpty(reading) || text.Length > 512 || reading.Length > 1024 ||
+            !Regex.IsMatch(text, "[ぁ-ヺ一-鿿가-힣]")) return null;
+        int[] ends = new int[text.Length+1];
+        int pos = 0;
+        bool valid = true;
+        Action<int,string> consume = (end, sound) =>
+        {
+            foreach (char c in sound)
+            {
+                if (!char.IsLetterOrDigit(c)) continue;
+                while (pos < reading.Length && !char.IsLetterOrDigit(reading[pos])) pos++;
+                if (pos == reading.Length || char.ToLowerInvariant(c) != char.ToLowerInvariant(reading[pos++]))
+                { valid = false; return; }
+            }
+            ends[end] = pos;
+        };
+        foreach (Match m in Regex.Matches(text, "[가-힣]+|[一-鿿々ぁ-ヺー]+|[A-Za-z0-9]+"))
+        {
+            if (Hangul(m.Value[0]))
+            {
+                int i = m.Index;
+                Korean(m.Value, value => consume(++i, value));
+            }
+            else if (Regex.IsMatch(m.Value, "^[A-Za-z0-9]")) consume(m.Index+m.Length, m.Value);
+            else if (Han(m.Value) || Regex.IsMatch(m.Value, "[はへ]"))
+            {
+                // Keep compounds intact when there is no reliable kanji split.
+                int prev = 0;
+                bool stop = false;
+                if (JapaneseAnalyzer.Read(m.Value, (end, kana) =>
+                {
+                    string value = ReadKana((stop ? "ッ" : "") + kana);
+                    stop = kana.EndsWith("ッ", StringComparison.Ordinal);
+                    // A kana ending can take its own timestamp even when the
+                    // analyzer groups it with an inflected kanji stem.
+                    int suffix = end;
+                    while (suffix > prev + 1 && m.Value[suffix-1] >= 'ぁ' && m.Value[suffix-1] <= 'ん' &&
+                        "っゃゅょぁぃぅぇぉ".IndexOf(m.Value[suffix-1]) < 0) suffix--;
+                    string ending = ReadKana(m.Value.Substring(suffix, end-suffix));
+                    if (ending.Length > 0 && value.Length > ending.Length && value.EndsWith(ending, StringComparison.Ordinal))
+                    {
+                        consume(m.Index+suffix, value.Substring(0, value.Length-ending.Length));
+                        for (int j = suffix; j < end; j++) consume(m.Index+j+1, ReadKana(m.Value[j].ToString()));
+                    }
+                    else consume(m.Index+end, value);
+                    prev = end;
+                }) == null) return null;
+            }
+            else
+            {
+                // Prefixes include gemination, moraic n and long vowel context.
+                string all = ReadKana(m.Value);
+                int used = 0;
+                foreach (Match mora in Regex.Matches(m.Value, "[ぁ-ヺー][ゃゅょぁぃぅぇぉャュョァィゥェォ]?"))
+                {
+                    int n = mora.Index + mora.Length;
+                    string prefix = ReadKana(m.Value.Substring(0, n));
+                    if (prefix.Length <= used || !all.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                    consume(m.Index+n, prefix.Substring(used));
+                    used = prefix.Length;
+                }
+            }
+            if (!valid) return null;
+        }
+        while (pos < reading.Length && !char.IsLetterOrDigit(reading[pos])) pos++;
+        return pos == reading.Length ? ends : null;
+    }
+
     private static string ComparisonKey(string reading)
     {
         string normalized = reading.ToLowerInvariant().Replace("ō", "ou").Replace("ū", "uu")
@@ -434,6 +510,7 @@ internal sealed partial class SyncedLyrics
     internal bool Romanize;
     private bool japaneseSong;
     private string readingText, readingSource, displayReading;
+    internal int[] CurrentReadingEnds { get { return Romanize && HasPreviewLine ? Lines[index].ReadingEnds : null; } }
     internal string CurrentReading
     {
         get
@@ -465,12 +542,16 @@ internal sealed partial class SyncedLyrics
         return worker;
     });
 
-    private static Task<string> BackgroundReading(string text, bool japanese, string supplied)
+    private static Task<Tuple<string,int[]>> BackgroundReading(string text, bool japanese, string supplied)
     {
-        var completion = new TaskCompletionSource<string>();
+        var completion = new TaskCompletionSource<Tuple<string,int[]>>();
         if (!readingThread.Value.IsAlive || !readingQueue.TryAdd(() =>
         {
-            try { completion.SetResult(Romanization.Review(text, supplied, Romanization.ConvertLine(text, japanese))); }
+            try
+            {
+                string reading = Romanization.Review(text, supplied, Romanization.ConvertLine(text, japanese));
+                completion.SetResult(Tuple.Create(reading, Romanization.Align(text, reading)));
+            }
             catch (Exception e) { completion.SetException(e); }
         })) return null;
         return completion.Task;
@@ -499,8 +580,10 @@ internal sealed partial class SyncedLyrics
                 row.ReadingChecked = supplied == null;
                 try
                 {
-                    var generated = await pending;
+                    var result = await pending;
+                    string generated = result.Item1;
                     if (row.Reading != supplied) continue;
+                    row.ReadingEnds = result.Item2;
                     row.Reading = generated;
                     row.ReadingChecked = supplied == null || supplied != generated;
                     row.ReviewedSource = generated;
@@ -510,7 +593,7 @@ internal sealed partial class SyncedLyrics
                     row.ReviewedSource = supplied;
                     System.Diagnostics.Debug.WriteLine(e.GetType().Name);
                 }
-                if (!stopped && Romanize && Lines == rows && index == i && supplied != row.Reading && row.Reading != null && Changed != null)
+                if (!stopped && Romanize && Lines == rows && index == i && (supplied != row.Reading || row.ReadingEnds != null) && Changed != null)
                     Changed();
             }
         }

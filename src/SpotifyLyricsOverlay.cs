@@ -121,6 +121,7 @@ internal sealed class Overlay : Form
     private object shownSyncedTrack;
     private string shownTitle, shownArtist;
     private string shownTranslation, shownReading;
+    private int[] shownReadingEnds;
     private SyncedLyrics.Word[] shownWords;
     internal TrayMenu MenuView { get { return menu; } }
     private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
@@ -207,8 +208,8 @@ internal sealed class Overlay : Form
             value => Caption.Stroke = value == 1));
         menu.Appearance.Add(AppearanceMenu("背景底色", new[] { "關閉", "開啟" }, Caption.Background ? 1 : 0,
             value => Caption.Background = value == 1));
-        menu.Appearance.Add(AppearanceMenu("底色形狀", new[] { "直角矩形", "圓角矩形" }, Caption.Rounded ? 1 : 0,
-            value => Caption.Rounded = value == 1));
+        menu.Appearance.Add(AppearanceMenu("底色形狀", new[] { "直角矩形", "圓角矩形", "水波" }, Caption.Wave ? 2 : Caption.Rounded ? 1 : 0,
+            value => { Caption.Rounded = value != 0; Caption.Wave = value == 2; }));
         AddOpacity("底色透明度", backOpacity, value => backOpacity = value);
         AddOpacity("歌詞透明度", textOpacity, value => textOpacity = value);
         rowsMenu = AppearanceMenu("歌詞行數", new[] { "單行", "三行", "五行" },
@@ -424,6 +425,7 @@ internal sealed class Overlay : Form
                 Caption.Stroke = object.Equals(key.GetValue("CaptionStroke"), 1);
                 Caption.Background = object.Equals(key.GetValue("CaptionBackground"), 1);
                 Caption.Rounded = object.Equals(key.GetValue("CaptionRounded"), 1);
+                Caption.Wave = Caption.Rounded && object.Equals(key.GetValue("CaptionWave"), 1);
                 Caption.Back = CaptionInk.Read(key, "CaptionBack", Caption.Back);
                 Caption.Outline = CaptionInk.Read(key, "CaptionOutline", Caption.Outline);
                 CustomText = CaptionInk.Read(key, "CustomText", CustomText);
@@ -520,6 +522,7 @@ internal sealed class Overlay : Form
                 key.SetValue("CaptionStroke", Caption.Stroke ? 1 : 0);
                 key.SetValue("CaptionBackground", Caption.Background ? 1 : 0);
                 key.SetValue("CaptionRounded", Caption.Rounded ? 1 : 0);
+                key.SetValue("CaptionWave", Caption.Wave ? 1 : 0);
                 key.SetValue("CaptionBack", Caption.Back.ToString());
                 key.SetValue("CaptionOutline", Caption.Outline.ToString());
                 key.SetValue("CustomText", CustomText.ToString());
@@ -902,7 +905,8 @@ internal sealed class Overlay : Form
         {
             // Media reads remain throttled independently. Reuse the glyphs
             // and only present a new surface when the highlight has actually moved.
-            if (syncedLyrics.AdvanceHighlight(shownFrame, now) && !animation.Enabled) DrawFrame();
+            // Active transitions already sample the playback clock on compositor ticks.
+            if (!animation.Enabled && syncedLyrics.AdvanceHighlight(shownFrame, now)) DrawFrame();
             if (!((KaraokeMask)shownFrame.Tag).Complete)
             {
                 delay = Math.Min(delay, syncedLyrics.HighlightDelay((KaraokeMask)shownFrame.Tag, now, Shortcuts.GameMode));
@@ -959,7 +963,7 @@ internal sealed class Overlay : Form
         int line = syncedLyrics.Suppressed ? SyncedLyrics.Hidden : syncedLyrics.LineIndex;
         int dots = syncedLyrics.Suppressed ? 0 : syncedLyrics.Countdown;
         if (shownDots == dots && !changedTrack && line == shownSyncedLine && shownTranslation == syncedLyrics.CurrentTranslation &&
-            shownReading == syncedLyrics.CurrentReading &&
+            shownReading == syncedLyrics.CurrentReading && shownReadingEnds == syncedLyrics.CurrentReadingEnds &&
             shownWords == syncedLyrics.CurrentWords)
         {
             if (retryFrame) DrawFrame();
@@ -979,6 +983,7 @@ internal sealed class Overlay : Form
         shownSyncedLine = line;
         shownTranslation = syncedLyrics.CurrentTranslation;
         shownReading = syncedLyrics.CurrentReading;
+        shownReadingEnds = syncedLyrics.CurrentReadingEnds;
         shownWords = syncedLyrics.CurrentWords;
         Bitmap frame = line == SyncedLyrics.Hidden && dots == 0 ? null : syncedLyrics.Render(ClientSize, TextScales[textSize]);
         if (refreshDuringSlide && frame != null)
@@ -1084,6 +1089,8 @@ internal sealed class Overlay : Form
         if (!Visible || (!hasFrame && shownFrame == null)) return;
         float scale = TextScales[textSize];
         Bitmap visibleFrame = opacity == 0 ? null : shownFrame;
+        if (previousFrame != null && visibleFrame != null && fadeTarget != 0 && visibleFrame.Tag is KaraokeMask)
+            syncedLyrics.AdvanceHighlight(visibleFrame, DateTimeOffset.UtcNow);
         // Only the animation fade applies to the complete composited surface.
         retryFrame = !LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
             scale, shadowStyle == 1, true, opacity, syncedLyrics.Centered, 0xffffff, CurrentStyle(), TextOpacities[textOpacity], layer);

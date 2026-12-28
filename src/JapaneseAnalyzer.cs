@@ -62,7 +62,7 @@ internal sealed class JapaneseAnalyzer
         internal Path Previous;
     }
 
-    private string Analyze(string text)
+    private string Analyze(string text, Action<int,string> token)
     {
         var paths = new List<Path>[text.Length + 1];
         paths[0] = new List<Path> { new Path() };
@@ -102,17 +102,21 @@ internal sealed class JapaneseAnalyzer
         var stack = new Stack<int>();
         for (; tail.Previous != null; tail = tail.Previous) stack.Push(tail.Entry);
         var result = new StringBuilder();
+        int offset = 0;
         foreach (int at in stack)
         {
             if (result.Length > 0 && data[at+6] == 0 && result[result.Length-1] != 'ッ') result.Append(' ');
-            result.Append(Encoding.Unicode.GetString(data, at+9+data[at+7]*2, data[at+8]*2));
+            string kana = Encoding.Unicode.GetString(data, at+9+data[at+7]*2, data[at+8]*2);
+            result.Append(kana);
+            offset += data[at+7];
+            if (token != null) token(offset, kana);
         }
         return Romanization.ReadKana(result.ToString());
     }
 
-    internal static string Read(string text)
+    internal static string Read(string text, Action<int,string> token = null)
     {
         if (text.Length == 0 || text.Length > 256) return null;
-        return lexicon.Value.Analyze(text);
+        return lexicon.Value.Analyze(text, token);
     }
 }

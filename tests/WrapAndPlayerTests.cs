@@ -840,6 +840,10 @@ internal static partial class OverlayUpdateTests
                 }
             style.BackOpacity = 100;
             style.Rounded = true;
+            var wave = new Rectangle(0, 0, 128, 40);
+            Assert(LyricsFrame.WaveCoverage(wave, 16, 1, 0) != LyricsFrame.WaveCoverage(wave, 16, 1, 128) &&
+                LyricsFrame.WaveCoverage(wave, 16, 1, 0) == LyricsFrame.WaveCoverage(wave, 16, 1, 256) &&
+                LyricsFrame.WaveCoverage(wave, 16, 6, 0) == 255, "wave loops at the transition boundary and preserves the interior");
             using (var rounded = compose())
                 Assert(rounded.GetPixel(14, 42).G > 200 && rounded.GetPixel(20, 50).G == 0, "rounded corner is optional");
             style.Background = false;

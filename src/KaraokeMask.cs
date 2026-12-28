@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Drawing.Imaging;
 using System.Text.RegularExpressions;
 using System.Collections.Generic;
@@ -87,17 +88,43 @@ internal sealed class KaraokeMask
         mask.Advance(frame, position);
     }
 
-    // Reading text has its own wrap widths, but follows the same timed fraction.
+    // Convert source word boundaries to verified reading boundaries. Multiple
+    // timed characters in a compound share its start/end when no finer split exists.
+    internal static SyncedLyrics.Word[] ReadingWords(SyncedLyrics.Line line, SyncedLyrics.Word[] timing, string reading)
+    {
+        int[] ends = line.ReadingEnds;
+        if (timing == null || timing.Length < 2 || ends == null || ends.Length != line.Text.Length+1 ||
+            reading != line.Reading) return null;
+        var mapped = new List<SyncedLyrics.Word>();
+        int start = 0, previous = 0;
+        for (int i = 0; i < timing.Length; i++)
+        {
+            int n = timing[i].Until;
+            if (n <= 0 || n >= ends.Length) return null;
+            while (n > 0 && !char.IsLetterOrDigit(line.Text[n-1]) && line.Text[n-1] != 'ー') n--;
+            int at = ends[n];
+            if (at == 0) continue;
+            if (at <= previous || at > reading.Length) return null;
+            mapped.Add(new SyncedLyrics.Word { Start = timing[start].Start, End = timing[i].End, Until = at });
+            start = i+1;
+            previous = at;
+        }
+        if (start != timing.Length || mapped.Count < 2 || reading.Substring(previous).Any(char.IsLetterOrDigit))
+            return null;
+        return mapped.ToArray();
+    }
     internal void AttachReading(Bitmap frame, Rectangle[] areas, string text, int[] breaks,
         Graphics measure, Font font, double position, int rgb)
     {
         if (areas.Length == 0) return;
         float[] starts = RowStarts(text, breaks, areas.Length, measure, font);
         if (starts == null) return;
-        var layer = new KaraokeMask(areas, starts, Line, end, null, null) { color = rgb };
+        var mapped = ReadingWords(Line, parts, text);
+        float[] stops = mapped == null ? null : MeasureStops(new SyncedLyrics.Line { Text = text }, end, measure, font, mapped);
+        var layer = new KaraokeMask(areas, starts, Line, end, stops, mapped) { color = rgb };
         if (!layer.Capture(frame)) return;
         readingMask = layer;
-        layer.Sweep(frame, Fraction(position));
+        layer.Sweep(frame, stops == null ? Fraction(position) : layer.Fraction(position));
     }
 
     private static StringFormat Typographic()
@@ -280,7 +307,7 @@ internal sealed class KaraokeMask
     {
         double progress = Fraction(position);
         bool updated = Sweep(frame, progress);
-        if (readingMask != null) updated |= readingMask.Sweep(frame, progress);
+        if (readingMask != null) updated |= readingMask.Sweep(frame, readingMask.advances == null ? progress : readingMask.Fraction(position));
         return updated;
     }
 
