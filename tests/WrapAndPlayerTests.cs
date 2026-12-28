@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -427,6 +428,35 @@ internal static partial class OverlayUpdateTests
             Assert(frame.Tag is KaraokeMask, "real word timing still sweeps by default");
     }
 
+    private static async Task MeasureSlide(Overlay overlay, SyncedLyrics source)
+    {
+        AppDomain.MonitoringIsEnabled = true;
+        var intervals = new System.Collections.Generic.List<double>(256);
+        var draws = new System.Collections.Generic.List<double>(256);
+        long last = 0, bytes = 0;
+        double ms = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        overlay.FrameSample = (start, duration, allocation) =>
+        {
+            if (last != 0) intervals.Add((start - last) * ms);
+            last = start;
+            draws.Add(duration * ms);
+            bytes += allocation;
+        };
+        for (int i = 0; i < 6; i++)
+        {
+            last = 0;
+            await source.ApplyTrack(Sample("Video", i % 2 == 0 ? 31 : 1, DateTimeOffset.UtcNow, 60));
+            await Task.Delay(420);
+        }
+        overlay.FrameSample = null;
+        intervals.Sort();
+        draws.Sort();
+        Assert(intervals.Count > 0, "measured adjacent line transitions");
+        Console.WriteLine("Slide n={0} interval p50/p95={1:F2}/{2:F2} ms draw p50/p95={3:F2}/{4:F2} ms domain bytes/frame={5}",
+            draws.Count, intervals[intervals.Count/2], intervals[intervals.Count*95/100],
+            draws[draws.Count/2], draws[draws.Count*95/100], bytes/draws.Count);
+    }
+
     private static void CheckVideoHiding()
     {
         const string app = "Chrome._crx_cinhimbnkkghhklpknlkffjgod";
@@ -447,6 +477,7 @@ internal static partial class OverlayUpdateTests
                 {
                     await source.ApplyTrack(Sample("Video", 1, DateTimeOffset.UtcNow, 60));
                     await WaitForFrame(overlay, true, "show lyrics before a video starts");
+                    await MeasureSlide(overlay, source);
                     source.SetVideoPlaying(true);
                     await WaitForFrame(overlay, true, "keep the lyrics while the setting is off");
                     source.HideDuringVideo = true;

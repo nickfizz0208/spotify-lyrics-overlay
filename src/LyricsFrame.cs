@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Runtime.CompilerServices;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -6,6 +6,8 @@ using System.Drawing.Imaging;
 
 internal static class LyricsFrame
 {
+    [ThreadStatic] private static PointF[] slotCorners;
+    [ThreadStatic] private static ColorMatrix slotOpacity;
     [ThreadStatic] private static byte[] shadowSource, shadowHorizontal;
 
     // Bitmap.Tag belongs to the optional KTV mask. Keep the measured slot with
@@ -40,7 +42,7 @@ internal static class LyricsFrame
 
     internal static bool Present(IntPtr window, Size size, Bitmap mask, Bitmap previous = null, float progress = 1,
         int direction = 1, float textScale = 1, bool deeperShadow = false, bool nativeText = false, byte opacity = 255,
-        bool centered = true, int tint = 0xFFFFFF, CaptionStyle style = null, int textOpacity = 100)
+        bool centered = true, int tint = 0xFFFFFF, CaptionStyle style = null, int textOpacity = 100, Layer layer = null)
     {
         Rectangle area = mask == null ? Rectangle.Empty : Fit(size, mask, textScale, nativeText, centered);
         Rectangle oldArea = previous == null ? Rectangle.Empty : Fit(size, previous, textScale, nativeText, centered);
@@ -65,7 +67,7 @@ internal static class LyricsFrame
             shadow.Inflate(6, 6);
             AddShadow(pixels, size, Rectangle.Intersect(shadow, new Rectangle(Point.Empty, size)), deeperShadow, scaledCapture, tint,
                 style, PlateBounds(mask, area), area, textOpacity);
-        });
+        }, layer);
     }
 
     // A still image of the overlay for previews: same fit, shadow, colour and opacity.
@@ -100,25 +102,39 @@ internal static class LyricsFrame
 
     // The overlay and the placement guide both use per-pixel alpha. Only text needs a shadow pass.
     internal static bool PresentLayer(IntPtr window, Size size, byte opacity, Action<Graphics> paint,
-        Action<IntPtr> finish = null)
+        Action<IntPtr> finish = null, Layer layer = null)
     {
-        IntPtr dc = Native.CreateCompatibleDC(IntPtr.Zero);
-        if (dc == IntPtr.Zero) return false;
-        IntPtr dib = IntPtr.Zero;
-        IntPtr oldSelection = IntPtr.Zero;
-        try
+        if (layer != null) return layer.Draw(window, size, opacity, paint, finish);
+        using (var temporary = new Layer()) return temporary.Draw(window, size, opacity, paint, finish);
+    }
+
+    internal sealed class Layer : IDisposable
+    {
+        private IntPtr dc, dib, oldSelection, pixels;
+        private Bitmap surface;
+
+        private bool Resize(Size size)
         {
+            if (surface != null && surface.Size == size) return true;
+            Dispose();
+            dc = Native.CreateCompatibleDC(IntPtr.Zero);
+            if (dc == IntPtr.Zero) return false;
             var header = new Native.BitmapHeader
             {
                 Size = 40, Width = size.Width, Height = -size.Height, Planes = 1, BitsPerPixel = 32,
             };
-            IntPtr pixels;
             dib = Native.CreateDIBSection(dc, ref header, 0, out pixels, IntPtr.Zero, 0);
             if (dib == IntPtr.Zero) return false;
             oldSelection = Native.SelectObject(dc, dib);
             if (oldSelection == IntPtr.Zero || oldSelection == new IntPtr(-1)) return false;
 
-            using (var surface = new Bitmap(size.Width, size.Height, size.Width * 4, PixelFormat.Format32bppPArgb, pixels))
+            surface = new Bitmap(size.Width, size.Height, size.Width * 4, PixelFormat.Format32bppPArgb, pixels);
+            return true;
+        }
+
+        internal bool Draw(IntPtr window, Size size, byte opacity, Action<Graphics> paint, Action<IntPtr> finish)
+        {
+            if (!Resize(size)) { Dispose(); return false; }
             using (var graphics = Graphics.FromImage(surface))
             {
                 graphics.CompositingMode = CompositingMode.SourceCopy;
@@ -132,11 +148,14 @@ internal static class LyricsFrame
             const uint perPixelAlpha = 2;
             return Native.UpdateLayeredWindow(window, IntPtr.Zero, IntPtr.Zero, ref size, dc, ref origin, 0, ref blend, perPixelAlpha);
         }
-        finally
+        public void Dispose()
         {
+            if (surface != null) surface.Dispose();
+            surface = null;
             if (oldSelection != IntPtr.Zero && oldSelection != new IntPtr(-1)) Native.SelectObject(dc, oldSelection);
             if (dib != IntPtr.Zero) Native.DeleteObject(dib);
-            Native.DeleteDC(dc);
+            if (dc != IntPtr.Zero) Native.DeleteDC(dc);
+            oldSelection = dib = dc = pixels = IntPtr.Zero;
         }
     }
 
@@ -220,15 +239,33 @@ internal static class LyricsFrame
         uint* origin = (uint*)pixels + area.Top * surface.Width + area.Left;
         int strength = deeper ? 8 : 5;
         int maximum = deeper ? 250 : 225;
+        int first = height, last = -1;
         for (int y = 0; y < height; y++)
         {
             uint* row = origin + y * surface.Width;
             int start = y * width;
-            for (int x = 0; x < width; x++) shadowSource[start + x] = (byte)(row[x] >> 24);
+            uint occupied = 0;
+            for (int x = 0; x < width; x++)
+            {
+                uint pixel = row[x];
+                occupied |= pixel;
+                shadowSource[start + x] = (byte)(pixel >> 24);
+            }
+            if (occupied != 0)
+            {
+                if (first == height) first = y;
+                last = y;
+            }
         }
+        // Interrupted fades can contain a window-sized snapshot with large
+        // transparent margins. Include all taps required by shadow and stroke.
+        if (back) { first = 0; last = height - 1; }
+        else if (last < 0) return;
+        first = Math.Max(0, first - 1);
+        last = Math.Min(height - 1, last + 4);
 
         // Apply a soft horizontal blur before offsetting and blurring vertically.
-        if (shadowEnabled) for (int y = 0; y < height; y++)
+        if (shadowEnabled) for (int y = Math.Max(0, first - 4); y <= last; y++)
         {
             int start = y * width;
             for (int x = 2; x < width - 2; x++)
@@ -239,7 +276,7 @@ internal static class LyricsFrame
             }
         }
 
-        for (int y = 0; y < height; y++)
+        for (int y = first; y <= last; y++)
         {
             uint* row = origin + y * surface.Width;
             int start = (y - 2) * width;
@@ -274,7 +311,7 @@ internal static class LyricsFrame
                     int i = start + x - 1;
                     int blur = (shadowHorizontal[i - 2 * width] + 4 * shadowHorizontal[i - width] +
                         6 * shadowHorizontal[i] + 4 * shadowHorizontal[i + width] + shadowHorizontal[i + 2 * width]) / 16;
-                    text = Under(text, 0, Math.Min(maximum, blur * strength / 4));
+                    if (blur > 0) text = Under(text, 0, Math.Min(maximum, blur * strength / 4));
                 }
                 if (textOpacity != 100 && text != 0) text = Attenuate(text, (uint)textOpacity);
                 if (back && plate.Contains(px, py))
@@ -368,10 +405,14 @@ internal static class LyricsFrame
         float y = center + (end - center) * p - rows.Slot * scale / 2;
         // Keep both copies on the same fractional baseline throughout the slide.
         float width = nativeText ? frame.Width * scale : area.Width;
-        var corners = new[] { new PointF(x, y), new PointF(x + width, y),
-            new PointF(x, y + height * scale) };
-        attributes.SetColorMatrix(new ColorMatrix { Matrix33 = opacity });
-        graphics.DrawImage(frame, corners, new RectangleF(0, start, frame.Width, height),
+        if (slotCorners == null) slotCorners = new PointF[3];
+        slotCorners[0] = new PointF(x, y);
+        slotCorners[1] = new PointF(x + width, y);
+        slotCorners[2] = new PointF(x, y + height * scale);
+        if (slotOpacity == null) slotOpacity = new ColorMatrix();
+        slotOpacity.Matrix33 = opacity;
+        attributes.SetColorMatrix(slotOpacity);
+        graphics.DrawImage(frame, slotCorners, new RectangleF(0, start, frame.Width, height),
             GraphicsUnit.Pixel, attributes);
     }
 }

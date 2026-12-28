@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -58,6 +58,39 @@ internal sealed class Overlay : Form
     private readonly Icon trayIcon, gameIcon;
     private readonly Timer timer = new Timer();
     private readonly Timer animation = new Timer();
+    private readonly LyricsFrame.Layer layer = new LyricsFrame.Layer();
+    private int waitingForRefresh;
+    private const int RefreshMessage = 0x8000 + 173;
+    private long lastDraw;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+    // At most one compositor wait or queued refresh, even when painting is slow.
+    private void FollowRefresh()
+    {
+        if (System.Threading.Interlocked.Exchange(ref waitingForRefresh, 1) != 0) return;
+        System.Threading.ThreadPool.QueueUserWorkItem(WaitForRefresh, Handle);
+    }
+
+    private void WaitForRefresh(object window)
+    {
+        long start = Stopwatch.GetTimestamp();
+        if (DwmFlush() != 0 || Stopwatch.GetTimestamp() - start < Stopwatch.Frequency / 1000)
+            System.Threading.Thread.Sleep(8);
+        if (!PostMessage((IntPtr)window, RefreshMessage, IntPtr.Zero, IntPtr.Zero))
+            System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        layer.Dispose();
+        System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
+        base.OnHandleDestroyed(e);
+    }
+
     private readonly Stopwatch lastSongChange = new Stopwatch();
     private int transitionMs = 260, shownDots;
     private bool networkHook;
@@ -302,8 +335,11 @@ internal sealed class Overlay : Form
         };
         timer.Interval = 150;
         timer.Tick += delegate { UpdateOverlay(); };
-        animation.Interval = 10; // Only active during transitions. Progress uses elapsed time.
-        animation.Tick += delegate { DrawFrame(); };
+        animation.Interval = 64; // Watchdog for a stalled compositor.
+        animation.Tick += delegate
+        {
+            if (Stopwatch.GetTimestamp() - lastDraw >= Stopwatch.Frequency / 20) DrawFrame();
+        };
         syncedLyrics.Changed += UpdateSyncedFrame;
         if (testSource == IntPtr.Zero) syncedLyrics.MediaWake = UpdateOverlay;
         timer.Start();
@@ -665,6 +701,12 @@ internal sealed class Overlay : Form
 
     protected override void WndProc(ref Message message)
     {
+        if (message.Msg == RefreshMessage)
+        {
+            System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
+            if (!IsDisposed && animation.Enabled) DrawFrame();
+            return;
+        }
         if (message.Msg == 0x0312) HandleHotkey(Shortcuts.ActionFor(message.WParam.ToInt32()));
         base.WndProc(ref message);
         const int displayChange = 0x007e, compositionChange = 0x031e, powerBroadcast = 0x0218;
@@ -858,7 +900,7 @@ internal sealed class Overlay : Form
         UpdateSyncedFrame();
         if (fadeTarget != 0 && shownFrame != null && shownFrame.Tag is KaraokeMask)
         {
-            // The media session still has its own 300 ms throttle. Reuse the glyphs
+            // The media session still has its own media throttle. Reuse the glyphs
             // and only present a new surface when the highlight has actually moved.
             if (syncedLyrics.AdvanceHighlight(shownFrame, now) && !animation.Enabled) DrawFrame();
             if (!((KaraokeMask)shownFrame.Tag).Complete)
@@ -967,6 +1009,15 @@ internal sealed class Overlay : Form
                 ReplaceFrame(frame, adjacent && !syncedLyrics.Single ? Math.Sign(difference) : 0, dissolve);
             }
             StartFade(255, changedTrack || switchesTitle ? TrackFadeMilliseconds : FadeInMilliseconds);
+            // At t=0 a dissolve would only re-submit the already visible source.
+            // Paint the first blended frame on the next compositor tick.
+            if (hasFrame && !retryFrame && slideDirection == 0 && previousFrame != null &&
+                slide.ElapsedMilliseconds == 0 && IsHandleCreated)
+            {
+                animation.Start();
+                FollowRefresh();
+                return;
+            }
         }
         DrawFrame();
     }
@@ -1008,8 +1059,12 @@ internal sealed class Overlay : Form
             : fadeTarget;
     }
 
+    internal Action<long,long,long> FrameSample { get; set; }
+
     private void DrawFrame()
     {
+        long started = FrameSample == null ? 0 : Stopwatch.GetTimestamp();
+        long allocated = FrameSample == null ? 0 : AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;
         byte opacity = CurrentOpacity();
         if (opacity == fadeTarget) fade.Reset();
         if (opacity == 0 && fadeTarget == 0 && shownFrame != null)
@@ -1023,13 +1078,19 @@ internal sealed class Overlay : Form
             previousFrame.Dispose();
             previousFrame = null;
         }
-        animation.Enabled = fade.IsRunning || previousFrame != null;
+        bool animate = fade.IsRunning || previousFrame != null;
+        animation.Enabled = animate;
+        lastDraw = Stopwatch.GetTimestamp();
+        if (animate && IsHandleCreated) FollowRefresh();
         if (!Visible || (!hasFrame && shownFrame == null)) return;
         float scale = TextScales[textSize];
         Bitmap visibleFrame = opacity == 0 ? null : shownFrame;
         // Only the animation fade applies to the complete composited surface.
         retryFrame = !LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
-            scale, shadowStyle == 1, true, opacity, syncedLyrics.Centered, 0xffffff, CurrentStyle(), TextOpacities[textOpacity]);
+            scale, shadowStyle == 1, true, opacity, syncedLyrics.Centered, 0xffffff, CurrentStyle(), TextOpacities[textOpacity], layer);
+        if (FrameSample != null && previousFrame != null)
+            FrameSample(started, Stopwatch.GetTimestamp() - started,
+                AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize - allocated);
         if (retryFrame) return;
         hasFrame = visibleFrame != null;
         if (!hasFrame)
@@ -1157,6 +1218,7 @@ internal sealed class Overlay : Form
         Shortcuts.Stop();
         ClearFrame();
         animation.Dispose();
+        layer.Dispose();
         updates.Dispose();
         tray.Visible = false;
         tray.Dispose();

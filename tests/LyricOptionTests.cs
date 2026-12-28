@@ -388,6 +388,16 @@ internal static partial class OverlayUpdateTests
             SyncedLyrics.SongKey("Echo (Live)", "Test") != "echo", "guest credits preserve recording variants");
         Assert(SyncedLyrics.SongKey("Gunjō", "YOASOBI") == SyncedLyrics.SongKey("ぐんじょう", "YOASOBI") &&
             SyncedLyrics.SongKey("밤편지 (Through the Night)", "IU") == "밤편지", "artist scoped multilingual titles");
+        Assert(Romanization.OfflineJapanese("学校へ").Trim() == "gakkou e" &&
+            Romanization.OfflineJapanese("わたしは").Trim() == "watashi wa" &&
+            Romanization.OfflineJapanese("生まれる 生きる") == "umareru ikiru", "Japanese segmentation and inflection");
+        Assert(Romanization.ReadKana("ｽｰﾊﾟｰ ケーキ") == "suupaa keeki", "normalize extended vowels");
+        Assert(Romanization.ConvertLine("국물 신라 읽고 값이 앉히다", false) == "gungmul silla ilkko gapssi anchida",
+            "Korean nasal, liquid, cluster liaison and aspiration");
+        Assert(Romanization.ConvertLine("다시보고싶어", false) == "dasi bogo sipeo", "recover Korean spacing");
+        Assert(Romanization.Review("キャット", "bad", "kyatto") == "kyatto" &&
+            Romanization.Review("学校へ", "gakkou he", "gakkou e") == "gakkou e" &&
+            Romanization.Review("未知", "michi", null) == "michi", "audit stale readings without dropping unknown names");
         Assert(Romanization.ReadKana("フュ デュ クァ") == "fyu dyu kwa", "extended katakana");
         Assert(Romanization.ReadKana("がっこう キャット コーヒー") == "gakkou kyatto koohii", "kana clusters, stops and long vowels");
         Assert(Romanization.ConvertLine("안녕하세요", false) == "annyeonghaseyo" &&
@@ -554,6 +564,7 @@ internal static partial class OverlayUpdateTests
                 finally { overlay.Close(); }
             }
             var practice = SyncedLyrics.Parse("[00:00]안녕하세요\n[00:04]キャット\n[00:08]電車が走る\n[00:12]English");
+            practice[0].Reading = "broken";
             var reader = new SyncedLyrics((track, token) => practice, key => null) { Romanize = true };
             var start = DateTimeOffset.UtcNow;
             await reader.ApplyTrack(Sample("Practice", 1, start));

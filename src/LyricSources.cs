@@ -517,13 +517,13 @@ internal sealed partial class SyncedLyrics
                         int first = Task.WaitAny(new Task[] { jobs[Kugou], other, quick }, ct);
                         // Hedge only after a slot is free and both primary sources are slow.
                         if (first == 2 && quick.Status == TaskStatus.RanToCompletion && quick.Result == null &&
-                            Task.WaitAny(new Task[] { jobs[Kugou], other }, 350, ct) == -1)
+                            Task.WaitAny(new Task[] { jobs[Kugou], other }, 140, ct) == -1)
                             jobs[QQMusic] = start(QQMusic);
                         else if (first == 2) Task.WaitAny(new Task[] { jobs[Kugou], other }, ct);
                         // A Kugou miss also frees a slot. Allow NetEase a short head start.
                         if (!jobs.ContainsKey(QQMusic) && jobs[Kugou].Status == TaskStatus.RanToCompletion &&
                             jobs[Kugou].Result == null && !other.IsCompleted &&
-                            Task.WaitAny(new Task[] { other }, 350, ct) == -1)
+                            Task.WaitAny(new Task[] { other }, 140, ct) == -1)
                             jobs[QQMusic] = start(QQMusic);
                         if (!jobs.ContainsKey(QQMusic) && !jobs[Kugou].IsCompleted && (other.Status != TaskStatus.RanToCompletion ||
                             other.Result == null || !Preferred(other.Result, translation)))
@@ -593,6 +593,19 @@ internal sealed partial class SyncedLyrics
             var best = FastSelection(Translation, token, (id, ct) =>
                 batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke, SourceOrder);
             return StripCredits(best, track);
+        }
+        // Manual Kugou can publish its validated LRC before the optional KRC.
+        if (Provider == Kugou && variant == 0)
+        {
+            var manual = batch.Read(Kugou, token, lines =>
+            {
+                token.ThrowIfCancellationRequested();
+                var copy = lines.Select(x => new Line { Source = Kugou, Text = x.Text,
+                    Seconds = x.Seconds, Chinese = x.Chinese, Reading = x.Reading, Words = x.Words }).ToList();
+                var clean = StripCredits(copy, track);
+                if (clean != null && clean.Count > 0) publish(clean);
+            });
+            return StripCredits(manual, track);
         }
         var rows = FetchVariant(batch, token, variant);
         if (rows == null && variant > 0)

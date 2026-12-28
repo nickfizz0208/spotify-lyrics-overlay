@@ -22,7 +22,10 @@ internal static class Romanization
         // Keep normal Korean spacing. Recover common joins in unspaced cues.
         text = Regex.Replace(text, "(?<![가-힣])(나는|너는|내가|네가|우리의|너를|나를|오늘은|지금은)(?=[가-힣]{2})", "$1 ");
         text = Regex.Replace(text, "(?<=[가-힣])(?=사랑해|보고싶어|괜찮아|기억해)", " ");
-        text = text.Replace("보고싶어", "보고 싶어");
+        text = Regex.Replace(text, "(?<=[가-힣]고)(?=싶[어다은었지])", " ");
+        text = Regex.Replace(text, "(?<![가-힣])(우리는|우리도|그대를|그대는|당신을|너에게|나에게|언제나|다시)(?=[가-힣]{2})", "$1 ");
+        text = Regex.Replace(text, "(?<=[가-힣])(?=할 수|할수있|할수없)", " ");
+        text = Regex.Replace(text, "할수(?=있|없)", "할 수 ");
         var result = new StringBuilder();
         int carry = -1;
         for (int i = 0; i < text.Length; i++)
@@ -37,13 +40,18 @@ internal static class Romanization
                 int following = text[i+1] - '가', next = following / 588;
                 if (next == 11)
                 {
-                    carry = Link[tail];
+                    // ㄳ, ㄽ and ㅄ release a tense s before a vowel.
+                    carry = tail == 3 || tail == 12 || tail == 18 ? 10 : Link[tail];
                     end = Final[Remain[tail]];
                     // Before a vowel, the h drops and the remaining consonant links.
                     if (tail == 6 || tail == 15) { carry = tail == 6 ? 2 : 5; end = "_"; }
                     if (following / 28 % 21 == 20 && (tail == 7 || tail == 25))
                         carry = tail == 7 ? 12 : 14;
                 }
+                else if (tail == 9 && next == 0) { end = "l"; carry = 1; }
+                else if (tail == 5 && next == 18) { end = "n"; carry = 14; }
+                else if (tail == 12 && next == 18) { end = "l"; carry = 16; }
+                else if (tail == 6 && next == 2) end = "n";
                 else if ((tail == 27 || tail == 6 || tail == 15) && next == 9)
                 {
                     end = Final[Remain[tail]];
@@ -64,6 +72,9 @@ internal static class Romanization
                     carry = end == "k" ? 15 : end == "p" ? 17 : tail == 12 || tail == 22 ? 14 : 16;
                     end = Final[Remain[tail]];
                 }
+                else if ((end == "k" || end == "t" || end == "p") &&
+                    (next == 0 || next == 3 || next == 7 || next == 9 || next == 12))
+                    carry = next + 1;
                 else if ((end == "n" || end == "l") && next == 5 || end == "l" && next == 2)
                 {
                     end = "l"; carry = 19;
@@ -149,7 +160,7 @@ internal static class Romanization
             }
         }
         // Prefer independent words to counters and suffixes in song text.
-        foreach (string pair in "風かぜ 星ほし 光ひかり 時とき 雨あめ 空そら 月つき 日ひ 手て 音おと 声こえ 道みち 花はな 色いろ 目め 生なま 夢ゆめ 誰だれ 何なに".Split())
+        foreach (string pair in "風かぜ 星ほし 光ひかり 時とき 雨あめ 空そら 月つき 日ひ 手て 音おと 声こえ 道みち 花はな 色いろ 目め 生なま 夢ゆめ 誰だれ 何なに 歌うた 原はら 夜よる 朝あさ 愛あい 心こころ 海うみ 水みず 人ひと 今いま".Split())
             map[pair.Substring(0, 1)] = pair.Substring(1);
         return map;
     }
@@ -176,9 +187,42 @@ internal static class Romanization
         return reading;
     }
 
+    // Minimize whole-line segmentation cost. Avoid taking a long prefix
+    // when it strands an unknown kanji. Inflected entries absorb okurigana.
+    private static int[] Segment(string text, Dictionary<string,string> map)
+    {
+        int[] cost = new int[text.Length + 1], length = new int[text.Length];
+        for (int i = text.Length - 1; i >= 0; i--)
+        {
+            bool han = text[i] >= '㐀' && text[i] <= '鿿';
+            cost[i] = cost[i + 1] + (han ? 40 : 1);
+            if (!han) continue;
+            for (int n = Math.Min(9, text.Length - i); n > 0; n--)
+            {
+                if (!map.ContainsKey(text.Substring(i, n))) continue;
+                int candidate = cost[i + n] + (n == 1 ? 7 : 5);
+                if (candidate >= cost[i]) continue;
+                cost[i] = candidate;
+                length[i] = n;
+            }
+        }
+        return length;
+    }
+
+    private static string Context(string text)
+    {
+        text = Regex.Replace(text, "何(?=です|だ[ろっ]|の|とい[うっ])", "なん");
+        text = Regex.Replace(text, "(?<![一-鿿])生(?=き[るたてなまれよ]|き$)", "い");
+        text = Regex.Replace(text, "(?<![一-鿿])生(?=まれ|む|んだ)", "う");
+        text = Regex.Replace(text, "(?<![一-鿿])開(?=け[るたてなま])", "あ");
+        text = Regex.Replace(text, "(?<![一-鿿])行(?=っ[たて]|か[なず]|きたい|こう)", "い");
+        text = Regex.Replace(text, "(?<![一-鿿])方(?=がいい|が良|へ|に向)", "ほう");
+        return text;
+    }
+
     internal static string OfflineJapanese(string text)
     {
-        text = ResolveJapaneseTerms(text);
+        text = Context(ResolveJapaneseTerms(text.Normalize(NormalizationForm.FormKC)));
         // Apply productive counter, time and particle contexts before longest matching.
         text = Regex.Replace(text, @"(?<=[0-9一二三四五六七八九十])時(?=半|頃|間|に|から|まで|$)", "じ");
         text = text.Replace("何時", "なんじ").Replace("何度", "なんど").Replace("何回", "なんかい")
@@ -187,6 +231,7 @@ internal static class Romanization
         text = text.Replace("人気者", "にんきもの").Replace("一日中", "いちにちじゅう")
             .Replace("大人", "おとな").Replace("明日も", "あした も");
         var map = Readings.Value;
+        int[] tokens = Segment(text, map);
         var kana = new StringBuilder();
         bool afterWord = false;
         for (int i = 0; i < text.Length;)
@@ -194,22 +239,20 @@ internal static class Romanization
             // Keep okurigana in the match. A stem ending in small tsu must
             // stay attached to the next syllable for consonant doubling.
             char c = text[i];
-            string reading = null;
-            int length = 0;
-            if (c >= '㐀' && c <= '鿿')
-            {
-                for (length = Math.Min(9, text.Length - i); length > 0; length--)
-                    if (map.TryGetValue(text.Substring(i, length), out reading)) break;
-            }
+            int length = tokens[i];
             if (length > 0)
             {
                 if (kana.Length > 0 && char.IsLetterOrDigit(kana[kana.Length - 1]) &&
                     kana[kana.Length - 1] != 'っ') kana.Append(' ');
-                kana.Append(reading);
+                kana.Append(map[text.Substring(i, length)]);
                 afterWord = true;
                 i += length;
                 continue;
             }
+            if (!afterWord && i > 0 && "はへ".IndexOf(c) >= 0 &&
+                (text[i-1] >= 'ァ' && text[i-1] <= 'ー' ||
+                 Regex.IsMatch(text.Substring(Math.Max(0, i-4), Math.Min(4, i)), "(わたし|ぼく|きみ|あなた|これ|それ|ここ|そこ|どこ|に|で|から|まで)$")))
+                afterWord = true;
             if (afterWord && kana[kana.Length - 1] != 'っ' && "はへをがにともの".IndexOf(c) >= 0)
             {
                 kana.Append(' ').Append(c == 'は' ? 'わ' : c == 'へ' ? 'え' : c);
@@ -230,7 +273,7 @@ internal static class Romanization
     private static string Japanese(string text)
     {
         // Only resolve ambiguous readings when the adjacent inflection is known.
-        text = text.Replace("明日も", "あしたも").Replace("今日も", "きょうも")
+        text = Context(text).Replace("明日も", "あしたも").Replace("今日も", "きょうも")
             .Replace("生きる", "いきる").Replace("生まれ", "うまれ")
             .Replace("人気者", "にんきもの");
         var words = Windows.Globalization.JapanesePhoneticAnalyzer.GetWords(text, false);
@@ -246,9 +289,49 @@ internal static class Romanization
                 if (word.DisplayText == "は") reading = "わ";
                 if (word.DisplayText == "へ") reading = "え";
             }
-            parts.Add(ReadKana(reading));
+            if (Han(reading))
+            {
+                string local = OfflineJapanese(word.DisplayText);
+                if (local != null) reading = local;
+            }
+            if (word.DisplayText == "ー" && parts.Count > 0)
+            {
+                int last = parts.Count - 1;
+                parts[last] = ReadKana(parts[last] + "ー");
+            }
+            else parts.Add(ReadKana(reading));
         }
         return Regex.Replace(string.Join(" ", parts), @"\s+", " ").Trim();
+    }
+
+    private static bool ConfirmedReading(string text, string local)
+    {
+        // Require independent agreement between the local result and a
+        // dictionary compound, optionally followed by one grammatical particle.
+        string term = text.Trim();
+        if (term.Length > 2 && "はへをがもにと".IndexOf(term[term.Length - 1]) >= 0)
+            term = term.Substring(0, term.Length - 1);
+        if (term.Length < 2 || !Readings.Value.ContainsKey(term)) return false;
+        string offline = OfflineJapanese(text);
+        return offline != null && offline.Replace(" ", "") == local.Replace(" ", "");
+    }
+
+    internal static string Review(string text, string supplied, string local)
+    {
+        if (supplied == null) return local;
+        if (string.IsNullOrWhiteSpace(local) || Han(local)) return supplied;
+        if (string.IsNullOrWhiteSpace(supplied) || supplied.Length > 1024 ||
+            Regex.IsMatch(supplied, @"[ぁ-ヺ가-힣一-鿿]|https?://")) return local;
+        string original = CorrectReading(text, supplied);
+        string a = Regex.Replace(original.ToLowerInvariant(), "[^a-zāīūēō]", "");
+        string b = Regex.Replace(local.ToLowerInvariant(), "[^a-z]", "");
+        if (a == b) return original;
+        // Reject truncated/foreign rows. For ambiguous kanji retain plausible
+        // artistic readings unless the surrounding grammar fixes the reading.
+        if (a.Length * 2 < b.Length || b.Length * 2 < a.Length || !Han(text) ||
+            Context(text) != text || ConfirmedReading(text, local))
+            return local;
+        return original;
     }
 
     private static bool Han(string text) { return Regex.IsMatch(text, @"[\u3400-\u9fff]"); }
@@ -276,7 +359,7 @@ internal static class Romanization
             }
             if (string.IsNullOrWhiteSpace(result) || Han(result) || Regex.IsMatch(result, @"[ぁ-ヺ]") ||
                 !Regex.IsMatch(result, "[a-zA-Z]"))
-                return Han(fallback) ? OfflineJapanese(fallback) : ReadKana(fallback);
+                return OfflineJapanese(fallback) ?? ReadKana(fallback);
         }
         return Han(result) || string.IsNullOrWhiteSpace(result) || result == input ? null : result;
     }
@@ -318,12 +401,12 @@ internal sealed partial class SyncedLyrics
         return worker;
     });
 
-    private static Task<string> BackgroundReading(string text, bool japanese)
+    private static Task<string> BackgroundReading(string text, bool japanese, string supplied)
     {
         var completion = new TaskCompletionSource<string>();
         if (!readingThread.Value.IsAlive || !readingQueue.TryAdd(() =>
         {
-            try { completion.SetResult(Romanization.ConvertLine(text, japanese)); }
+            try { completion.SetResult(Romanization.Review(text, supplied, Romanization.ConvertLine(text, japanese))); }
             catch (Exception e) { completion.SetException(e); }
         })) return null;
         return completion.Task;
@@ -343,19 +426,27 @@ internal sealed partial class SyncedLyrics
                 var rows = Lines;
                 int i = index;
                 while (i < rows.Count && i <= index + 5 &&
-                    (rows[i].ReadingChecked || rows[i].Reading != null)) i++;
+                    (rows[i].ReadingChecked || (rows[i].Reading != null && rows[i].ReviewedSource == rows[i].Reading))) i++;
                 if (i >= rows.Count || i > index + 5) return;
                 var row = rows[i];
-                var pending = BackgroundReading(row.Text, japaneseSong);
+                string supplied = row.Reading;
+                var pending = BackgroundReading(row.Text, japaneseSong, supplied);
                 if (pending == null) { await Task.Delay(50); continue; }
-                row.ReadingChecked = true;
+                row.ReadingChecked = supplied == null;
                 try
                 {
                     var generated = await pending;
-                    if (row.Reading == null) row.Reading = generated;
+                    if (row.Reading != supplied) continue;
+                    row.Reading = generated;
+                    row.ReadingChecked = supplied == null || supplied != generated;
+                    row.ReviewedSource = generated;
                 }
-                catch (Exception e) { System.Diagnostics.Debug.WriteLine(e.GetType().Name); }
-                if (!stopped && Romanize && Lines == rows && index == i && row.Reading != null && Changed != null)
+                catch (Exception e)
+                {
+                    row.ReviewedSource = supplied;
+                    System.Diagnostics.Debug.WriteLine(e.GetType().Name);
+                }
+                if (!stopped && Romanize && Lines == rows && index == i && supplied != row.Reading && row.Reading != null && Changed != null)
                     Changed();
             }
         }

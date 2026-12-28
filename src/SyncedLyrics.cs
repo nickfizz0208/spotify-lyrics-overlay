@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -140,6 +140,7 @@ internal sealed partial class SyncedLyrics
         internal double Seconds;
         internal string Text, Chinese, Reading;
         internal bool ReadingChecked;
+        internal string ReviewedSource;
         internal Word[] Words;
         internal int Source;
     }
@@ -192,7 +193,7 @@ internal sealed partial class SyncedLyrics
         if (!HasLyrics || latestTrack == null)
         {
             if (index == Intro && now >= titleUntil) { index = Hidden; Notify(); }
-            return timeline.Waiting ? 75 : 150;
+            return timeline.Waiting ? 50 : 100;
         }
         double position = LyricPosition(latestTrack, now);
         int nextIndex = DisplayIndex(Lines, position, latestTrack.Length);
@@ -247,7 +248,7 @@ internal sealed partial class SyncedLyrics
             manager = null;
             reconnect = false;
         }
-        nextRead = DateTime.UtcNow.AddMilliseconds(300);
+        nextRead = DateTime.UtcNow.AddMilliseconds(playing ? 190 : 300);
         pending = true;
         Track track;
         try
@@ -309,9 +310,13 @@ internal sealed partial class SyncedLyrics
         List<Line> lyrics;
         bool cached = TryGetCachedLyrics(track.Key, DateTime.UtcNow, out lyrics);
         if (activeTrack != track.Key) loadStatus = lyrics == null ? "" : " · 記憶體";
-        SetTrack(track, lyrics);
+        // Start local I/O before the synchronous title render on a cold switch.
+        bool cold = !cached && activeTrack != track.Key;
+        SetTrack(track, lyrics, deferNotify: cold);
         if (cached || lookup != null || DateTime.UtcNow < retryAfter) return;
-        await Lookup(track);
+        var pendingLookup = Lookup(track);
+        if (cold) Notify();
+        await pendingLookup;
     }
 
     private void CancelLookup()
@@ -340,23 +345,19 @@ internal sealed partial class SyncedLyrics
         try
         {
             // Imported LRCs remain available offline and during a server cooldown.
-            List<Line> lyrics = await Task.Run(() => readLocal(key) ??
-                (track.Length > 0 ? readLocal(track.Song + "\n0") : null), token);
             bool fromDisk = false;
-            if (lyrics == null && UseDisk)
+            int storedVariant = 0;
+            List<Line> lyrics = await Task.Run(() =>
             {
-                // Lyrics fetched earlier are reused without another request.
-                var stored = await Task.Run(() =>
-                {
-                    int chosen;
-                    var rows = ReadStored(track, out chosen);
-                    return Tuple.Create(rows, chosen);
-                }, token);
+                var local = readLocal(key) ?? (track.Length > 0 ? readLocal(track.Song + "\n0") : null);
+                if (local != null || !UseDisk) return local;
                 token.ThrowIfCancellationRequested();
-                if (stored.Item2 > 0) RememberVariant(key, stored.Item2);
-                lyrics = stored.Item1;
-                fromDisk = lyrics != null;
-            }
+                var rows = ReadStored(track, out storedVariant);
+                fromDisk = rows != null;
+                return rows;
+            }, token);
+            token.ThrowIfCancellationRequested();
+            if (storedVariant > 0) RememberVariant(key, storedVariant);
             if (lyrics == null)
             {
                 await networkSlots.WaitAsync(token);
@@ -568,7 +569,7 @@ internal sealed partial class SyncedLyrics
         }
     }
 
-    private void SetTrack(Track track, List<Line> lyrics, Track pendingTitle = null, DateTimeOffset? clock = null)
+    private void SetTrack(Track track, List<Line> lyrics, Track pendingTitle = null, DateTimeOffset? clock = null, bool deferNotify = false)
     {
         if (track == null || !track.Playing || activeTrack != track.Key) Countdown = 0;
         if (track == null) latestTrack = null;
@@ -645,7 +646,7 @@ internal sealed partial class SyncedLyrics
         }
         Lines = lyrics;
         index = nextIndex;
-        Notify();
+        if (!deferNotify) Notify();
     }
 
     private void Notify()
