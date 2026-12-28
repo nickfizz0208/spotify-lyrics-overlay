@@ -503,6 +503,20 @@ internal static partial class OverlayUpdateTests
         Assert(SyncedLyrics.SongKey("Four Seasons", "Taeyeon") == SyncedLyrics.SongKey("사계", "태연") &&
             SyncedLyrics.CatalogTitle("Gurenge", "LiSA") == "紅蓮華", "Korean and Japanese recording aliases");
         Assert(Romanization.ConvertLine("놓는 같이 닫히다", false) == "nonneun gachi dachida", "Korean nasalization and palatalized h");
+        Assert(JapaneseAnalyzer.Read("本を読んでいる") == "hon o yonde iru" &&
+            JapaneseAnalyzer.Read("学校へ行った") == "gakkou e itta" &&
+            JapaneseAnalyzer.Read("空を飛んだ") == "sora o tonda", "IPADIC inflection and particle costs");
+        Assert(Romanization.ConvertLine("手紙を書いた Love", true) == "tegami o kaita Love",
+            "keep Latin fragments between Japanese phrases");
+        Assert(Romanization.Review("今日", "kyō", "kyou") == "kyō" &&
+            Romanization.Review("明日は", "wrong cue", "ashita wa") == "ashita wa" &&
+            Romanization.Review("未知", "HTTPS://invalid", null) == null, "reading confidence and invalid cache entries");
+        Assert(Romanization.ConvertLine("강아지 희망 앉고 싫니", false) == "gangaji himang ankko silli" &&
+            Romanization.ConvertLine("사랑하고있어", false) == "saranghago isseo", "Korean complex finals, vowels and auxiliary spacing");
+        var heldBeat = KaraokeMask.Estimate(SyncedLyrics.Parse("[00:00]きっと…ね！")[0], 4);
+        Assert(heldBeat[1].End - heldBeat[1].Start < heldBeat[0].End &&
+            heldBeat[2].End < heldBeat[3].Start && Math.Abs(heldBeat[3].End - 4) < 0.001,
+            "brief gemination, internal pause and final hold");
         var spoken = SyncedLyrics.Parse("[00:01]go, tomorrow now")[0];
         var beats = KaraokeMask.Estimate(spoken, 3);
         Assert(beats.Length == 3 && beats[0].End < beats[1].Start &&

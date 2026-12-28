@@ -8,6 +8,7 @@ internal static class LyricsFrame
 {
     [ThreadStatic] private static PointF[] slotCorners;
     [ThreadStatic] private static ColorMatrix slotOpacity;
+    [ThreadStatic] private static int[] inkLeft, inkRight;
     [ThreadStatic] private static byte[] shadowSource, shadowHorizontal;
 
     // Bitmap.Tag belongs to the optional KTV mask. Keep the measured slot with
@@ -241,6 +242,12 @@ internal static class LyricsFrame
             shadowHorizontal = new byte[length];
         }
 
+        if (inkLeft == null || inkLeft.Length < height)
+        {
+            inkLeft = new int[height];
+            inkRight = new int[height];
+        }
+        int[] left = inkLeft, right = inkRight;
         // Resolve thread-local buffers once per frame, never per pixel.
         byte[] alphaMask = shadowSource, horizontal = shadowHorizontal;
         uint* origin = (uint*)pixels + area.Top * surface.Width + area.Left;
@@ -251,14 +258,16 @@ internal static class LyricsFrame
         {
             uint* row = origin + y * surface.Width;
             int start = y * width;
-            uint occupied = 0;
-            for (int x = 0; x < width; x++)
-            {
-                uint pixel = row[x];
-                occupied |= pixel;
-                alphaMask[start + x] = (byte)(pixel >> 24);
-            }
-            if (occupied != 0)
+            int lo = 0, hi = width;
+            while (lo < hi && row[lo] == 0) lo++;
+            while (hi > lo && row[hi-1] == 0) hi--;
+            left[y] = lo;
+            right[y] = hi;
+            // Clear stale neighbours when this frame is narrower than the last.
+            if (lo > 0) Array.Clear(alphaMask, start, lo);
+            if (hi < width) Array.Clear(alphaMask, start + hi, width - hi);
+            for (int x = lo; x < hi; x++) alphaMask[start + x] = (byte)(row[x] >> 24);
+            if (lo < hi)
             {
                 if (first == height) first = y;
                 last = y;
@@ -275,7 +284,9 @@ internal static class LyricsFrame
         if (shadowEnabled) for (int y = Math.Max(0, first - 4); y <= last; y++)
         {
             int start = y * width;
-            for (int x = 2; x < width - 2; x++)
+            int begin = Math.Max(2, left[y] - 2), limit = Math.Min(width - 2, right[y] + 2);
+            Array.Clear(horizontal, start, width);
+            for (int x = begin; x < limit; x++)
             {
                 int i = start + x;
                 horizontal[i] = (byte)((alphaMask[i - 2] + 4 * alphaMask[i - 1] +
@@ -287,7 +298,22 @@ internal static class LyricsFrame
         {
             uint* row = origin + y * surface.Width;
             int start = (y - 2) * width;
-            for (int x = 0; x < width; x++)
+            // Horizontal taps reach two pixels plus the one-pixel shadow offset.
+            // Include the next scanline for the optional outline.
+            int begin = left[y], limit = right[y];
+            for (int r = Math.Max(0, y - (shadowEnabled ? 4 : 1)); r <= Math.Min(height - 1, y + 1); r++)
+            {
+                if (left[r] == right[r]) continue;
+                begin = Math.Min(begin, left[r]);
+                limit = Math.Max(limit, right[r]);
+            }
+            if (back && y + area.Top >= plate.Top && y + area.Top < plate.Bottom)
+            {
+                begin = Math.Min(begin, plate.Left - area.Left);
+                limit = Math.Max(limit, plate.Right - area.Left);
+            }
+            limit = Math.Min(width, limit + 3);
+            for (int x = Math.Max(0, begin - 1); x < limit; x++)
             {
                 uint text = row[x];
                 uint alpha = text >> 24;

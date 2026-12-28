@@ -1107,6 +1107,12 @@ internal sealed partial class SyncedLyrics
         return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, sweep ? line : null, CurrentReading);
     }
 
+    internal int HighlightDelay(KaraokeMask mask, DateTimeOffset now, bool game)
+    {
+        if (latestTrack == null || !playing) return 150;
+        return mask.HighlightDelay(LyricPosition(latestTrack, now), latestTrack.Rate, game);
+    }
+
     internal bool AdvanceHighlight(Bitmap frame, DateTimeOffset now)
     {
         if (!Karaoke || index < 0 || latestTrack == null || !playing || frame == null) return false;

@@ -58,6 +58,9 @@ internal static partial class OverlayUpdateTests
                 mask.Advance(frame, 8);
                 var bands = ReadBands(frame, 1);
                 var active = bands[single ? 0 : 1];
+                Assert(mask.HighlightDelay(4.5, 1, true) == 150 &&
+                    mask.HighlightDelay(6.05, 2, false) <= 26 && mask.HighlightDelay(3.2, 1, true) == 40,
+                    "rest scheduling respects playback rate and active game cadence");
                 double held = mask.Fraction(4.5);
                 Assert(held > 0.55 && held < 0.91 && held == mask.Fraction(6) &&
                     mask.Fraction(3) == 0 && mask.Fraction(7.2) == 1,

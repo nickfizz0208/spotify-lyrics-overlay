@@ -64,6 +64,7 @@ using System.Reflection;
         'src\LyricSources.cs'
         'src\LyricTranslation.cs'
         'src\Romanization.cs'
+        'src\JapaneseAnalyzer.cs'
         'src\SpotifyTimeline.cs'
         'src\PlacementGuide.cs'
         'src\PlacementArtwork.cs'
@@ -81,6 +82,8 @@ using System.Reflection;
         '/win32icon:src\SpotifyLyricsOverlay.ico'
         '/resource:src\SpotifyLyricsOverlay.ico,SpotifyLyricsOverlay.ico'
         '/resource:src\JapaneseReadings.txt,JapaneseReadings.txt'
+        '/resource:src\Ipadic.gz,Ipadic.gz'
+        '/resource:src\Ipadic.NOTICE.txt,Ipadic.NOTICE.txt'
         '/resource:src\JapaneseReadings.NOTICE.txt,JapaneseReadings.NOTICE.txt'
     )
     $options = @('/nologo', '/unsafe', '/platform:x64', '/optimize+', '/warnaserror+', '/codepage:65001')

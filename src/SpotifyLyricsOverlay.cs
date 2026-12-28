@@ -900,13 +900,12 @@ internal sealed class Overlay : Form
         UpdateSyncedFrame();
         if (fadeTarget != 0 && shownFrame != null && shownFrame.Tag is KaraokeMask)
         {
-            // The media session still has its own media throttle. Reuse the glyphs
+            // Media reads remain throttled independently. Reuse the glyphs
             // and only present a new surface when the highlight has actually moved.
             if (syncedLyrics.AdvanceHighlight(shownFrame, now) && !animation.Enabled) DrawFrame();
             if (!((KaraokeMask)shownFrame.Tag).Complete)
             {
-                bool rapid = ((KaraokeMask)shownFrame.Tag).Rapid;
-                delay = Math.Min(delay, rapid ? 16 : 32);
+                delay = Math.Min(delay, syncedLyrics.HighlightDelay((KaraokeMask)shownFrame.Tag, now, Shortcuts.GameMode));
             }
         }
         timer.Interval = delay;

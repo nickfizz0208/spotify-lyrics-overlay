@@ -142,8 +142,8 @@ internal sealed class KaraokeMask
             !Regex.IsMatch(text, "[A-Za-zぁ-ヺ가-힣]")) return null;
         var units = Units.Matches(text);
         if (units.Count < 2 || units.Count > 80) return null;
-        var weights = new List<double>();
-        var pauses = new List<double>();
+        var weights = new double[units.Count];
+        var pauses = new double[units.Count];
         double total = 0;
         for (int i = 0; i < units.Count; i++)
         {
@@ -161,10 +161,15 @@ internal sealed class KaraokeMask
                 weight = Math.Max(1, vowels) + Math.Min(0.4, word.Length * 0.04);
             }
             else if (Regex.IsMatch(unit.Value, "[一-鿿]")) weight = 1.8;
-            if (gap.Contains("〜") || gap.Contains("~")) weight += 1;
-            double pause = Regex.IsMatch(gap, "[、。，,.!?！？…;；]") ? 0.45 : 0;
-            weights.Add(weight);
-            pauses.Add(pause);
+            else if (unit.Value == "っ" || unit.Value == "ッ") weight = 0.55;
+            else if (unit.Value == "ー") weight = 1.2;
+            if (gap.Contains("〜") || gap.Contains("~") || gap.Contains("～")) weight += 1;
+            // Hold the last syllable instead of reserving silence after trailing punctuation.
+            double pause = i + 1 == units.Count ? 0 :
+                Regex.IsMatch(gap, @"…|\.{2,}|[。！？!?]") ? 0.85 :
+                Regex.IsMatch(gap, "[、，,.;；]") ? 0.45 : 0;
+            weights[i] = weight;
+            pauses[i] = pause;
             total += weight + pause;
         }
         var result = new SyncedLyrics.Word[units.Count];
@@ -198,6 +203,24 @@ internal sealed class KaraokeMask
             stops[parts.Length - 1] = 1;
         }
         return stops;
+    }
+
+    internal int HighlightDelay(double position, double rate, bool game)
+    {
+        int cadence = Rapid ? 16 : game ? 40 : 32;
+        if (parts == null || rate <= 0) return cadence;
+        int lo = 0, hi = parts.Length;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) / 2;
+            if (parts[mid].Start <= position) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo == parts.Length) return cadence;
+        if (lo > 0 && (parts[lo-1].End <= parts[lo-1].Start || position < parts[lo-1].End))
+            return cadence;
+        // A known rest has no sweeping pixels. Wake at the next onset or poll.
+        return Math.Max(16, (int)Math.Min(150, (parts[lo].Start - position) * 1000 / rate));
     }
 
     internal double Fraction(double position)

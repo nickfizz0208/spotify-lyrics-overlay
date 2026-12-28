@@ -26,6 +26,9 @@ internal static class Romanization
         text = Regex.Replace(text, "(?<![가-힣])(우리는|우리도|그대를|그대는|당신을|너에게|나에게|언제나|다시)(?=[가-힣]{2})", "$1 ");
         text = Regex.Replace(text, "(?<=[가-힣])(?=할 수|할수있|할수없)", " ");
         text = Regex.Replace(text, "할수(?=있|없)", "할 수 ");
+        text = Regex.Replace(text, "(?<=[가-힣]고)(?=있[어다지던는])", " ");
+        text = Regex.Replace(text, "(?<=[가-힣]지)(?=않[아는고을았])", " ");
+        text = Regex.Replace(text, "(?<=할 |될 |볼 |갈 |올 |줄 )수(?=[있없])", "수 ");
         var result = new StringBuilder();
         int carry = -1;
         for (int i = 0; i < text.Length; i++)
@@ -48,6 +51,9 @@ internal static class Romanization
                     if (following / 28 % 21 == 20 && (tail == 7 || tail == 25))
                         carry = tail == 7 ? 12 : 14;
                 }
+                else if (tail == 15 && next == 2) { end = "l"; carry = 19; }
+                else if ((tail == 5 || tail == 10) && (next == 0 || next == 3 || next == 9 || next == 12))
+                    carry = next + 1;
                 else if (tail == 9 && next == 0) { end = "l"; carry = 1; }
                 else if (tail == 5 && next == 18) { end = "n"; carry = 14; }
                 else if (tail == 12 && next == 18) { end = "l"; carry = 16; }
@@ -89,7 +95,11 @@ internal static class Romanization
             }
             if (onset == 19) result.Append('l');
             else if (onset != 11) result.Append(Initial[onset]);
-            result.Append(Vowel[vowel]);
+            // Consonant-initial ㅢ is pronounced ㅣ. Keep initial 의 distinct.
+            if (vowel == 19 && onset != 11) result.Append("i");
+            else if (vowel == 19 && i > 0 && "나너저그리들".IndexOf(text[i-1]) >= 0 &&
+                (i+1 == text.Length || !Hangul(text[i+1]))) result.Append("e");
+            else result.Append(Vowel[vowel]);
             if (end != "_") result.Append(end);
         }
         return result.ToString();
@@ -287,6 +297,32 @@ internal static class Romanization
         return Regex.IsMatch(result, "[a-zA-Z]") && result != text ? result : null;
     }
 
+    private static string AnalyzeJapanese(string input)
+    {
+        // Punctuation and Latin fragments are hard boundaries. Never let a
+        // missing name invalidate the other phrases in a bilingual cue.
+        return Regex.Replace(input, "[一-鿿々ぁ-ヺー]+", match =>
+        {
+            string run = match.Value;
+            if (!Han(run) && !Regex.IsMatch(run, "[はへ]")) return ReadKana(run);
+            string parsed = null;
+            try { parsed = JapaneseAnalyzer.Read(run); }
+            catch (System.IO.InvalidDataException) { }
+            if (parsed != null) return parsed;
+            try
+            {
+                string system = Japanese(run);
+                if (!string.IsNullOrWhiteSpace(system) && !Han(system) &&
+                    !Regex.IsMatch(system, "[ぁ-ヺ]")) return system;
+            }
+            catch (Exception e)
+            {
+                if (e is OutOfMemoryException) throw;
+            }
+            return OfflineJapanese(run) ?? ReadKana(run);
+        });
+    }
+
     private static string Japanese(string text)
     {
         // Only resolve ambiguous readings when the adjacent inflection is known.
@@ -333,21 +369,32 @@ internal static class Romanization
         return offline != null && offline.Replace(" ", "") == local.Replace(" ", "");
     }
 
+    private static string ComparisonKey(string reading)
+    {
+        string normalized = reading.ToLowerInvariant().Replace("ō", "ou").Replace("ū", "uu")
+            .Replace("ā", "aa").Replace("ī", "ii").Replace("ē", "ee");
+        return Regex.Replace(normalized, "[^a-z]", "");
+    }
+
     internal static string Review(string text, string supplied, string local)
     {
         if (supplied == null) return local;
-        if (string.IsNullOrWhiteSpace(local) || Han(local)) return supplied;
         if (string.IsNullOrWhiteSpace(supplied) || supplied.Length > 1024 ||
-            Regex.IsMatch(supplied, @"[ぁ-ヺ가-힣一-鿿]|https?://")) return local;
+            Regex.IsMatch(supplied, @"[ぁ-ヺ가-힣一-鿿]|https?://|www\.", RegexOptions.IgnoreCase) ||
+            !Regex.IsMatch(supplied, "[A-Za-z]")) return local;
+        if (string.IsNullOrWhiteSpace(local) || Han(local)) return supplied;
         string original = CorrectReading(text, supplied);
-        string a = Regex.Replace(original.ToLowerInvariant(), "[^a-zāīūēō]", "");
-        string b = Regex.Replace(local.ToLowerInvariant(), "[^a-z]", "");
+        string a = ComparisonKey(original);
+        string b = ComparisonKey(local);
         if (a == b) return original;
         // Reject truncated/foreign rows. For ambiguous kanji retain plausible
         // artistic readings unless the surrounding grammar fixes the reading.
         if (a.Length * 2 < b.Length || b.Length * 2 < a.Length || !Han(text) ||
             Context(text) != text || ConfirmedReading(text, local))
             return local;
+        // Retain an alternative name unless two local analyses agree.
+        string independent = OfflineJapanese(text);
+        if (independent != null && !Han(independent) && ComparisonKey(independent) == b) return local;
         return original;
     }
 
@@ -365,7 +412,7 @@ internal static class Romanization
             result = ResolveJapaneseTerms(result);
             string fallback = result;
             if (!Han(result) && !Regex.IsMatch(result, "[はへ]")) return ReadKana(result);
-            try { result = Japanese(result); }
+            try { result = AnalyzeJapanese(result); }
             catch (Exception error)
             {
                 // Windows language packs are optional. A failed activation or
