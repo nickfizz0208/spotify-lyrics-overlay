@@ -802,7 +802,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     }
 
     private static readonly string[] DisplayNames = { "拼音大小", "拼音顏色", "拼音不透明度",
-        "譯文大小", "譯文顏色", "譯文不透明度", "切換動畫", "間奏倒數", "拼音同步高亮" };
+        "譯文大小", "譯文顏色", "譯文不透明度", "切換動畫", "間奏倒數", "拼音同步高亮", "歌詞柔焦" };
 
     private void AddPresentation(Card card, string query)
     {
@@ -811,12 +811,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string[] alpha = { "87%", "69%", "50%" };
         string[] toggle = { "關閉", "開啟" };
         string[][] options = { sizes, colors, alpha, sizes, colors, alpha,
-            new[] { "快速", "標準", "柔和" }, toggle, toggle };
+            new[] { "快速", "標準", "柔和" }, toggle, toggle, new[] { "關閉", "前後句", "本句微光" } };
         for (int i = 0; i < DisplayNames.Length; i++)
         {
             int slot = i;
             if (!DisplayNames[i].Contains(query)) continue;
-            string hint = i == 7 ? "長間奏結束前三秒顯示圓點" : i == 8 ? "跟隨原文高亮進度，依拼音寬度估算" :
+            string hint = i == 7 ? "長間奏結束前三秒顯示圓點" : i == 8 ? "優先使用原文逐詞時間，無法對齊時依寬度估算" :
                 i == 2 || i == 5 ? "再套用整體歌詞透明度" : null;
             card.AddRow(new Row(DisplayNames[i], hint, new Segmented(options[i], lyrics.Presentation[i], choice =>
             {

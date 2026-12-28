@@ -435,7 +435,11 @@ internal static partial class OverlayUpdateTests
         Assert(Romanization.ConvertLine("草", true) == "kusa" &&
             Romanization.ConvertLine("草花", true) == "kusabana" &&
             Romanization.ConvertLine("草原", true) == "sougen", "Japanese noun and compound readings");
-        var mappedGrass = KaraokeMask.ReadingParts("草き", "kusa ki", new[] {
+        Assert(Romanization.ConvertLine("一輪草", true) == "ichirinsou" &&
+            Romanization.OfflineJapanese("一輪草") == "ichirinsou" &&
+            SyncedLyrics.CorrectReading("一輪草を", "ichrin kusa o", true) == "ichirinsou o",
+            "compound flower name overrides stale split reading");
+        var mappedGrass = KaraokeMask.ReadingParts("草と", "kusa to", new[] {
             new SyncedLyrics.Word { Start=1, End=2, Until=1 },
             new SyncedLyrics.Word { Start=2, End=3, Until=2 } });
         Assert(mappedGrass != null && mappedGrass[0].Until == 4, "reading follows word timing");

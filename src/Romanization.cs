@@ -154,7 +154,7 @@ internal static class Romanization
         // Prefer independent words to counters and suffixes in song text.
         foreach (string pair in "草くさ 風かぜ 星ほし 光ひかり 時とき 雨あめ 空そら 月つき 日ひ 手て 音おと 声こえ 道みち 花はな 色いろ 目め 生なま 夢ゆめ 誰だれ 何なに".Split())
             map[pair.Substring(0, 1)] = pair.Substring(1);
-        foreach (string pair in "草木:くさき 草花:くさばな 草むら:くさむら 草原:そうげん 草笛:くさぶえ 草枕:くさまくら 草地:くさち 草履:ぞうり 草稿:そうこう 浅草:あさくさ 若草:わかくさ 夏草:なつくさ 道草:みちくさ 雑草:ざっそう 野草:やそう 薬草:やくそう 煙草:たばこ 仕草:しぐさ 青草:あおくさ 七草:ななくさ 草の葉:くさのは 草の根:くさのね".Split())
+        foreach (string pair in "一輪草:いちりんそう 二輪草:にりんそう 霞草:かすみそう 月見草:つきみそう 勿忘草:わすれなぐさ 草木:くさき 草花:くさばな 草むら:くさむら 草原:そうげん 草笛:くさぶえ 草枕:くさまくら 草地:くさち 草履:ぞうり 草稿:そうこう 浅草:あさくさ 若草:わかくさ 夏草:なつくさ 道草:みちくさ 雑草:ざっそう 野草:やそう 薬草:やくそう 煙草:たばこ 仕草:しぐさ 青草:あおくさ 七草:ななくさ 草の葉:くさのは 草の根:くさのね".Split())
         {
             var fields = pair.Split(':');
             map[fields[0]] = fields[1];
@@ -219,6 +219,7 @@ internal static class Romanization
         if (token.Any(Hangul)) return Korean(token);
         if (!Han(token)) return ReadKana(token);
         // The rendering thread must never block waiting for the dictionary.
+        if (token == "一輪草") return "ichirinsou";
         if (token == "草") return "kusa";
         return Readings.IsValueCreated ? OfflineJapanese(token) : null;
     }
@@ -252,6 +253,9 @@ internal static class Romanization
     {
         if (string.IsNullOrWhiteSpace(text) || text.Length > 1024) return null;
         string input = text.Normalize(NormalizationForm.FormKC);
+        if (japanese || Regex.IsMatch(input, "[ぁ-ヺ]"))
+            input = input.Replace("一輪草", "いちりんそう").Replace("二輪草", "にりんそう")
+                .Replace("月見草", "つきみそう").Replace("勿忘草", "わすれなぐさ");
         if (japanese && input.Trim() == "草") return "kusa";
         if (japanese || Regex.IsMatch(input, "[ぁ-ヺ]"))
         {
@@ -288,14 +292,23 @@ internal sealed partial class SyncedLyrics
 {
     internal bool Romanize;
     private bool japaneseSong;
+    internal static string CorrectReading(string text, string reading, bool japanese)
+    {
+        if (!japanese && !Regex.IsMatch(text, "[ぁ-ヺ]")) return reading;
+        if (text.Trim() == "草") return "kusa";
+        if (!text.Contains("一輪草")) return reading;
+        if (text.Trim() == "一輪草") return "ichirinsou";
+        return reading == null ? null : Regex.Replace(reading,
+            @"\bichi?[ -]*rin[ -]*(?:kusa|gusa|sou?|sō)\b", "ichirinsou", RegexOptions.IgnoreCase);
+    }
+
     internal string CurrentReading
     {
         get
         {
             if (!Romanize || !HasPreviewLine) return null;
             var cue = Lines[index];
-            if (japaneseSong && cue.Text.Trim() == "草") return "kusa";
-            return cue.Reading;
+            return CorrectReading(cue.Text, cue.Reading, japaneseSong);
         }
     }
 

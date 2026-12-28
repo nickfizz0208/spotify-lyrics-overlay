@@ -55,8 +55,8 @@ internal sealed partial class SyncedLyrics
     private List<Line> pendingRows;
     internal bool Centered = true;
     // Reading size, colour, opacity / translation equivalents / speed / countdown / reading KTV.
-    internal readonly int[] Presentation = { 1, 0, 0, 1, 0, 0, 1, 0, 1 };
-    internal static readonly int[] Choices = { 3, 4, 3, 3, 4, 3, 3, 2, 2 };
+    internal readonly int[] Presentation = { 1, 0, 0, 1, 0, 0, 1, 0, 1, 0 };
+    internal static readonly int[] Choices = { 3, 4, 3, 3, 4, 3, 3, 2, 2, 3 };
     private static readonly int[] LayerColors = { 0xffffff, 0x8de6ff, 0xffe399, 0xffb8db };
     private static readonly int[] LayerAlpha = { 223, 175, 128 };
     private static readonly double[] LayerScale = { 0.65, 0.78, 0.92 };
@@ -1334,12 +1334,21 @@ internal sealed partial class SyncedLyrics
                                 int top = i * slot + padding + (i > center ? extra : 0);
                                 if (i != center)
                                 {
+                                    if (Presentation[9] == 1)
+                                    {
+                                        DrawHalo(graphics, text[i], font, top, slot - padding, width, format, clipped, trim, 20);
+                                        using (var muted = new SolidBrush(Color.FromArgb(64, Color.White)))
+                                            DrawFitted(graphics, text[i], font, muted, top, slot - padding, width, format, clipped, trim);
+                                        continue;
+                                    }
                                     DrawFitted(graphics, text[i], font, brush, top, slot - padding, width, format, clipped, trim);
                                     continue;
                                 }
                                 int rowTop = center * slot;
                                 for (int r = 0; r < rows.Length; r++)
                                 {
+                                    if (Presentation[9] == 2)
+                                        DrawHalo(graphics, rows[r], font, top + r * step, slot - padding, width, format, clipped, trim, 24);
                                     DrawFitted(graphics, rows[r], font, brush, top + r * step, slot - padding,
                                         width, format, clipped, trim);
                                     // Each visual row gets its own sweep band, clear of the next row and the translation.
@@ -1416,6 +1425,24 @@ internal sealed partial class SyncedLyrics
         foreach (string row in rows)
             longest = Math.Max(longest, measure.MeasureString(row, font, PointF.Empty, format).Width);
         return rows;
+    }
+
+    private void DrawHalo(Graphics g, string text, Font font, int top, int height, int width,
+        StringFormat format, StringFormat clipped, bool trim, int alpha)
+    {
+        using (var haze = new SolidBrush(Color.FromArgb(alpha, Color.White)))
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var state = g.Save();
+                try
+                {
+                    g.TranslateTransform(i == 0 ? -1 : i == 1 ? 1 : 0, i == 2 ? -1 : i == 3 ? 1 : 0);
+                    DrawFitted(g, text, font, haze, top, height, width, format, clipped, trim);
+                }
+                finally { g.Restore(state); }
+            }
+        }
     }
 
     private void DrawFitted(Graphics graphics, string value, Font font, Brush brush, int top, int height, int width,

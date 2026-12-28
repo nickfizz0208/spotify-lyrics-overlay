@@ -184,3 +184,9 @@
 3. Windows runner 會建置、測試及打包。發布工作會建立草稿、重新下載並核對附件，最後將它發布成正式版本。完成後，在 [Releases](https://github.com/nickfizz0208/spotify-lyrics-overlay/releases) 確認 ZIP、校驗碼及更新日誌。
 
 也可以在 `main` 提交以 `Release v1.0.1` 為標題的版本提交。標題版本必須與 `VERSION` 一致。一般提交、PR 或手動執行但未填版本時，只會跑建置、測試與打包。若發布在驗證途中失敗，先在 GitHub 檢查同版本的草稿與附件。刪除失敗草稿後，可從同一提交重跑工作流程。
+
+### 測試版讀音與外觀
+
+日文一輪草顯示為 ichirinsou。拼音會優先套用可對齊的逐詞時間。外觀可選前後句柔焦或本句微光，預設關閉。
+
+結束浮窗後，在原始碼根目錄用 PowerShell 執行 `.\tools\OverlaySettings.ps1 Backup` 備份外觀、拼音、來源與位置至家目錄 SpotifyLyricsOverlay.settings.json。使用 `.\tools\OverlaySettings.ps1 Restore` 還原，還原前另存目前設定。備份不覆寫同名檔，不含線上翻譯權限、個別歌曲資料或啟動設定。

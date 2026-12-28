@@ -354,7 +354,7 @@ internal static class LyricsFrame
         float center = area.Top + (start + rows.Slot / 2f) * scale;
         float end = otherArea.Top + (other.Top(target) + other.Slot / 2f) * otherScale;
         float x = area.X;
-        if (nativeText && (rows.Extra > 0 || other.Extra > 0) && target >= 0 && target < other.Count)
+        if (nativeText && rows.FontSize(index) > 0 && other.FontSize(target) > 0 && target >= 0 && target < other.Count)
         {
             // Match the two font sizes throughout the crossfade to avoid double lettering.
             float ratio = other.FontSize(target) / rows.FontSize(index);

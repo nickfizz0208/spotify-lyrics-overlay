@@ -377,7 +377,7 @@ internal sealed class Overlay : Form
                 Shortcuts.Load(key);
                 UiTheme.Load(key);
                 var choices = key.GetValue("Presentation") as byte[];
-                if (choices != null && choices.Length == syncedLyrics.Presentation.Length)
+                if (choices != null && choices.Length <= syncedLyrics.Presentation.Length)
                     for (int i = 0; i < choices.Length; i++)
                         if (choices[i] < SyncedLyrics.Choices[i]) syncedLyrics.Presentation[i] = choices[i];
                 object storedSize = key.GetValue("TextSize", 1);
@@ -974,7 +974,7 @@ internal sealed class Overlay : Form
     private void ReplaceFrame(Bitmap frame, int direction, int dissolve = 0)
     {
         if (dissolve > 0 && previousFrame != null && shownFrame != null && slide.IsRunning &&
-            slide.Elapsed.TotalMilliseconds < transitionMs && ClientSize.Width > 0 && ClientSize.Height > 0)
+            slide.Elapsed.TotalMilliseconds < transitionMs && slide.Elapsed.TotalMilliseconds >= 16 && ClientSize.Width > 0 && ClientSize.Height > 0)
         {
             float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / transitionMs);
             var visible = LyricsFrame.Snapshot(ClientSize, previousFrame, shownFrame, progress, slideDirection,
