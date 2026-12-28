@@ -55,8 +55,8 @@ internal sealed partial class SyncedLyrics
     private List<Line> pendingRows;
     internal bool Centered = true;
     // Reading size, colour, opacity / translation equivalents / speed / countdown / reading KTV.
-    internal readonly int[] Presentation = { 1, 0, 0, 1, 0, 0, 1, 0, 1 };
-    internal static readonly int[] Choices = { 3, 4, 3, 3, 4, 3, 3, 2, 2 };
+    internal readonly int[] Presentation = { 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    internal static readonly int[] Choices = { 3, 4, 3, 3, 4, 3, 3, 2, 2, 3, 2, 4, 4, 4, 3, 2, 2, 2, 3, 3 };
     private static readonly int[] LayerColors = { 0xffffff, 0x8de6ff, 0xffe399, 0xffb8db };
     private static readonly int[] LayerAlpha = { 223, 175, 128 };
     private static readonly double[] LayerScale = { 0.65, 0.78, 0.92 };
@@ -163,8 +163,14 @@ internal sealed partial class SyncedLyrics
         internal double PositionAt(DateTimeOffset now)
         {
             double elapsed = Math.Max(0, (now - PositionTime).TotalSeconds);
-            double residual = Correction == 0 ? 0 : Correction *
-                Math.Max(0, 1 - Math.Max(0, (now - CorrectionStart).TotalSeconds) / 0.45);
+            double residual = 0;
+            if (Correction != 0)
+            {
+                // Bound the steepest part of the smoothstep even at slow playback rates.
+                double window = Math.Min(0.60, Math.Max(0.22, 3 * Math.Abs(Correction) / Math.Max(0.01, Rate)));
+                double u = Math.Min(1, Math.Max(0, (now - CorrectionStart).TotalSeconds) / window);
+                residual = Correction * (1 - u * u * (3 - 2 * u));
+            }
             return Anchor + (Playing ? elapsed * Rate + residual : 0);
         }
     }
@@ -219,7 +225,7 @@ internal sealed partial class SyncedLyrics
 
     internal void NetworkRestored()
     {
-        if (lookup != null || HasLyrics || activeTrack == null) return;
+        if (lookup != null || (HasLyrics && !loadStatus.Contains("舊快取")) || activeTrack == null) return;
         CachedLyrics entry;
         if (cache.TryGetValue(activeTrack, out entry) && !entry.Instrumental) cache.Remove(activeTrack);
         retryAfter = BlockedUntil(Provider);
@@ -349,11 +355,18 @@ internal sealed partial class SyncedLyrics
                 var stored = await Task.Run(() =>
                 {
                     int chosen;
-                    var rows = ReadStored(track, out chosen);
-                    return Tuple.Create(rows, chosen);
+                    var rows = ReadStored(track,out chosen,true,true) ?? ReadStored(track, out chosen);
+                    var old = rows == null ? ReadStored(track, out chosen, true) : null;
+                    return Tuple.Create(rows, chosen, old);
                 }, token);
                 token.ThrowIfCancellationRequested();
                 if (stored.Item2 > 0) RememberVariant(key, stored.Item2);
+                if (stored.Item3 != null && lookup == request && latestTrack != null && latestTrack.Key == key)
+                {
+                    loadStatus = " · 舊快取，背景更新中";
+                    Remember(key, stored.Item3, DateTime.UtcNow);
+                    SetTrack(latestTrack, stored.Item3);
+                }
                 lyrics = stored.Item1;
                 fromDisk = lyrics != null;
             }
@@ -366,6 +379,7 @@ internal sealed partial class SyncedLyrics
                     DateTime blocked = BlockedUntil(Provider);
                     if (DateTime.UtcNow < blocked)
                     {
+                        if (loadStatus.Contains("舊快取")) loadStatus = " · 舊快取";
                         retryAfter = blocked;
                         return;
                     }
@@ -375,7 +389,7 @@ internal sealed partial class SyncedLyrics
                     IProgress<List<Line>> preview = new Progress<List<Line>>(rows =>
                     {
                         if (!accepting || lookup != request || latestTrack == null || latestTrack.Key != key) return;
-                        if (rows == null) return;
+                        if (rows == null || loadStatus.Contains("舊快取")) return;
                         loadStatus = " · 首筆 " + timer.ElapsedMilliseconds + " ms";
                         Remember(key, rows, DateTime.UtcNow);
                         SetTrack(latestTrack, rows);
@@ -392,6 +406,11 @@ internal sealed partial class SyncedLyrics
 
             // Requests for A can finish after A -> B -> A, or after an import.
             if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
+            if (loadStatus.Contains("舊快取"))
+            {
+                if (lyrics == null) { loadStatus = " · 舊快取"; return; }
+                loadStatus = " · 已更新 " + timer.ElapsedMilliseconds + " ms";
+            }
             if (lyrics != null && loadStatus.Length == 0)
                 loadStatus = (fromDisk ? " · 快取 " : " · 首筆 ") + timer.ElapsedMilliseconds + " ms";
             if (lyrics != null && Translation != OriginalOnly) FillRepeated(lyrics);
@@ -440,7 +459,7 @@ internal sealed partial class SyncedLyrics
             if (Translation == OnlineTranslation && missing > 0 && (download == null || !fromDisk))
                 await TranslateMissing(lyrics, token, TranslateBatch);
             if (fromDisk && missing == lyrics.Count(x => x.Chinese == null)) return;
-            if (UseDisk && lookup == request && latestTrack != null && latestTrack.Key == key)
+            if (UseDisk && !Pinned && lookup == request && latestTrack != null && latestTrack.Key == key)
             {
                 var finished = lyrics;
                 int chosen = VariantFor(key);
@@ -457,6 +476,7 @@ internal sealed partial class SyncedLyrics
             DateTime now = DateTime.UtcNow;
             if (download != null && response != null) RecordFailure(Provider, response);
             if (lookup != request) return;
+            if (loadStatus.Contains("舊快取")) loadStatus = " · 舊快取";
             var until = BlockedUntil(Provider);
             retryAfter = until > now ? until : now.AddSeconds(30);
             var native = error.InnerException as System.ComponentModel.Win32Exception;
@@ -574,7 +594,7 @@ internal sealed partial class SyncedLyrics
         if (track == null) latestTrack = null;
         // Each song keeps its own timing correction.
         string key = track == null ? null : track.Key;
-        if (activeTrack != key) offset = OffsetFor(track);
+        if (activeTrack != key) { offset = OffsetFor(track); LoadEdits(track); }
         int nextIndex = Hidden;
         var metadata = track ?? pendingTitle;
         bool isPlaying = metadata != null && metadata.Playing;
@@ -807,6 +827,8 @@ internal sealed partial class SyncedLyrics
         string key = NormalizeMetadata(Regex.Replace(clean, @"(?<=\p{L})['’ʼ](?=\p{L})", ""));
         string lead = ArtistKey(ArtistSeparator.Split(artist ?? "")[0]);
         // Keep TV edits, opening/ending cuts and alternate recordings distinct.
+        key = Regex.Replace(key, @"\b(?:sped up|speed up|spedup)(?: version| ver)?$|加速版$", " sped up").Trim();
+        key = Regex.Replace(key, @"\b(?:slowed down|slowed)(?: version| ver)?$|降速版$", " slowed").Trim();
         key = Regex.Replace(key, @"\btv (?:size|edit|ver|version)\b", "tv size");
         key = Regex.Replace(key, @"\b(?:opening|op) (?:theme|ver|version)$", "op");
         key = Regex.Replace(key, @"\b(?:ending|ed) (?:theme|ver|version)$", "ed");
@@ -855,6 +877,9 @@ internal sealed partial class SyncedLyrics
     }
 
     private static readonly Dictionary<string,string> LocalNames = new Dictionary<string,string> {
+        { "jay chou", "周杰倫" }, { "mayday", "五月天" }, { "jolin tsai", "蔡依林" },
+        { "jj lin", "林俊傑" }, { "a lin", "黃麗玲" }, { "eason chan", "陳奕迅" },
+        { "gem", "鄧紫棋" }, { "sodagreen", "蘇打綠" }, { "crowd lu", "盧廣仲" },
         { "kenshi yonezu", "米津玄師" }, { "hikaru utada", "宇多田ヒカル" },
         { "sakanaction", "サカナクション" }, { "fujii kaze", "藤井風" },
         { "sheena ringo", "椎名林檎" }, { "aimyon", "あいみょん" },
@@ -888,6 +913,7 @@ internal sealed partial class SyncedLyrics
             if ((NameKeys.TryGetValue(one, out canonical) && canonical == two) ||
                 (NameKeys.TryGetValue(two, out canonical) && canonical == one)) return canonical;
         }
+        if (name == "g e m" || name == "g e m 邓紫棋") return "gem";
         if (name == "金泰妍" || name == "太妍" || name == "泰妍") return "taeyeon";
         if (name == "kaze fujii") return "fujii kaze";
         if (name == "ringo sheena" || name == "shiina ringo") return "sheena ringo";
@@ -897,10 +923,17 @@ internal sealed partial class SyncedLyrics
         return name;
     }
 
+    private static bool ChineseArtist(string key)
+    {
+        return Array.IndexOf(new[] { "jay chou", "mayday", "jolin tsai", "jj lin", "a lin",
+            "eason chan", "gem", "sodagreen", "crowd lu" }, key) >= 0;
+    }
+
     private static bool JapaneseArtist(string artist)
     {
         string key = ArtistKey(ArtistSeparator.Split(artist ?? "")[0]);
         string local = LocalArtist(key);
+        if (ChineseArtist(key)) return false;
         return key == "yoasobi" || key == "king gnu" ||
             (local != null && (ContainsKana(local) || ContainsHan(local)));
     }
@@ -970,8 +1003,9 @@ internal sealed partial class SyncedLyrics
             if (sung.Count == 0) continue;
             if (best == null) bestDelta = delta;
             double span = sung.Last().Seconds - sung[0].Seconds;
-            double score = Math.Min(1, span / Math.Max(1, duration)) * 60 +
-                Math.Min(20, sung.Count) + 20 * TimedShare(lyrics) - delta;
+            double score = 30 * (match.SameArtist ? 1 : 0.8) + 25 * (1 - Math.Min(1, delta / 3)) +
+                20 * TimedShare(lyrics) + 15 * TranslationShare(lyrics) +
+                5 * Math.Min(1, span / Math.Max(1, duration)) + 5 * Math.Min(1, sung.Count / 20.0);
             if (score <= bestScore) continue;
             best = lyrics;
             bestScore = score;
@@ -1142,6 +1176,12 @@ internal sealed partial class SyncedLyrics
             Translation == OriginalOnly ? null : "繁中譯文會跟著目前這句");
     }
 
+    private string LayerFont(int slot,string fallback)
+    {
+        int choice=Presentation[slot];
+        return choice==1 ? ChineseFont : choice==2 ? JapaneseFont : choice==3 ? "Segoe UI" : fallback;
+    }
+
     internal static string ChooseFont(string text)
     {
         int kana = 0, hangul = 0, han = 0;
@@ -1182,6 +1222,7 @@ internal sealed partial class SyncedLyrics
                 int limit = char.IsHighSurrogate(text[i][1023]) ? 1023 : 1024;
                 text[i] = text[i].Substring(0, limit) + "…";
             }
+        if (!intro) family=LayerFont(11,family);
         int requested = (int)Math.Round(Math.Max(16, Math.Min(32, size.Height / 12f)) * 1.25f * textScale);
         int minimum = Math.Min(requested, 12);
         // Stop shrinking a long current line at a readable size and wrap it
@@ -1211,9 +1252,9 @@ internal sealed partial class SyncedLyrics
                 using (var primary = new Font(family, pixels, weight, GraphicsUnit.Pixel))
                 using (var context = intro || single ? null : new Font(family, Math.Max(1, (int)Math.Round(pixels * 2.0 / 3)),
                     weight, GraphicsUnit.Pixel))
-                using (var secondary = intro || bilingual ? new Font(intro ? family : ChineseFont, Math.Max(1, (int)Math.Round(pixels * (intro ? 0.78 : LayerScale[Presentation[3]]))),
+                using (var secondary = intro || bilingual ? new Font(intro ? family : LayerFont(13,ChineseFont), Math.Max(1, (int)Math.Round(pixels * (intro ? 0.78 : LayerScale[Presentation[3]]))),
                     weight, GraphicsUnit.Pixel) : null)
-                using (var phonetic = string.IsNullOrWhiteSpace(reading) ? null : new Font(LatinFont,
+                using (var phonetic = string.IsNullOrWhiteSpace(reading) ? null : new Font(LayerFont(12,LatinFont),
                     Math.Max(1, (int)Math.Round(pixels * LayerScale[Presentation[0]])), weight, GraphicsUnit.Pixel))
                 {
                     float longest = 0, originalWidth = 0;
@@ -1231,9 +1272,9 @@ internal sealed partial class SyncedLyrics
                         {
                             var extraRows = new List<string>();
                             if (phonetic != null)
-                                pronunciation = Wrapped(reading, phonetic, measure, format, wrap, room, ref longest);
+                                pronunciation = Wrapped(reading, phonetic, measure, format, wrap || originalWidth <= room, room, ref longest);
                             if (!string.IsNullOrWhiteSpace(translation))
-                                extraRows.AddRange(Wrapped(translation, secondary, measure, format, wrap, room, ref longest));
+                                extraRows.AddRange(Wrapped(translation, secondary, measure, format, wrap || originalWidth <= room, room, ref longest));
                             translated = extraRows.ToArray();
                         }
                         // Neighbours never force the current line smaller. They are elided instead.
@@ -1251,7 +1292,7 @@ internal sealed partial class SyncedLyrics
                     int translationStep = bilingual ? (int)Math.Ceiling(secondary.GetHeight(measure) * 1.12) : 0;
                     int readingStep = phonetic == null ? 0 : (int)Math.Ceiling(phonetic.GetHeight(measure) * 1.12);
                     int readingHeight = pronunciation == null ? 0 : readingStep * pronunciation.Length;
-                    int gap = readingHeight > 0 && translated.Length > 0 ? Math.Max(2, pixels / 10) : 0;
+                    int gap = readingHeight > 0 && translated.Length > 0 ? Math.Max(2, pixels / (Presentation[14]==1 ? 18 : Presentation[14]==2 ? 5 : 10)) : 0;
                     int extra = wrapExtra + readingHeight + gap + (bilingual ? translationStep * translated.Length : 0);
                     int height = slot * count + extra;
                     if (intro)
@@ -1320,12 +1361,21 @@ internal sealed partial class SyncedLyrics
                                 int top = i * slot + padding + (i > center ? extra : 0);
                                 if (i != center)
                                 {
+                                    if (Presentation[9] == 1)
+                                    {
+                                        DrawHalo(graphics, text[i], font, top, slot - padding, width, format, clipped, trim, 20);
+                                        using (var muted = new SolidBrush(Color.FromArgb(64, Color.White)))
+                                            DrawFitted(graphics, text[i], font, muted, top, slot - padding, width, format, clipped, trim);
+                                        continue;
+                                    }
                                     DrawFitted(graphics, text[i], font, brush, top, slot - padding, width, format, clipped, trim);
                                     continue;
                                 }
                                 int rowTop = center * slot;
                                 for (int r = 0; r < rows.Length; r++)
                                 {
+                                    if (Presentation[9] == 2)
+                                        DrawHalo(graphics, rows[r], font, top + r * step, slot - padding, width, format, clipped, trim, 24);
                                     DrawFitted(graphics, rows[r], font, brush, top + r * step, slot - padding,
                                         width, format, clipped, trim);
                                     // Each visual row gets its own sweep band, clear of the next row and the translation.
@@ -1361,7 +1411,7 @@ internal sealed partial class SyncedLyrics
                         int[] breaks = rows.Length > 1 ? RowBreaks(active.Text, rows) : null;
                         if (rows.Length == 1 || breaks != null)
                             KaraokeMask.Attach(frame, bands.ToArray(), breaks, active, end, measure, primary,
-                                LyricPosition(latestTrack, DateTimeOffset.UtcNow));
+                                LyricPosition(latestTrack, DateTimeOffset.UtcNow), Presentation[16]==1);
                         var mask = frame.Tag as KaraokeMask;
                         if (mask != null && pronunciation != null && Presentation[8] == 1)
                             mask.AttachReading(frame, readingBands.ToArray(), reading, RowBreaks(reading, pronunciation),
@@ -1402,6 +1452,24 @@ internal sealed partial class SyncedLyrics
         foreach (string row in rows)
             longest = Math.Max(longest, measure.MeasureString(row, font, PointF.Empty, format).Width);
         return rows;
+    }
+
+    private void DrawHalo(Graphics g, string text, Font font, int top, int height, int width,
+        StringFormat format, StringFormat clipped, bool trim, int alpha)
+    {
+        using (var haze = new SolidBrush(Color.FromArgb(alpha, Color.White)))
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                var state = g.Save();
+                try
+                {
+                    g.TranslateTransform(i == 0 ? -1 : i == 1 ? 1 : 0, i == 2 ? -1 : i == 3 ? 1 : 0);
+                    DrawFitted(g, text, font, haze, top, height, width, format, clipped, trim);
+                }
+                finally { g.Restore(state); }
+            }
+        }
     }
 
     private void DrawFitted(Graphics graphics, string value, Font font, Brush brush, int top, int height, int width,

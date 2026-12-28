@@ -104,7 +104,7 @@ internal sealed class SpotifyTimeline
             track.Updated <= now && (now - track.Updated).TotalSeconds < 1)
         {
             double drift = previous.PositionAt(now) - track.PositionAt(now);
-            if (Math.Abs(drift) >= 0.015 && Math.Abs(drift) <= Math.Min(0.18, track.Rate * 0.35))
+            if (Math.Abs(drift) >= 0.005 && Math.Abs(drift) <= Math.Min(0.18, track.Rate * 0.35))
             {
                 track.CorrectionStart = now;
                 track.Correction = drift;

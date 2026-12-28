@@ -615,6 +615,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 blocks.Add(Heading("歌詞", "歌詞從哪裡來、要不要翻譯，以及目前這首歌的調整。"));
                 var lyricSettings = SettingsCard(menu.Lyrics.Items);
                 AddPriority(lyricSettings);
+                lyricSettings.AddRow(new Row("日文離線詞典","選用 UTF-8 格式的 IPADIC 原始 CSV",new FlatButton("匯入詞典",false,delegate { ImportDictionary(); })));
                 blocks.Add(lyricSettings);
                 blocks.Add(SectionTitle("目前這首歌"));
                 blocks.Add(CurrentSongCard());
@@ -635,11 +636,17 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 window.AddRow(new Row("移動／調整大小", "拖曳移動、拉邊框縮放，也能切換對齊、行數和翻譯",
                     new FlatButton(overlay.Shortcuts.Locked ? "已鎖定" : "開啟調整", false,
                         delegate { overlay.PlaceOverlay(); }) { Enabled = !overlay.Shortcuts.Locked }));
+                window.AddRow(new Row("切換螢幕","記住各螢幕的浮窗位置和大小",new FlatButton("下一個螢幕",false,delegate { overlay.NextScreen(); }) { Enabled=Screen.AllScreens.Length>1 && !overlay.Shortcuts.Locked }));
                 blocks.Add(window);
                 break;
             case 4:
                 blocks.Add(Heading("一般", "啟動與更新。"));
                 blocks.Add(SettingsCard(menu.General.Items));
+                var backupCard = new Card();
+                backupCard.AddRow(new Row("設定備份", "外觀、字幕位置與來源，還原後重開生效", new ButtonPair(
+                    new FlatButton("備份",false,delegate { Profile(false); }),
+                    new FlatButton("還原",false,delegate { Profile(true); }))));
+                blocks.Add(backupCard);
                 break;
             case 5:
                 blocks.Add(Heading("快捷鍵", "點選右側按鍵即可更改或停用。鎖定只限制字幕編輯。"));
@@ -802,7 +809,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     }
 
     private static readonly string[] DisplayNames = { "拼音大小", "拼音顏色", "拼音不透明度",
-        "譯文大小", "譯文顏色", "譯文不透明度", "切換動畫", "間奏倒數", "拼音同步高亮" };
+        "譯文大小", "譯文顏色", "譯文不透明度", "切換動畫", "間奏倒數", "拼音同步高亮", "歌詞柔焦", "滑鼠靠近淡化", "原文字型", "拼音字型", "譯文字型", "副行間距", "動畫更新", "逐字微光", "背景明暗調整", "全螢幕陰影", "無邊框視窗陰影" };
 
     private void AddPresentation(Card card, string query)
     {
@@ -810,13 +817,15 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string[] colors = { "跟隨原文", "淺藍", "暖黃", "淡粉" };
         string[] alpha = { "87%", "69%", "50%" };
         string[] toggle = { "關閉", "開啟" };
+        string[] fonts = { "自動", "微軟正黑體", "游黑體", "Segoe UI" };
+        string[] shadows = { "跟隨設定", "一般", "加深" };
         string[][] options = { sizes, colors, alpha, sizes, colors, alpha,
-            new[] { "快速", "標準", "柔和" }, toggle, toggle };
+            new[] { "快速", "標準", "柔和" }, toggle, toggle, new[] { "關閉", "前後句", "本句微光" }, toggle, fonts, fonts, fonts, new[] { "標準","緊密","寬鬆" }, new[] { "標準","高頻" }, toggle, toggle, shadows, shadows };
         for (int i = 0; i < DisplayNames.Length; i++)
         {
             int slot = i;
             if (!DisplayNames[i].Contains(query)) continue;
-            string hint = i == 7 ? "長間奏結束前三秒顯示圓點" : i == 8 ? "跟隨原文高亮進度，依拼音寬度估算" :
+            string hint = i == 17 ? "每秒在字幕附近取樣亮度，只在本機調整陰影" : i == 19 ? "依前景視窗樣式辨識，部分遊戲可能無法區分" : i == 7 ? "長間奏結束前三秒顯示圓點" : i == 8 ? "優先使用原文逐詞時間，無法對齊時依寬度估算" :
                 i == 2 || i == 5 ? "再套用整體歌詞透明度" : null;
             card.AddRow(new Row(DisplayNames[i], hint, new Segmented(options[i], lyrics.Presentation[i], choice =>
             {
@@ -1048,6 +1057,96 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         return text.EndsWith("音樂") && text.Length > 3 ? text.Substring(0, text.Length - 2).Trim() : text;
     }
 
+    private async void ImportDictionary()
+    {
+        using(var picker=new OpenFileDialog { Filter="IPADIC (*.csv)|*.csv" })
+        {
+            if(picker.ShowDialog(this)!=DialogResult.OK) return;
+            string file=picker.FileName;
+            string target=System.IO.Path.Combine(SyncedLyrics.StoreRoot,"ipadic.csv");
+            if (System.IO.File.Exists(target) && MessageBox.Show(this,"取代現有自訂詞典？","日文詞典",MessageBoxButtons.OKCancel)!=DialogResult.OK) return;
+            try
+            {
+                int count=await System.Threading.Tasks.Task.Run(()=> {
+                    if(new System.IO.FileInfo(file).Length>32*1024*1024) throw new FormatException("上限 32 MB");
+                    var words=new Dictionary<string,string>();
+                    using(var input=System.IO.File.OpenText(file)) Romanization.AddDictionary(words,input);
+                    if(words.Count==0) throw new FormatException("沒有可用的日文詞條。");
+                    System.IO.Directory.CreateDirectory(SyncedLyrics.StoreRoot);
+                    string tmp=target+Guid.NewGuid().ToString("N")+".tmp";
+                    System.IO.File.WriteAllLines(tmp,words.Select(pair=>pair.Key+",0,0,0,*,*,*,*,*,*,*,"+pair.Value+",*"));
+                    if(System.IO.File.Exists(target)) System.IO.File.Replace(tmp,target,null); else System.IO.File.Move(tmp,target);
+                    return words.Count;
+                });
+                if (!IsDisposed) MessageBox.Show(this,count+" 個詞條，重開浮窗後生效。");
+            }
+            catch(Exception ex) { if(!IsDisposed) MessageBox.Show(this,ex.Message,"無法匯入詞典"); }
+        }
+    }
+
+    private void Profile(bool restore)
+    {
+        using (FileDialog picker = restore ? (FileDialog)new OpenFileDialog() : new SaveFileDialog())
+        {
+            picker.Filter = "浮窗設定 (*.json)|*.json";
+            picker.FileName = "SpotifyLyricsOverlay.settings.json";
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                if (restore && MessageBox.Show(this,"目前設定將先另存備份。確定還原並重新啟動浮窗？","還原設定",
+                    MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+                overlay.ProfileFile(picker.FileName,restore);
+                if (restore) Application.Restart();
+                else MessageBox.Show(this,"設定已備份。");
+            }
+            catch (Exception ex) { MessageBox.Show(this,ex.Message,"設定處理失敗"); }
+        }
+    }
+
+    private void EditCue()
+    {
+        if (!lyrics.HasLyrics) return;
+        string key = lyrics.TrackKey;
+        var rows = lyrics.Lines;
+        using (var dialog = new Form { Text="單曲修正 · "+lyrics.Title, ClientSize=new Size(536,334),
+            StartPosition=FormStartPosition.CenterParent, FormBorderStyle=FormBorderStyle.FixedDialog,
+            MaximizeBox=false, MinimizeBox=false, Font=Font, BackColor=Surface, ForeColor=Color.White })
+        {
+            var cue = new ComboBox { DropDownStyle=ComboBoxStyle.DropDownList, Width=496, Left=20, Top=18 };
+            var sound = new TextBox { Left=20, Top=88, Width=496, MaxLength=512 };
+            var trans = new TextBox { Left=20, Top=150, Width=496, MaxLength=512 };
+            var display = new ComboBox { Left=20, Top=212, Width=260, DropDownStyle=ComboBoxStyle.DropDownList };
+            display.Items.AddRange(new object[]{"拼音跟隨全域設定","本曲開啟拼音","本曲關閉拼音"});
+            display.SelectedIndex = lyrics.EditValue("display") == null ? 0 : lyrics.ShowReading ? 1 : 2;
+            var keys = new List<string>();
+            foreach (var line in rows)
+            {
+                keys.Add(lyrics.CueKey(keys.Count));
+                cue.Items.Add(line.Seconds.ToString("0.00")+" s   "+line.Text);
+            }
+            cue.SelectedIndexChanged += delegate {
+                string id = keys[cue.SelectedIndex];
+                sound.Text=lyrics.EditValue("r"+id) ?? "";
+                trans.Text=lyrics.EditValue("t"+id) ?? "";
+            };
+            cue.SelectedIndex=Math.Max(0,lyrics.LineIndex);
+            var save = new Button { Text="儲存", Left=410, Top=276, Width=106, Height=36, DialogResult=DialogResult.OK, ForeColor=Color.Black,BackColor=Color.White };
+            dialog.Controls.AddRange(new Control[]{cue,sound,trans,display,save,
+                new Label{Left=20,Top=60,AutoSize=true,Text="羅馬拼音（留空使用自動讀音）"},
+                new Label{Left=20,Top=124,AutoSize=true,Text="繁中譯文（留空使用原設定）"},
+                new Label{Left=20,Top=254,AutoSize=true,Text="每次儲存一行。切換句子會重載已存內容。"}});
+            if (dialog.ShowDialog(this)!=DialogResult.OK) return;
+            try
+            {
+                lyrics.SaveEdits(key,keys[cue.SelectedIndex],sound.Text,trans.Text,
+                    display.SelectedIndex==0 ? null : display.SelectedIndex==1 ? "1" : "0");
+                overlay.RefreshPresentation();
+                ShowCategory(1);
+            }
+            catch(Exception ex) { MessageBox.Show(this,ex.Message,"無法儲存修正"); }
+        }
+    }
+
     private Control CurrentSongCard()
     {
         var card = new Card();
@@ -1055,6 +1154,13 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string detail = lyrics.HasTrack ? lyrics.Status + (lyrics.HasLyrics ? " · " + lyrics.Lines.Count(l => l.Text.Length > 0) +
             " 句，" + lyrics.Lines.Count(l => l.Words != null) + " 句逐字，" + lyrics.Lines.Count(l => l.Chinese != null) + " 句譯文" : "") : "播放歌曲後可以調整這首歌";
         card.AddRow(new Row(title, detail, new FlatButton("換一個歌詞版本", false, delegate { overlay.NextLyricVersion(); ShowCategory(1); })));
+        card.AddRow(new Row("固定目前版本","保留目前來源與歌詞，直到手動解除",new FlatButton(lyrics.Pinned ? "解除固定" : "固定版本",false,delegate {
+            try { lyrics.TogglePin(); ShowCategory(1); }
+            catch(Exception ex) { MessageBox.Show(this,ex.Message,"版本設定"); }
+        }) { Enabled=lyrics.HasLyrics && lyrics.Lines[0].Source!=0 }));
+        card.AddRow(new Row("單曲設定", "修改指定句的拼音、譯文或查看同步狀態", new ButtonPair(
+            new FlatButton("修正歌詞",false,delegate { EditCue(); }) { Enabled=lyrics.HasLyrics },
+            new FlatButton("診斷",false,delegate { MessageBox.Show(this,lyrics.Diagnostics(),"歌詞診斷"); }))));
         card.AddRow(new Row("歌詞時間", "±0.1 秒　Shift 0.05 秒　Ctrl 0.5 秒", new OffsetControl(lyrics, overlay)));
         card.AddRow(new Row("找不到或抓錯歌詞", "用曲庫的寫法重新搜尋，或匯入自己的 LRC", new ButtonPair(
             new FlatButton("手動搜尋", false, delegate { overlay.SearchLyrics(); ShowCategory(1); }),

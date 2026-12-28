@@ -479,6 +479,18 @@ internal sealed partial class SyncedLyrics
         return sung == 0 ? 0 : (double)translated / sung;
     }
 
+    // Compare only matched recordings. Keep configured order unless a result is substantially truncated.
+    internal static bool MoreComplete(List<Line> best, List<Line> alternative)
+    {
+        if (best == null || alternative == null || alternative.Count < 4 || alternative.Count < 2 * best.Count) return false;
+        var first = best.Where(x => x.Text.Length > 0).ToArray();
+        var second = alternative.Where(x => x.Text.Length > 0).ToArray();
+        if (first.Length == 0 || second.Length < 4 || second.Length < 2 * first.Length) return false;
+        if (second.Last().Seconds < first.Last().Seconds + 20) return false;
+        return first.Take(3).All(x => second.Any(y => Math.Abs(x.Seconds - y.Seconds) <= 0.35 &&
+            Compact(x.Text).Length > 0 && Compact(x.Text) == Compact(y.Text)));
+    }
+
     private static bool Preferred(List<Line> rows, int translation)
     {
         return translation == OriginalOnly || ChineseLyrics(rows) ||
@@ -489,7 +501,7 @@ internal sealed partial class SyncedLyrics
     // AutomaticOrder and QQ fills a free slot only when a fallback is needed.
     internal static List<Line> FastSelection(int translation, CancellationToken token,
         Func<int, CancellationToken, List<Line>> fetch, Action<int, List<Line>> preview,
-        bool readings = false, bool timing = false, int[] priority = null)
+        bool readings = false, bool timing = false, int[] priority = null, bool earlyQQ = false)
     {
         using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
@@ -503,8 +515,8 @@ internal sealed partial class SyncedLyrics
             var jobs = new Dictionary<int, Task<List<Line>>>();
             try
             {
-                bool custom = priority != null && !priority.SequenceEqual(AutomaticOrder);
-                var initial = custom ? priority.Take(3).ToArray() : new[] { Kugou, NetEase, Lrclib };
+                bool custom = earlyQQ || (priority != null && !priority.SequenceEqual(AutomaticOrder));
+                var initial = custom ? (priority ?? AutomaticOrder).Take(3).ToArray() : new[] { Kugou, NetEase, Lrclib };
                 foreach (int source in initial) jobs[source] = start(source);
                 var selected = SelectLyrics(Automatic, translation, id =>
                 {
@@ -547,6 +559,9 @@ internal sealed partial class SyncedLyrics
                     }
                 }
                 foreach (int id in priority ?? AutomaticOrder)
+                    if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion &&
+                        MoreComplete(selected, jobs[id].Result)) selected = jobs[id].Result;
+                foreach (int id in priority ?? AutomaticOrder)
                     if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion)
                     {
                         var other = jobs[id].Result;
@@ -568,6 +583,34 @@ internal sealed partial class SyncedLyrics
         }
     }
 
+    // Session-only exponentially weighted observations. No track data is recorded.
+    private readonly double[] serviceScores = new double[5];
+    private readonly int[] observations = new int[5];
+    internal void ObserveSource(int id, bool hit, long ms)
+    {
+        double score = hit ? 0.7 + 0.3 / (1 + Math.Max(0, ms) / 500.0) : 0;
+        lock (serviceScores)
+        {
+            serviceScores[id] = observations[id] == 0 ? score : 0.75 * serviceScores[id] + 0.25 * score;
+            observations[id] = Math.Min(100, observations[id] + 1);
+        }
+    }
+
+    internal bool PreferEarlyQQ()
+    {
+        var order = SourceOrder;
+        if (!order.SequenceEqual(AutomaticOrder)) return false;
+        lock (serviceScores)
+        {
+            // Keep the two timing-rich providers. Promote QQ to the third
+            // parallel slot only after a consistent advantage over LRCLIB.
+            if (observations[QQMusic] >= 4 && observations[Lrclib] >= 4 &&
+                serviceScores[QQMusic] > serviceScores[Lrclib] + 0.15)
+                return true;
+        }
+        return false;
+    }
+
     private List<Line> Fetch(Track track, CancellationToken token, Action<List<Line>> publish, CatalogBatch batch)
     {
         string key = track.Identity ?? track.Key;
@@ -586,7 +629,7 @@ internal sealed partial class SyncedLyrics
                     publish(clean);
             };
             var best = FastSelection(Translation, token, (id, ct) =>
-                batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke, SourceOrder);
+                batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke, SourceOrder, PreferEarlyQQ());
             return StripCredits(best, track);
         }
         var rows = FetchVariant(batch, token, variant);
@@ -689,9 +732,12 @@ internal sealed partial class SyncedLyrics
         Action<List<Line>> preview = null, Action instrumental = null)
     {
         slots[id].Wait(token);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        bool observed = false, hit = false;
         try
         {
             if (DateTime.UtcNow < BlockedUntil(id)) throw new IOException("歌詞來源暫停查詢");
+            observed = true;
             // Observe HTTP status even when optional KRC keeps the original LRC.
             Request send = (url, ct, referer, body) =>
             {
@@ -706,6 +752,7 @@ internal sealed partial class SyncedLyrics
             var rows = id == Lrclib && skip == 0
                 ? FindLyrics(track, token, Get<Record>, Get<List<Record>>, instrumental)
                 : ProviderLyrics(id, track, token, send, skip, preview);
+            hit = rows != null && rows.Count > 0;
             if (rows != null) foreach (var row in rows) row.Source = id;
             return rows;
         }
@@ -716,6 +763,10 @@ internal sealed partial class SyncedLyrics
             if (!ServiceError(ex) || (id == Lrclib && ex is WebException)) throw;
             throw new IOException("歌詞服務回應異常", ex);
         }
-        finally { slots[id].Release(); }
+        finally
+        {
+            slots[id].Release();
+            if (observed && !token.IsCancellationRequested) ObserveSource(id, hit, elapsed.ElapsedMilliseconds);
+        }
     }
 }

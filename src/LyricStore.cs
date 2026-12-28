@@ -36,6 +36,75 @@ internal sealed partial class SyncedLyrics
 
     // ---- Timing offset: positive shows lyrics earlier. ----
 
+    private Dictionary<string,string> edits = new Dictionary<string,string>();
+    private string editSong;
+    private string EditPath(string song) { return Path.Combine(StoreRoot,"Corrections", Hash(song)+".json"); }
+    private void LoadEdits(Track track)
+    {
+        string song = track == null ? null : track.Song;
+        if (song == editSong) return;
+        editSong = song;
+        edits = new Dictionary<string,string>();
+        if (song == null) return;
+        try
+        {
+            var f = new FileInfo(EditPath(song));
+            if (f.Exists && f.Length <= 1048576)
+                edits = new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(File.ReadAllText(f.FullName)) ?? edits;
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.GetType().Name); }
+    }
+
+    internal string CueKey(int i)
+    {
+        var row = Lines[i];
+        return Hash(row.Text + "\n" + row.Seconds.ToString("R", CultureInfo.InvariantCulture));
+    }
+    internal string EditValue(string key)
+    {
+        string value;
+        return edits.TryGetValue(key,out value) ? value : null;
+    }
+    internal string Edited(string layer)
+    {
+        if (!HasPreviewLine || edits.Count == 0) return null;
+        return EditValue(layer + CueKey(index));
+    }
+    internal bool ShowReading { get { return EditValue("display") == null ? Romanize : EditValue("display") == "1"; } }
+    internal void SaveEdits(string trackKey, string cue, string sound, string translation, string display)
+    {
+        if (trackKey == null || trackKey != activeTrack || editSong == null)
+            throw new InvalidOperationException("已切歌，請重新選擇。");
+        var copy = new Dictionary<string,string>(edits);
+        Action<string,string> put = (key,value) => {
+            if (string.IsNullOrWhiteSpace(value)) copy.Remove(key);
+            else copy[key] = value.Trim();
+        };
+        if (cue != null) { put("r"+cue,sound); put("t"+cue,translation); }
+        put("display",display);
+        string path = EditPath(editSong);
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string data = new JavaScriptSerializer().Serialize(copy);
+        if (Encoding.UTF8.GetByteCount(data)>1048570) throw new IOException("單曲修正資料過大。");
+        string temp = path + Guid.NewGuid().ToString("N") + ".tmp";
+        File.WriteAllText(temp,data);
+        if (File.Exists(path)) File.Replace(temp,path,null); else File.Move(temp,path);
+        edits = copy;
+        PrepareReading();
+        Notify();
+    }
+
+    internal string Diagnostics()
+    {
+        if (!HasLyrics) return Status;
+        var row = Lines[HasPreviewLine ? index : 0];
+        return Title + " · " + Artist + "\n" + (row.Source == 0 ? "本機 LRC" : Providers[row.Source]) + loadStatus +
+            "\n同步偏移 " + Offset.ToString("+0.00;-0.00;0.00") + " 秒　版本 " + (VariantFor(activeTrack)+1) +
+            "\n逐字 " + TimedShare(Lines).ToString("P0") + "　來源譯文覆蓋 " + TranslationShare(Lines).ToString("P0") +
+            "\n讀音 " + (!ShowReading ? "關閉" : Edited("r") != null ? "手動修正" : row.Reading == null ? "未取得" :
+            row.ReadingChecked ? "本機轉寫" : "來源或快取") + "\n" + Status;
+    }
+
     internal double Offset { get { return offset; } }
 
     private string OffsetFile { get { return Path.Combine(StoreRoot, "Offsets.txt"); } }
@@ -233,9 +302,25 @@ internal sealed partial class SyncedLyrics
 
     // ---- On-disk lyrics ----
 
-    private string CachePath(Track track)
+    private string PinnedPath(Track track)
     {
-        return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + Translation +
+        return Path.Combine(StoreRoot,"Pinned",Hash(track.Key+"\n"+Provider)+".lyrics.gz");
+    }
+    internal bool Pinned { get { return latestTrack!=null && File.Exists(PinnedPath(latestTrack)); } }
+    internal void TogglePin()
+    {
+        if (latestTrack==null || !HasLyrics || Lines[0].Source==0) return;
+        if (Pinned) File.Delete(PinnedPath(latestTrack));
+        else
+        {
+            WriteStored(latestTrack,Lines,VariantFor(activeTrack),DateTime.UtcNow,true);
+            if (!Pinned) throw new IOException("無法儲存固定版本。");
+        }
+    }
+
+    private string CachePath(Track track, int? mode = null)
+    {
+        return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + (mode ?? Translation) +
             (Provider == Automatic && !SourceOrder.SequenceEqual(AutomaticOrder) ? "\n" + string.Join("", SourceOrder) : "")) + ".lyrics.gz");
     }
 
@@ -256,14 +341,22 @@ internal sealed partial class SyncedLyrics
 
     // Returns null when missing, unreadable or older than the lifetime. The chosen
     // version survives expiry so a refresh asks for the same one.
-    internal List<Line> ReadStored(Track track, out int variant)
+    internal List<Line> ReadStored(Track track, out int variant, bool stale = false, bool pinned = false)
     {
         variant = 0;
         lock (skipDisk) if (skipDisk.Contains(track.Key)) return null;
-        string path = CachePath(track);
+        string path = pinned ? PinnedPath(track) : CachePath(track);
+        if (pinned && !File.Exists(path)) return null;
         try
         {
-            if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return null;
+            bool preferenceOnly = !File.Exists(path);
+            if (preferenceOnly)
+            {
+                path = Enumerable.Range(0, 3).Where(m => m != Translation).Select(m => CachePath(track, m))
+                    .Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+                if (path == null) return null;
+            }
+            if (new FileInfo(path).Length > 1024 * 1024) return null;
             StoredLyrics stored;
             using (var file = File.OpenRead(path))
             using (var unzip = new GZipStream(file, CompressionMode.Decompress))
@@ -283,7 +376,8 @@ internal sealed partial class SyncedLyrics
             }
             if (stored == null || stored.Format != CacheFormat || stored.Lines == null || stored.Lines.Count == 0) return null;
             variant = Math.Max(0, stored.Variant);
-            if (DateTime.UtcNow - new DateTime(stored.Fetched, DateTimeKind.Utc) > CacheLifetime) return null;
+            // Keep explicitly selected alternate versions across routine expiry.
+            if (preferenceOnly || (!stale && DateTime.UtcNow - new DateTime(stored.Fetched, DateTimeKind.Utc) > CacheLifetime)) return null;
             var lines = new List<Line>();
             foreach (var row in stored.Lines)
             {
@@ -329,10 +423,10 @@ internal sealed partial class SyncedLyrics
         WriteStored(track, lines, variant, DateTime.UtcNow);
     }
 
-    internal void WriteStored(Track track, List<Line> lines, int variant, DateTime fetched)
+    internal void WriteStored(Track track, List<Line> lines, int variant, DateTime fetched, bool pinned = false)
     {
         if (lines == null || lines.Count == 0 || lines[0].Source == 0) return;
-        string path = CachePath(track);
+        string path = pinned ? PinnedPath(track) : CachePath(track);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -356,7 +450,7 @@ internal sealed partial class SyncedLyrics
             if (File.Exists(path)) File.Replace(temporary, path, null);
             else File.Move(temporary, path);
             lock (skipDisk) skipDisk.Remove(track.Key);
-            PruneStored(Path.GetDirectoryName(path));
+            if (!pinned) PruneStored(Path.GetDirectoryName(path));
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

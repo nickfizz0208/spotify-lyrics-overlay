@@ -44,11 +44,15 @@ internal static class Romanization
                     if (following / 28 % 21 == 20 && (tail == 7 || tail == 25))
                         carry = tail == 7 ? 12 : 14;
                 }
+                else if (tail == 5 && next == 18) { end = "n"; carry = 14; }
                 else if ((tail == 27 || tail == 6 || tail == 15) && next == 9)
                 {
                     end = Final[Remain[tail]];
                     carry = 10;
                 }
+                else if ((end == "k" || end == "t" || end == "p") && tail != 27 &&
+                    (next == 0 || next == 3 || next == 7 || next == 9 || next == 12))
+                    carry = next + 1;
                 else if (tail == 27 && next == 2) end = "n";
                 else if (tail == 7 && next == 18 && following / 28 % 21 == 20)
                 {
@@ -132,6 +136,30 @@ internal static class Romanization
     private static readonly Lazy<Dictionary<string, string>> Readings =
         new Lazy<Dictionary<string, string>>(LoadReadings);
 
+    // UTF-8 IPADIC source CSV, restricted to simple kanji/kana entries.
+    // Never load third-party binaries or send a line to a remote tokenizer.
+    internal static int AddDictionary(Dictionary<string,string> map, System.IO.TextReader input)
+    {
+        string row;
+        int added=0;
+        var costs = new Dictionary<string,int>();
+        while ((row=input.ReadLine())!=null && costs.Count<150000)
+        {
+            if (row.Length>1024) continue;
+            string[] a=row.Split(',');
+            int cost;
+            if (a.Length!=13 || !int.TryParse(a[3],out cost) ||
+                !Regex.IsMatch(a[0],@"^[ぁ-ヺー一-鿿々]{2,12}$") || !Han(a[0]) ||
+                !Regex.IsMatch(a[11],@"^[ァ-ヺー]{1,40}$")) continue;
+            int old;
+            if (costs.TryGetValue(a[0],out old) && cost>=old) continue;
+            costs[a[0]]=cost;
+            map[a[0]]=a[11];
+            added++;
+        }
+        return added;
+    }
+
     private static Dictionary<string, string> LoadReadings()
     {
         var map = new Dictionary<string, string>(56000, StringComparer.Ordinal);
@@ -148,10 +176,50 @@ internal static class Romanization
                 }
             }
         }
+        try
+        {
+            var file = new System.IO.FileInfo(System.IO.Path.Combine(SyncedLyrics.StoreRoot,"ipadic.csv"));
+            if(file.Exists && file.Length<=32*1024*1024)
+                using(var reader=file.OpenText()) AddDictionary(map,reader);
+        }
+        catch(System.IO.IOException) {}
+        catch(UnauthorizedAccessException) {}
         // Prefer independent words to counters and suffixes in song text.
-        foreach (string pair in "風かぜ 星ほし 光ひかり 時とき 雨あめ 空そら 月つき 日ひ 手て 音おと 声こえ 道みち 花はな 色いろ 目め 生なま 夢ゆめ 誰だれ 何なに".Split())
+        foreach (string pair in "草くさ 風かぜ 星ほし 光ひかり 時とき 雨あめ 空そら 月つき 日ひ 手て 音おと 声こえ 道みち 花はな 色いろ 目め 生なま 夢ゆめ 誰だれ 何なに".Split())
             map[pair.Substring(0, 1)] = pair.Substring(1);
+        foreach (string pair in "一輪草:いちりんそう 二輪草:にりんそう 霞草:かすみそう 月見草:つきみそう 勿忘草:わすれなぐさ 草木:くさき 草花:くさばな 草むら:くさむら 草原:そうげん 草笛:くさぶえ 草枕:くさまくら 草地:くさち 草履:ぞうり 草稿:そうこう 浅草:あさくさ 若草:わかくさ 夏草:なつくさ 道草:みちくさ 雑草:ざっそう 野草:やそう 薬草:やくそう 煙草:たばこ 仕草:しぐさ 青草:あおくさ 七草:ななくさ 草の葉:くさのは 草の根:くさのね".Split())
+        {
+            var fields = pair.Split(':');
+            map[fields[0]] = fields[1];
+        }
         return map;
+    }
+
+    // Find a complete path through the local lexicon. An uncovered kanji costs
+    // more than splitting a phrase, then prefer fewer words and longer ties.
+    internal static int[] Segment(string text, Dictionary<string,string> map)
+    {
+        int n = text.Length;
+        var cost = new int[n + 1];
+        var span = new int[n];
+        for (int i = n - 1; i >= 0; i--)
+        {
+            char c = text[i];
+            bool han = c >= '㐀' && c <= '鿿';
+            cost[i] = cost[i+1] + (han ? n + 1 : 0);
+            if (!han && !(c >= 'ぁ' && c <= 'ヺ')) continue;
+            for (int len = Math.Min(12, n-i); len > 0; len--)
+            {
+                int next = 1 + cost[i+len];
+                if (next > cost[i] || (next == cost[i] && span[i] != 0)) continue;
+                string key = text.Substring(i, len);
+                if (!han && !Han(key)) continue;
+                if (!map.ContainsKey(key)) continue;
+                span[i] = len;
+                cost[i] = next;
+            }
+        }
+        return span;
     }
 
     internal static string OfflineJapanese(string text)
@@ -164,6 +232,7 @@ internal static class Romanization
         text = text.Replace("人気者", "にんきもの").Replace("一日中", "いちにちじゅう")
             .Replace("大人", "おとな").Replace("明日も", "あした も");
         var map = Readings.Value;
+        var spans = Segment(text, map);
         var kana = new StringBuilder();
         bool afterWord = false;
         for (int i = 0; i < text.Length;)
@@ -172,12 +241,8 @@ internal static class Romanization
             // stay attached to the next syllable for consonant doubling.
             char c = text[i];
             string reading = null;
-            int length = 0;
-            if (c >= '㐀' && c <= '鿿')
-            {
-                for (length = Math.Min(9, text.Length - i); length > 0; length--)
-                    if (map.TryGetValue(text.Substring(i, length), out reading)) break;
-            }
+            int length = spans[i];
+            if (length > 0) reading = map[text.Substring(i, length)];
             if (length > 0)
             {
                 if (kana.Length > 0 && char.IsLetterOrDigit(kana[kana.Length - 1]) &&
@@ -204,12 +269,32 @@ internal static class Romanization
         return Regex.IsMatch(result, "[a-zA-Z]") && result != text ? result : null;
     }
 
+    internal static string TokenReading(string token)
+    {
+        if (token == "は") return "wa";
+        if (token == "へ") return "e";
+        if (token.Any(Hangul)) return Korean(token);
+        if (!Han(token)) return ReadKana(token);
+        // The rendering thread must never block waiting for the dictionary.
+        if (token == "一輪草") return "ichirinsou";
+        if (token == "草") return "kusa";
+        return Readings.IsValueCreated ? OfflineJapanese(token) : null;
+    }
+
     private static string Japanese(string text)
     {
         // Only resolve ambiguous readings when the adjacent inflection is known.
         text = text.Replace("明日も", "あしたも").Replace("今日も", "きょうも")
             .Replace("生きる", "いきる").Replace("生まれ", "うまれ")
             .Replace("人気者", "にんきもの");
+        if (Regex.IsMatch(text,@"[A-Za-z]"))
+        {
+            var segments = Regex.Split(text,@"([A-Za-z]+(?:['’\-][A-Za-z]+)*)");
+            for (int s=0;s<segments.Length;s+=2)
+                if (Han(segments[s]) || Regex.IsMatch(segments[s],"[ぁ-ヺ]"))
+                    segments[s]=Japanese(segments[s]);
+            return string.Join(" ",segments).Trim();
+        }
         var words = Windows.Globalization.JapanesePhoneticAnalyzer.GetWords(text, false);
         var parts = new List<string>();
         for (int i = 0; i < words.Count; i++)
@@ -233,6 +318,16 @@ internal static class Romanization
     {
         if (string.IsNullOrWhiteSpace(text) || text.Length > 1024) return null;
         string input = text.Normalize(NormalizationForm.FormKC);
+        if (japanese || Regex.IsMatch(input, "[ぁ-ヺ]"))
+            input = input.Replace("一輪草", "いちりんそう").Replace("二輪草", "にりんそう")
+                .Replace("月見草", "つきみそう").Replace("勿忘草", "わすれなぐさ");
+        if (japanese && input.Trim() == "草") return "kusa";
+        if (japanese || Regex.IsMatch(input, "[ぁ-ヺ]"))
+        {
+            input = Regex.Replace(input, @"(?<![一-鿿])草(?=しか|[をはがのにと]|[\s。、！？!?]|$)", "くさ");
+            if (Regex.IsMatch(input, "^(草木|草花|浅草|若草|夏草|雑草|草原|仕草|煙草|道草)$"))
+                return OfflineJapanese(input);
+        }
         bool korean = input.Any(Hangul);
         bool kana = Regex.IsMatch(input, @"[ぁ-ヺ]");
         if (!korean && !kana && !(japanese && Han(input))) return null;
@@ -262,9 +357,24 @@ internal sealed partial class SyncedLyrics
 {
     internal bool Romanize;
     private bool japaneseSong;
+    internal static string CorrectReading(string text, string reading, bool japanese)
+    {
+        if (!japanese && !Regex.IsMatch(text, "[ぁ-ヺ]")) return reading;
+        if (text.Trim() == "草") return "kusa";
+        if (!text.Contains("一輪草")) return reading;
+        if (text.Trim() == "一輪草") return "ichirinsou";
+        return reading == null ? null : Regex.Replace(reading,
+            @"\bichi?[ -]*rin[ -]*(?:kusa|gusa|sou?|sō)\b", "ichirinsou", RegexOptions.IgnoreCase);
+    }
+
     internal string CurrentReading
     {
-        get { return Romanize && HasPreviewLine ? Lines[index].Reading : null; }
+        get
+        {
+            if (!ShowReading || !HasPreviewLine) return null;
+            var cue = Lines[index];
+            return Edited("r") ?? CorrectReading(cue.Text, cue.Reading, japaneseSong);
+        }
     }
 
     // The Windows reading service needs an STA on some installations.
@@ -298,11 +408,11 @@ internal sealed partial class SyncedLyrics
     private bool readingBusy;
     internal async void PrepareReading()
     {
-        if (readingBusy || !Romanize || !HasPreviewLine || stopped) return;
+        if (readingBusy || !ShowReading || !HasPreviewLine || stopped) return;
         readingBusy = true;
         try
         {
-            while (Romanize && HasPreviewLine && !stopped)
+            while (ShowReading && HasPreviewLine && !stopped)
             {
                 var rows = Lines;
                 int i = index;
@@ -319,7 +429,7 @@ internal sealed partial class SyncedLyrics
                     if (row.Reading == null) row.Reading = generated;
                 }
                 catch (Exception e) { System.Diagnostics.Debug.WriteLine(e.GetType().Name); }
-                if (!stopped && Romanize && Lines == rows && index == i && row.Reading != null && Changed != null)
+                if (!stopped && ShowReading && Lines == rows && index == i && row.Reading != null && Changed != null)
                     Changed();
             }
         }

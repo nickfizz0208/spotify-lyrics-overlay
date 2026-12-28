@@ -18,6 +18,7 @@ internal sealed class KaraokeMask
     private readonly float[] advances;
     private readonly SyncedLyrics.Word[] parts;
     private const int Feather = 4;
+    private bool glow;
     internal int Rows { get { return bands.Length; } }
     internal bool Rapid
     {
@@ -70,7 +71,7 @@ internal sealed class KaraokeMask
 
     // breaks[i] is the text index where visual row i + 1 begins.
     internal static void Attach(Bitmap frame, Rectangle[] areas, int[] breaks, SyncedLyrics.Line line, double end,
-        Graphics measure, Font font, double position)
+        Graphics measure, Font font, double position, bool glow = false)
     {
         if (end <= line.Seconds || (double.IsInfinity(end) && line.Words == null)) return;
         if (double.IsInfinity(end))
@@ -82,6 +83,7 @@ internal sealed class KaraokeMask
         if (starts == null) return;
         var parts = line.Words ?? Estimate(line, end);
         var mask = new KaraokeMask(areas, starts, line, end, MeasureStops(line, end, measure, font, parts), parts);
+        mask.glow=glow;
         if (!mask.Capture(frame)) return;
         frame.Tag = mask;
         mask.Advance(frame, position);
@@ -94,10 +96,59 @@ internal sealed class KaraokeMask
         if (areas.Length == 0) return;
         float[] starts = RowStarts(text, breaks, areas.Length, measure, font);
         if (starts == null) return;
-        var layer = new KaraokeMask(areas, starts, Line, end, null, null) { color = rgb };
+        var mapped = ReadingParts(Line.Text, text, parts);
+        var stops = MeasureStops(new SyncedLyrics.Line { Text = text }, end, measure, font, mapped);
+        var layer = new KaraokeMask(areas, starts, Line, end, stops, mapped) { color = rgb };
         if (!layer.Capture(frame)) return;
         readingMask = layer;
-        layer.Sweep(frame, Fraction(position));
+        layer.Sweep(frame, stops == null ? Fraction(position) : layer.Fraction(position));
+    }
+
+    // Accept only a complete monotone match; never pair words just by count.
+    internal static SyncedLyrics.Word[] ReadingParts(string original, string reading, SyncedLyrics.Word[] timing)
+    {
+        if (timing == null || timing.Length < 2 || timing.Length > 100 || reading.Length > 1024) return null;
+        var result = new List<SyncedLyrics.Word>();
+        int start = 0, pos = 0;
+        for (int i = 0; i < timing.Length;)
+        {
+            bool matched = false;
+            // A single compound or a contracted kana may span several provider marks.
+            int first = i;
+            if (original.IndexOf("一輪草", start, StringComparison.Ordinal) == start)
+                while (first + 1 < timing.Length && timing[first].Until < start + 3) first++;
+            for (int j = first; j < timing.Length && j < i + 5; j++)
+            {
+                int endIndex = timing[j].Until;
+                if (endIndex <= (j == i ? start : timing[j-1].Until) || endIndex > original.Length) return null;
+                string token = original.Substring(start, endIndex - start).Trim();
+                if (token.Length == 0 || char.IsSurrogate(token[0]) || char.IsSurrogate(token[token.Length-1])) continue;
+                if (j > i && token.Length > 12) break;
+                string sound = Romanization.TokenReading(token);
+                if (string.IsNullOrWhiteSpace(sound)) continue;
+                int cursor = pos;
+                bool ok = true;
+                foreach (char ch in sound)
+                {
+                    if (char.IsWhiteSpace(ch)) continue;
+                    while (cursor < reading.Length && char.IsWhiteSpace(reading[cursor])) cursor++;
+                    if (cursor >= reading.Length || char.ToLowerInvariant(reading[cursor++]) != char.ToLowerInvariant(ch))
+                    { ok = false; break; }
+                }
+                if (!ok) continue;
+                result.Add(new SyncedLyrics.Word { Start = timing[i].Start, End = timing[j].End, Until = cursor });
+                pos = cursor;
+                start = endIndex;
+                i = j + 1;
+                matched = true;
+                break;
+            }
+            if (!matched) return null;
+        }
+        if (start != original.Length || reading.Substring(pos).Trim().Length != 0) return null;
+        var mapped = result.ToArray();
+        mapped[mapped.Length - 1].Until = reading.Length;
+        return mapped;
     }
 
     private static StringFormat Typographic()
@@ -257,7 +308,7 @@ internal sealed class KaraokeMask
     {
         double progress = Fraction(position);
         bool updated = Sweep(frame, progress);
-        if (readingMask != null) updated |= readingMask.Sweep(frame, progress);
+        if (readingMask != null) updated |= readingMask.Sweep(frame, readingMask.advances == null ? progress : readingMask.Fraction(position));
         return updated;
     }
 
@@ -288,11 +339,18 @@ internal sealed class KaraokeMask
             for (int x = left; x < right; x++)
             {
                 float mix = Math.Max(0, Math.Min(1, (next - x - 0.5f + Feather) / (2 * Feather)));
+                mix = mix * mix * (3 - 2 * mix);
                 int alpha = 145 + (int)Math.Round(110 * mix);
                 for (int y = 0; y < band.Area.Height; y++)
                 {
                     int value = band.Coverage[y * width + x];
-                    if (value == 0) continue;
+                    if (glow && value < 255 && x > 0 && x+1 < width && y > 0 && y+1 < band.Area.Height)
+                    {
+                        int p=y*width+x;
+                        int around=band.Coverage[p-1]+band.Coverage[p+1]+band.Coverage[p-width]+band.Coverage[p+width];
+                        value+= (int)((255-value)*around/4080.0 * (4*mix*(1-mix)));
+                    }
+                    if (value == 0 && !glow) continue;
                     uint* dst = (uint*)((byte*)bits.Scan0 + y * bits.Stride);
                     uint pixel = (uint)((alpha * value + 127) / 255) * 0x01010101u;
                     dst[x - left] = color == 0xffffff ? pixel : LyricsFrame.Tint(pixel, color);
