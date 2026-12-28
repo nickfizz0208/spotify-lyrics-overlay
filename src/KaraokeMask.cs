@@ -337,6 +337,7 @@ internal sealed class KaraokeMask
             for (int x = left; x < right; x++)
             {
                 float mix = Math.Max(0, Math.Min(1, (next - x - 0.5f + Feather) / (2 * Feather)));
+                mix = mix * mix * (3 - 2 * mix);
                 int alpha = 145 + (int)Math.Round(110 * mix);
                 for (int y = 0; y < band.Area.Height; y++)
                 {

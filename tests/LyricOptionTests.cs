@@ -548,6 +548,24 @@ internal static partial class OverlayUpdateTests
                 { Romanize = true, Translation = SyncedLyrics.ExistingTranslation };
             await playback.ApplyTrack(Sample("Long test", 0, cycleTime));
             CheckLongPlayback(playback, cycleTime);
+            string savedRoot = SyncedLyrics.StoreRoot;
+            try
+            {
+                SyncedLyrics.StoreRoot = Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"));
+                var customSong = new SyncedLyrics((track,token) => SyncedLyrics.Parse("[00:00]テスト\\n[00:04]テスト".Replace("\\n","\n")), k=>null)
+                    { Romanize=false, Translation=SyncedLyrics.ExistingTranslation };
+                await customSong.ApplyTrack(Sample("Personal",0,DateTimeOffset.UtcNow));
+                customSong.SaveEdits(customSong.TrackKey,customSong.CueKey(0),"test","測試","1");
+                Assert(customSong.CurrentReading=="test" && customSong.CurrentTranslation=="測試","manual caption layers");
+                Assert(customSong.EditValue("r"+customSong.CueKey(1))==null,"independent repeated cues");
+                await customSong.ApplyTrack(Sample("Other",0,DateTimeOffset.UtcNow));
+                Assert(!customSong.ShowReading,"no cross-track leakage");
+                await customSong.ApplyTrack(Sample("Personal",0,DateTimeOffset.UtcNow));
+                Assert(customSong.CurrentReading=="test","reload per-song corrections");
+                customSong.SaveEdits(customSong.TrackKey,customSong.CueKey(0),"","",null);
+                Assert(!customSong.ShowReading && customSong.CurrentTranslation==null,"clear overrides");
+            }
+            finally { SyncedLyrics.StoreRoot=savedRoot; }
             var switching = new SyncedLyrics((track, token) => SyncedLyrics.Parse("[00:00]Test cue"), key => null);
             using (var overlay = new Overlay(new IntPtr(1), new string[0], switching))
             {

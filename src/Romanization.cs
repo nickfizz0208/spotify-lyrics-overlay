@@ -44,6 +44,7 @@ internal static class Romanization
                     if (following / 28 % 21 == 20 && (tail == 7 || tail == 25))
                         carry = tail == 7 ? 12 : 14;
                 }
+                else if (tail == 5 && next == 18) { end = "n"; carry = 14; }
                 else if ((tail == 27 || tail == 6 || tail == 15) && next == 9)
                 {
                     end = Final[Remain[tail]];
@@ -330,9 +331,9 @@ internal sealed partial class SyncedLyrics
     {
         get
         {
-            if (!Romanize || !HasPreviewLine) return null;
+            if (!ShowReading || !HasPreviewLine) return null;
             var cue = Lines[index];
-            return CorrectReading(cue.Text, cue.Reading, japaneseSong);
+            return Edited("r") ?? CorrectReading(cue.Text, cue.Reading, japaneseSong);
         }
     }
 
@@ -367,11 +368,11 @@ internal sealed partial class SyncedLyrics
     private bool readingBusy;
     internal async void PrepareReading()
     {
-        if (readingBusy || !Romanize || !HasPreviewLine || stopped) return;
+        if (readingBusy || !ShowReading || !HasPreviewLine || stopped) return;
         readingBusy = true;
         try
         {
-            while (Romanize && HasPreviewLine && !stopped)
+            while (ShowReading && HasPreviewLine && !stopped)
             {
                 var rows = Lines;
                 int i = index;
@@ -388,7 +389,7 @@ internal sealed partial class SyncedLyrics
                     if (row.Reading == null) row.Reading = generated;
                 }
                 catch (Exception e) { System.Diagnostics.Debug.WriteLine(e.GetType().Name); }
-                if (!stopped && Romanize && Lines == rows && index == i && row.Reading != null && Changed != null)
+                if (!stopped && ShowReading && Lines == rows && index == i && row.Reading != null && Changed != null)
                     Changed();
             }
         }

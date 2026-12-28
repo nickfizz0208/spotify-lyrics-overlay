@@ -11,7 +11,7 @@ internal sealed partial class SyncedLyrics
 {
     internal string CurrentTranslation
     {
-        get { return Translation != OriginalOnly && Lines != null && index >= 0 ? Lines[index].Chinese : null; }
+        get { return Translation != OriginalOnly && Lines != null && index >= 0 ? (Edited("t") ?? Lines[index].Chinese) : null; }
     }
 
     // A sparse translation must not be duplicated onto the next rapid cue.
@@ -40,7 +40,7 @@ internal sealed partial class SyncedLyrics
             int i = PairedCue(line, lines, translated);
             if (i < 0) continue;
             var row = translated[i];
-            if (row.Text != line.Text && ContainsHan(row.Text) && !ContainsKana(row.Text))
+            if (Traditional(row.Text.Trim()) != Traditional(line.Text.Trim()) && !Regex.IsMatch(row.Text, "[가-힣]") && ContainsHan(row.Text) && !ContainsKana(row.Text))
                 line.Chinese = Traditional(row.Text);
         }
     }

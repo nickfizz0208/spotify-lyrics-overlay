@@ -302,7 +302,7 @@ internal sealed class Overlay : Form
         };
         timer.Interval = 150;
         timer.Tick += delegate { UpdateOverlay(); };
-        animation.Interval = 16;
+        animation.Interval = syncedLyrics.Presentation[15]==1 ? 6 : 16;
         animation.Tick += delegate { DrawFrame(); };
         syncedLyrics.Changed += UpdateSyncedFrame;
         if (testSource == IntPtr.Zero) syncedLyrics.MediaWake = UpdateOverlay;
@@ -362,6 +362,75 @@ internal sealed class Overlay : Form
     private int KaraokeMode
     {
         get { return !syncedLyrics.Karaoke ? 0 : syncedLyrics.EstimateKaraoke ? 2 : 1; }
+    }
+
+    internal void ProfileFile(string path, bool restore)
+    {
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength=32768, RecursionLimit=5 };
+        string[] names = ("Presentation LyricRows KaraokeMode LyricAlignment Romanize TextSize ShadowStyle TextColor CaptionStroke CaptionBackground CaptionRounded TextOpacity BackgroundOpacity LyricProvider SourceOrder Position CaptionBack CaptionOutline CustomText").Split();
+        using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey))
+        {
+            var data = new System.Collections.Generic.Dictionary<string,string>();
+            data["Format"]="Overlay2";
+            foreach (string name in names)
+            {
+                object value = key.GetValue(name);
+                if (value != null) data[name]=value is byte[] ? Convert.ToBase64String((byte[])value) : value.ToString();
+            }
+            if (!restore) { System.IO.File.WriteAllText(path,json.Serialize(data)); return; }
+            if (new System.IO.FileInfo(path).Length>32768) throw new FormatException("設定檔過大");
+            var input=json.Deserialize<System.Collections.Generic.Dictionary<string,string>>(System.IO.File.ReadAllText(path));
+            if (input==null || !input.ContainsKey("Format") || input["Format"]!="Overlay2") throw new FormatException("無法辨識設定檔");
+            var values=new System.Collections.Generic.Dictionary<string,object>();
+            foreach (string name in names)
+            {
+                string s;
+                if (!input.TryGetValue(name,out s)) continue;
+                if (s==null || s.Length>128) throw new FormatException(name);
+                if (name=="Presentation")
+                {
+                    var b=Convert.FromBase64String(s);
+                    if (b.Length>SyncedLyrics.Choices.Length) throw new FormatException(name);
+                    for (int i=0;i<b.Length;i++) if (b[i]>=SyncedLyrics.Choices[i]) throw new FormatException(name);
+                    values[name]=b;
+                }
+                else if (name=="SourceOrder" || name=="Position" || name=="CaptionBack" || name=="CaptionOutline" || name=="CustomText")
+                {
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(s,@"^[a-zA-Z0-9#,. -]+$")) throw new FormatException(name);
+                    values[name]=s;
+                }
+                else values[name]=int.Parse(s);
+            }
+            System.IO.File.WriteAllText(path+".before-"+Guid.NewGuid().ToString("N")+".json",json.Serialize(data));
+            foreach (var pair in values) key.SetValue(pair.Key,pair.Value);
+        }
+    }
+
+    internal void NextScreen()
+    {
+        var screens=Screen.AllScreens;
+        if (screens.Length<2 || adjusting || Shortcuts.Locked) return;
+        var current=Screen.FromRectangle(Bounds);
+        var next=screens[(Array.FindIndex(screens,s=>s.DeviceName==current.DeviceName)+1)%screens.Length];
+        SavePosition();
+        var work=next.WorkingArea;
+        var where=new Point(work.Left+(work.Width-Width)/2,work.Top+(work.Height-Height)/2);
+        Size size=Size;
+        using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(SettingsKey))
+        {
+            string value=key==null ? null : key.GetValue("Monitor."+next.DeviceName) as string;
+            if(value!=null)
+            {
+                string[] a=value.Split(',');
+                int x,y,w,h;
+                if(a.Length==4 && int.TryParse(a[0],out x) && int.TryParse(a[1],out y) && int.TryParse(a[2],out w) && int.TryParse(a[3],out h))
+                { where=new Point(x,y); size=new Size(w,h); }
+            }
+        }
+        size=new Size(Math.Max(MinimumSize.Width,Math.Min(size.Width,work.Width)),Math.Max(MinimumSize.Height,Math.Min(size.Height,work.Height)));
+        Bounds=new Rectangle(ClampLocation(where,size,work),size);
+        SavePosition();
+        RefreshPresentation();
     }
 
     private void LoadSettings()
@@ -509,7 +578,12 @@ internal sealed class Overlay : Form
         try
         {
             using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(SettingsKey))
-                if (key != null) key.SetValue("Position", string.Join(",", Left, Top, Width, Height));
+                if (key != null)
+                {
+                    string bounds=string.Join(",", Left, Top, Width, Height);
+                    key.SetValue("Position",bounds);
+                    key.SetValue("Monitor."+Screen.FromRectangle(Bounds).DeviceName,bounds);
+                }
         }
         catch (UnauthorizedAccessException) { }
         catch (System.Security.SecurityException) { }
@@ -849,12 +923,21 @@ internal sealed class Overlay : Form
         UpdateOverlay();
     }
 
+    private bool pointerNear;
     private void UpdateOverlay()
     {
         if (!Visible || IsDisposed || adjusting) return;
         if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
         var now = DateTimeOffset.UtcNow;
         int delay = syncedLyrics.Tick(now);
+        animation.Interval = syncedLyrics.Presentation[15]==1 ? 6 : 16;
+        if (pointerNear || syncedLyrics.Presentation[10]==1)
+        {
+            bool near = syncedLyrics.Presentation[10]==1 && Rectangle.Inflate(Bounds,8,8).Contains(Cursor.Position)
+                && !DesktopUpdates.ForegroundIsFullscreen();
+            if (near!=pointerNear) { pointerNear=near; DrawFrame(); }
+            delay=Math.Min(delay,100);
+        }
         UpdateSyncedFrame();
         if (fadeTarget != 0 && shownFrame != null && shownFrame.Tag is KaraokeMask)
         {
@@ -864,7 +947,7 @@ internal sealed class Overlay : Form
             if (!((KaraokeMask)shownFrame.Tag).Complete)
             {
                 bool rapid = ((KaraokeMask)shownFrame.Tag).Rapid;
-                delay = Math.Min(delay, rapid ? 16 : 32);
+                delay = Math.Min(delay, syncedLyrics.Presentation[15]==1 ? 8 : rapid ? 16 : 32);
             }
         }
         timer.Interval = delay;
@@ -1023,6 +1106,7 @@ internal sealed class Overlay : Form
     {
         byte opacity = CurrentOpacity();
         if (opacity == fadeTarget) fade.Reset();
+        if (pointerNear) opacity=(byte)Math.Max(opacity==0 ? 0 : 1,opacity/4);
         if (opacity == 0 && fadeTarget == 0 && shownFrame != null)
         {
             ReplaceFrame(null, 0);

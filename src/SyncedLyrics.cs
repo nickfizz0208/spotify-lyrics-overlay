@@ -55,8 +55,8 @@ internal sealed partial class SyncedLyrics
     private List<Line> pendingRows;
     internal bool Centered = true;
     // Reading size, colour, opacity / translation equivalents / speed / countdown / reading KTV.
-    internal readonly int[] Presentation = { 1, 0, 0, 1, 0, 0, 1, 0, 1, 0 };
-    internal static readonly int[] Choices = { 3, 4, 3, 3, 4, 3, 3, 2, 2, 3 };
+    internal readonly int[] Presentation = { 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
+    internal static readonly int[] Choices = { 3, 4, 3, 3, 4, 3, 3, 2, 2, 3, 2, 4, 4, 4, 3, 2 };
     private static readonly int[] LayerColors = { 0xffffff, 0x8de6ff, 0xffe399, 0xffb8db };
     private static readonly int[] LayerAlpha = { 223, 175, 128 };
     private static readonly double[] LayerScale = { 0.65, 0.78, 0.92 };
@@ -356,10 +356,17 @@ internal sealed partial class SyncedLyrics
                 {
                     int chosen;
                     var rows = ReadStored(track, out chosen);
-                    return Tuple.Create(rows, chosen);
+                    var old = rows == null ? ReadStored(track, out chosen, true) : null;
+                    return Tuple.Create(rows, chosen, old);
                 }, token);
                 token.ThrowIfCancellationRequested();
                 if (stored.Item2 > 0) RememberVariant(key, stored.Item2);
+                if (stored.Item3 != null && lookup == request && latestTrack != null && latestTrack.Key == key)
+                {
+                    loadStatus = " · 舊快取，背景更新中";
+                    Remember(key, stored.Item3, DateTime.UtcNow);
+                    SetTrack(latestTrack, stored.Item3);
+                }
                 lyrics = stored.Item1;
                 fromDisk = lyrics != null;
             }
@@ -398,6 +405,11 @@ internal sealed partial class SyncedLyrics
 
             // Requests for A can finish after A -> B -> A, or after an import.
             if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
+            if (loadStatus.Contains("舊快取"))
+            {
+                if (lyrics == null) { loadStatus = " · 舊快取"; return; }
+                loadStatus = " · 已更新 " + timer.ElapsedMilliseconds + " ms";
+            }
             if (lyrics != null && loadStatus.Length == 0)
                 loadStatus = (fromDisk ? " · 快取 " : " · 首筆 ") + timer.ElapsedMilliseconds + " ms";
             if (lyrics != null && Translation != OriginalOnly) FillRepeated(lyrics);
@@ -463,6 +475,7 @@ internal sealed partial class SyncedLyrics
             DateTime now = DateTime.UtcNow;
             if (download != null && response != null) RecordFailure(Provider, response);
             if (lookup != request) return;
+            if (loadStatus.Contains("舊快取")) loadStatus = " · 舊快取";
             var until = BlockedUntil(Provider);
             retryAfter = until > now ? until : now.AddSeconds(30);
             var native = error.InnerException as System.ComponentModel.Win32Exception;
@@ -580,7 +593,7 @@ internal sealed partial class SyncedLyrics
         if (track == null) latestTrack = null;
         // Each song keeps its own timing correction.
         string key = track == null ? null : track.Key;
-        if (activeTrack != key) offset = OffsetFor(track);
+        if (activeTrack != key) { offset = OffsetFor(track); LoadEdits(track); }
         int nextIndex = Hidden;
         var metadata = track ?? pendingTitle;
         bool isPlaying = metadata != null && metadata.Playing;
@@ -1162,6 +1175,12 @@ internal sealed partial class SyncedLyrics
             Translation == OriginalOnly ? null : "繁中譯文會跟著目前這句");
     }
 
+    private string LayerFont(int slot,string fallback)
+    {
+        int choice=Presentation[slot];
+        return choice==1 ? ChineseFont : choice==2 ? JapaneseFont : choice==3 ? "Segoe UI" : fallback;
+    }
+
     internal static string ChooseFont(string text)
     {
         int kana = 0, hangul = 0, han = 0;
@@ -1202,6 +1221,7 @@ internal sealed partial class SyncedLyrics
                 int limit = char.IsHighSurrogate(text[i][1023]) ? 1023 : 1024;
                 text[i] = text[i].Substring(0, limit) + "…";
             }
+        if (!intro) family=LayerFont(11,family);
         int requested = (int)Math.Round(Math.Max(16, Math.Min(32, size.Height / 12f)) * 1.25f * textScale);
         int minimum = Math.Min(requested, 12);
         // Stop shrinking a long current line at a readable size and wrap it
@@ -1231,9 +1251,9 @@ internal sealed partial class SyncedLyrics
                 using (var primary = new Font(family, pixels, weight, GraphicsUnit.Pixel))
                 using (var context = intro || single ? null : new Font(family, Math.Max(1, (int)Math.Round(pixels * 2.0 / 3)),
                     weight, GraphicsUnit.Pixel))
-                using (var secondary = intro || bilingual ? new Font(intro ? family : ChineseFont, Math.Max(1, (int)Math.Round(pixels * (intro ? 0.78 : LayerScale[Presentation[3]]))),
+                using (var secondary = intro || bilingual ? new Font(intro ? family : LayerFont(13,ChineseFont), Math.Max(1, (int)Math.Round(pixels * (intro ? 0.78 : LayerScale[Presentation[3]]))),
                     weight, GraphicsUnit.Pixel) : null)
-                using (var phonetic = string.IsNullOrWhiteSpace(reading) ? null : new Font(LatinFont,
+                using (var phonetic = string.IsNullOrWhiteSpace(reading) ? null : new Font(LayerFont(12,LatinFont),
                     Math.Max(1, (int)Math.Round(pixels * LayerScale[Presentation[0]])), weight, GraphicsUnit.Pixel))
                 {
                     float longest = 0, originalWidth = 0;
@@ -1271,7 +1291,7 @@ internal sealed partial class SyncedLyrics
                     int translationStep = bilingual ? (int)Math.Ceiling(secondary.GetHeight(measure) * 1.12) : 0;
                     int readingStep = phonetic == null ? 0 : (int)Math.Ceiling(phonetic.GetHeight(measure) * 1.12);
                     int readingHeight = pronunciation == null ? 0 : readingStep * pronunciation.Length;
-                    int gap = readingHeight > 0 && translated.Length > 0 ? Math.Max(2, pixels / 10) : 0;
+                    int gap = readingHeight > 0 && translated.Length > 0 ? Math.Max(2, pixels / (Presentation[14]==1 ? 18 : Presentation[14]==2 ? 5 : 10)) : 0;
                     int extra = wrapExtra + readingHeight + gap + (bilingual ? translationStep * translated.Length : 0);
                     int height = slot * count + extra;
                     if (intro)
