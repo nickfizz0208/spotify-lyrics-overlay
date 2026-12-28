@@ -599,15 +599,24 @@ internal static partial class OverlayUpdateTests
                 overlay.Show();
                 try
                 {
+                    // UtcNow can repeat on a Windows runner. Unchanged position,
+                    // duration AND timestamp deliberately enter the stale-clock guard.
+                    var firstStamp = DateTimeOffset.UtcNow.AddMilliseconds(-100);
                     for (int n = 0; n < 100; n++)
                     {
-                        var snapshotTime = DateTimeOffset.UtcNow;
+                        var snapshotTime = firstStamp.AddMilliseconds(n);
                         await switching.ApplyTrack(Sample("Switch " + n, 0.1, snapshotTime));
                         if (n % 10 == 0) await Task.Delay(16);
                     }
                     await Task.Delay(350);
                     Assert(switching.Title == "Switch 99" && switching.HasLyrics && switching.LineIndex == 0,
                         "100 rapid track changes leave the final recording visible");
+                    await switching.ApplyTrack(Sample("Switch 100", 0.1, firstStamp.AddMilliseconds(99)));
+                    Assert(!switching.HasLyrics && switching.Title == "Switch 100",
+                        "identical timeline after metadata change waits without stale lyrics");
+                    await switching.ApplyTrack(Sample("Switch 100", 0.1, DateTimeOffset.UtcNow));
+                    Assert(switching.HasLyrics && switching.LineIndex == 0 && switching.Title == "Switch 100",
+                        "first distinct timeline resumes the pending song");
                 }
                 finally { overlay.Close(); }
             }
