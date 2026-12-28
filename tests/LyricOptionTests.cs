@@ -341,10 +341,35 @@ internal static partial class OverlayUpdateTests
 
     private static async Task CheckLanguageBatches()
     {
+        Func<int,double,List<SyncedLyrics.Line>> sample = (source, shift) => Enumerable.Range(0, 8)
+            .Select(i => new SyncedLyrics.Line { Source = source, Text = "anchor" + (char)('a'+i), Seconds = 5*i + shift }).ToList();
+        var late = sample(1, 0.5);
+        var first = sample(2, 0);
+        var second = sample(4, 0);
+        Assert(SyncedLyrics.ConsensusOffset(late, new[] { first, second }) == 0.5, "consistent independent clocks");
+        Assert(SyncedLyrics.ConsensusOffset(late, new[] { first, first }) == 0, "duplicate clocks cannot vote twice");
+        second[4].Seconds += 1;
+        Assert(SyncedLyrics.ConsensusOffset(late, new[] { first, second }) == 0, "reject drifting clocks");
+        first[0].Reading = "anchor";
+        Assert(SyncedLyrics.SourceQuality(first) > SyncedLyrics.SourceQuality(late), "reading coverage tie break");
+        Assert(Overlay.ValidProfile(new[] { -200, 10, 500, 280, 1, 1 }) &&
+            !Overlay.ValidProfile(new[] { 0, 0, 500, 280, 99, 1 }), "profile bounds and preset validation");
+        Assert(Romanization.ConvertLine("색연필", false) == "saengnyeonpil" &&
+            Romanization.ConvertLine("꽃잎", false) == "kkonnip", "compound nasal insertion");
         var rows = SyncedLyrics.Parse("[00:01]Hello\n[00:02]朝の空\n[00:03]안녕하세요\n[00:05]Hello\n[00:06]World");
         foreach (var row in rows) row.Source = SyncedLyrics.Lrclib;
         rows[4].Chinese = "世界";
         var engine = new SyncedLyrics { Translation = SyncedLyrics.OnlineTranslation };
+        var context = SyncedLyrics.Parse("[00:01]One\n[00:02]Two\n[00:04]Three\n[00:05]Four");
+        foreach (var row in context) row.Source = SyncedLyrics.Lrclib;
+        context[2].Chinese = "三";
+        var lengths = new List<int>();
+        await engine.TranslateMissing(context, CancellationToken.None, (batch, token, language) =>
+        {
+            lengths.Add(batch.Length);
+            return null;
+        });
+        Assert(lengths.SequenceEqual(new[] { 2, 1 }), "keep adjacent missing lines without crossing a known translation");
         var languages = new List<string>();
         await engine.TranslateMissing(rows, CancellationToken.None, (batch, token, language) =>
         {

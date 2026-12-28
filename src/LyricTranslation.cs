@@ -115,8 +115,13 @@ internal sealed partial class SyncedLyrics
     internal async Task TranslateMissing(List<Line> rows, CancellationToken token,
         Func<string[], CancellationToken, string, string[]> translate)
     {
-        bool japanese = (Lines == rows && japaneseSong) || rows.Any(row => ContainsKana(row.Text));
+        bool japanese = (Lines == rows && japaneseSong) || rows.Any(row => row.Source != 0 && ContainsKana(row.Text));
         int start = index < 0 || index >= rows.Count ? 0 : index;
+        var positions = new Dictionary<Line,int>();
+        for (int n = 0; n < rows.Count; n++) positions[rows[n]] = n;
+        if (start > 0 && rows[start-1].Source != 0 && rows[start-1].Chinese == null &&
+            rows[start-1].Text.Length + rows[start].Text.Length < 320 &&
+            Language(rows[start-1].Text, japanese) == Language(rows[start].Text, japanese)) start--;
         var pending = rows.Skip(start).Concat(rows.Take(start))
             .Where(x => x.Source != 0 && x.Chinese == null && x.Text.Length > 0 && x.Text.Length <= 300)
             .GroupBy(x => x.Text).Take(200)
@@ -131,7 +136,11 @@ internal sealed partial class SyncedLyrics
                 int first = i;
                 int length = 0;
                 while (i < groups.Length && i - first < 12 && length + groups[i].Key.Length <= 320)
+                    {
+                    if (i > first && (positions[groups[i].First()] != positions[groups[i-1].First()] + 1 ||
+                        groups[i].First().Seconds - groups[i-1].First().Seconds > 10)) break;
                     length += groups[i++].Key.Length + 1;
+                }
                 var batch = groups.Skip(first).Take(i - first).Select(x => x.Key).ToArray();
                 if (++requests > 30) return;
                 token.ThrowIfCancellationRequested();

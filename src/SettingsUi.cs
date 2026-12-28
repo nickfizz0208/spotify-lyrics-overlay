@@ -627,6 +627,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 blocks.Add(Heading("浮窗", "調整快捷鍵　" + overlay.Shortcuts.Describe(ShortcutMap.Edit)));
                 blocks.Add(LockCard());
                 var window = new Card();
+                window.AddRow(new Row("遊戲專屬設定", "依執行檔名稱切換位置、尺寸、字級與文字透明度", new ButtonPair(
+                    new FlatButton("儲存", false, delegate { overlay.ManageProfile(this, false); }),
+                    new FlatButton("移除", false, delegate { overlay.ManageProfile(this, true); }))));
                 window.AddRow(new Row("顯示浮窗", overlay.Shortcuts.Describe(1), new ToggleSwitch(overlay.Visible, on =>
                 {
                     if (on != overlay.Visible) overlay.ToggleOverlay();
@@ -686,7 +689,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
         bool lockResult = "鎖定字幕編輯".Contains(query) || "遊戲模式".Contains(query);
-        bool themeResult = DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
+        bool themeResult = SpacingLabels.Any(x => x.Contains(query)) || DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
         bool shortcutResult = "快捷鍵".Contains(query);
         var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !themeResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
         if (found.Count > 0) blocks.Add(SettingsCard(found));
@@ -828,7 +831,23 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 return choice;
             })));
         }
+        for (int i = 0; i < SpacingLabels.Length; i++)
+        {
+            int slot = i;
+            if (!SpacingLabels[i].Contains(query)) continue;
+            card.AddRow(new Row(SpacingLabels[i], null, new Segmented(new[] { "緊密", "標準", "寬鬆" }, lyrics.Spacing[i], choice =>
+            {
+                if (lyrics.Spacing[slot] == choice) return choice;
+                RememberAppearance();
+                lyrics.Spacing[slot] = choice;
+                overlay.RefreshPresentation();
+                if (preview != null) preview.Invalidate();
+                return choice;
+            })));
+        }
     }
+
+    private static readonly string[] SpacingLabels = { "原文行距", "拼音行距", "翻譯行距" };
 
     private void AddPriority(Card card)
     {
@@ -854,6 +873,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         var selected = menu.Appearance.Items.SelectMany(item => item.DropDownItems.OfType<ToolStripMenuItem>())
             .Where(choice => choice.Checked).ToArray();
+        var spacing = (int[])lyrics.Spacing.Clone();
         var presentation = (int[])lyrics.Presentation.Clone();
         var text = overlay.CustomText;
         var outline = overlay.Caption.Outline;
@@ -861,6 +881,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         int theme = UiTheme.Rgb, opacity = UiTheme.Opacity, blurLevel = UiTheme.Blur;
         return delegate
         {
+            spacing.CopyTo(lyrics.Spacing, 0);
             presentation.CopyTo(lyrics.Presentation, 0);
             UiTheme.Rgb = theme;
             UiTheme.Opacity = opacity;
@@ -1055,6 +1076,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string detail = lyrics.HasTrack ? lyrics.Status + (lyrics.HasLyrics ? " · " + lyrics.Lines.Count(l => l.Text.Length > 0) +
             " 句，" + lyrics.Lines.Count(l => l.Words != null) + " 句逐字，" + lyrics.Lines.Count(l => l.Chinese != null) + " 句譯文" : "") : "播放歌曲後可以調整這首歌";
         card.AddRow(new Row(title, detail, new FlatButton("換一個歌詞版本", false, delegate { overlay.NextLyricVersion(); ShowCategory(1); })));
+        card.AddRow(new Row("拼音校正", "只儲存在本機，同曲相同歌詞共用", new FlatButton("編輯拼音", false,
+            delegate { lyrics.EditReading(this, overlay.RefreshPresentation); })));
         card.AddRow(new Row("歌詞時間", "±0.1 秒　Shift 0.05 秒　Ctrl 0.5 秒", new OffsetControl(lyrics, overlay)));
         card.AddRow(new Row("找不到或抓錯歌詞", "用曲庫的寫法重新搜尋，或匯入自己的 LRC", new ButtonPair(
             new FlatButton("手動搜尋", false, delegate { overlay.SearchLyrics(); ShowCategory(1); }),

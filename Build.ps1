@@ -53,6 +53,8 @@ using System.Reflection;
         'src\SpotifyLyricsOverlay.cs'
         'src\LyricsFrame.cs'
         'src\CaptionStyle.cs'
+        'src\LyricQuality.cs'
+        'src\OverlayOptions.cs'
         'src\InkDialog.cs'
         'src\SyncedLyrics.cs'
         'src\MediaSessions.cs'

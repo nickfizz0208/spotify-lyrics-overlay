@@ -44,7 +44,17 @@ internal static class Romanization
                 int following = text[i+1] - '가', next = following / 588;
                 if (tail == 11 && next != 11 &&
                     (text[i] == '밟' || text[i] == '넓' && "죽둥적".IndexOf(text[i+1]) >= 0)) end = "p";
-                if (next == 11)
+                // Insert ㄴ only at known compound boundaries, never before ordinary vowel suffixes.
+                if (next == 11 && ((text[i+1] == '잎' && "꽃깻풀솔".IndexOf(text[i]) >= 0) ||
+                    (text[i] == '색' && text.IndexOf("연필", i+1, StringComparison.Ordinal) == i+1) ||
+                    (text[i] == '솜' && text.IndexOf("이불", i+1, StringComparison.Ordinal) == i+1) ||
+                    (text[i] == '한' && text.IndexOf("여름", i+1, StringComparison.Ordinal) == i+1)))
+                {
+                    carry = end == "l" ? 19 : 2;
+                    if (end == "k") end = "ng";
+                    else if (end == "t") end = "n";
+                }
+                else if (next == 11)
                 {
                     // ㄳ, ㄽ and ㅄ release a tense s before a vowel.
                     carry = tail == 3 || tail == 12 || tail == 18 ? 10 : Link[tail];
@@ -198,6 +208,8 @@ internal static class Romanization
         const string standard = "誰張動蟻飛満風確夢掻飲見進師";
         for (int i = 0; i < variants.Length; i++)
             if (text.IndexOf(variants[i]) >= 0) text = text.Replace(variants[i], standard[i]);
+        text = Regex.Replace(text, "何時(?=も|か|までも|だって|の日か)", "いつ");
+        text = Regex.Replace(text, "何時(?=に|から|まで|です|だろう|頃|半)", "なんじ");
         return text.Replace("一輪草", " いちりんそう ")
             .Replace("晴るる原", " ハルル ハラ ")
             .Replace("詠む歌や", " よむ うた や ").Trim();
@@ -509,7 +521,7 @@ internal sealed partial class SyncedLyrics
 {
     internal bool Romanize;
     private bool japaneseSong;
-    private string readingText, readingSource, displayReading;
+    private string readingTrack, readingText, readingSource, displayReading;
     internal int[] CurrentReadingEnds { get { return Romanize && HasPreviewLine ? Lines[index].ReadingEnds : null; } }
     internal string CurrentReading
     {
@@ -517,11 +529,12 @@ internal sealed partial class SyncedLyrics
         {
             if (!Romanize || !HasPreviewLine) return null;
             var row = Lines[index];
-            if (readingText != row.Text || readingSource != row.Reading)
+            if (readingTrack != activeTrack || readingText != row.Text || readingSource != row.Reading)
             {
                 readingText = row.Text;
                 readingSource = row.Reading;
-                displayReading = Romanization.CorrectReading(readingText, readingSource);
+                readingTrack = activeTrack;
+                displayReading = SavedReading(readingText) ?? Romanization.CorrectReading(readingText, readingSource);
             }
             return displayReading;
         }

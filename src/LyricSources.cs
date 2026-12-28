@@ -454,7 +454,7 @@ internal sealed partial class SyncedLyrics
                 // Chinese lyrics need no translation, so they never wait for another catalog.
                 if (Preferred(rows, translation)) return rows;
                 double coverage = TranslationShare(rows);
-                if (coverage > bestCoverage)
+                if (coverage > bestCoverage || (coverage == bestCoverage && SourceQuality(rows) > SourceQuality(original)))
                 {
                     original = rows;
                     bestCoverage = coverage;
@@ -551,13 +551,19 @@ internal sealed partial class SyncedLyrics
                         pending.RemoveAt(done);
                     }
                 }
-                foreach (int id in priority ?? AutomaticOrder)
+                // Use only finished results from this request. Do not wait for more providers.
+                var completed = (priority ?? AutomaticOrder).Where(id => jobs.ContainsKey(id) &&
+                    jobs[id].Status == TaskStatus.RanToCompletion).ToArray();
+                double correction = ConsensusOffset(selected, completed.Select(id => jobs[id].Result));
+                foreach (int id in completed)
                     if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion)
                     {
                         var other = jobs[id].Result;
                         MatchTiming(selected, other);
                         FillExtras(selected, other, translation != OriginalOnly);
                     }
+                if (correction != 0 && !selected.Any(x => x.Words != null))
+                    foreach (var row in selected) row.AutomaticOffset = correction;
                 return selected;
             }
             finally

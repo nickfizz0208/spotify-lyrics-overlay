@@ -108,7 +108,13 @@ internal sealed partial class SyncedLyrics
     // Lyric decisions use the shifted position; the playback clock itself does not.
     private double LyricPosition(Track track, DateTimeOffset now)
     {
-        return track.PositionAt(now) + offset;
+        return track.PositionAt(now) + EffectiveOffset(Lines);
+    }
+
+    internal double EffectiveOffset(List<Line> rows)
+    {
+        return offset != 0 || Provider != Automatic || rows == null || rows.Count == 0 ||
+            rows[0].Source == 0 ? offset : rows[0].AutomaticOffset;
     }
 
     // ---- Manual search terms, per song ----
@@ -242,6 +248,7 @@ internal sealed partial class SyncedLyrics
     private sealed class StoredLyrics
     {
         public int Format, Variant;
+        public double Auto;
         public long Fetched;
         public List<StoredLine> Lines;
     }
@@ -308,6 +315,7 @@ internal sealed partial class SyncedLyrics
                     }
                     if (last != line.Text.Length) return null;
                 }
+                if (variant == 0 && Provider == Automatic && Math.Abs(stored.Auto) <= 1.5) line.AutomaticOffset = stored.Auto;
                 lines.Add(line);
             }
             // Most recently used files survive the size limit.
@@ -339,6 +347,7 @@ internal sealed partial class SyncedLyrics
             var stored = new StoredLyrics
             {
                 Format = CacheFormat, Variant = variant, Fetched = fetched.Ticks,
+                Auto = variant == 0 && Provider == Automatic ? lines[0].AutomaticOffset : 0,
                 Lines = lines.Select(line => new StoredLine
                 {
                     S = line.Seconds, T = line.Text, C = line.Chinese, R = line.ReadingChecked ? null : line.Reading, O = line.Source,

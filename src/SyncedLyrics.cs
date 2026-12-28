@@ -113,6 +113,8 @@ internal sealed partial class SyncedLyrics
                 {
                     int sourceId = Lines[Math.Max(0, index)].Source;
                     string source = (sourceId == 0 ? "本機" : Providers[sourceId]) + loadStatus;
+                    if (offset == 0 && EffectiveOffset(Lines) != 0)
+                        source += " · 自動校時 " + EffectiveOffset(Lines).ToString("+0.00;-0.00") + " 秒";
                     if (Translation != OriginalOnly && !Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)))
                         return source + (lookup != null && Translation == OnlineTranslation ? " 翻譯中" : " 僅原文");
                     return source + " 同步中";
@@ -137,7 +139,7 @@ internal sealed partial class SyncedLyrics
 
     internal sealed class Line
     {
-        internal double Seconds;
+        internal double Seconds, AutomaticOffset;
         internal string Text, Chinese, Reading;
         internal bool ReadingChecked;
         internal string ReviewedSource;
@@ -422,11 +424,11 @@ internal sealed partial class SyncedLyrics
                 {
                     var timed = await words;
                     if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
-                    MatchTiming(lyrics, timed);
+                    if (lyrics[0].AutomaticOffset == 0) MatchTiming(lyrics, timed);
                     FillExtras(lyrics, timed, Translation != OriginalOnly);
                     // Prefer a fully word-timed version of the same recording over a guess,
                     // unless the user picked this version on purpose.
-                    var better = VariantFor(key) > 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, query), Translation != OriginalOnly);
+                    var better = VariantFor(key) > 0 || lyrics[0].AutomaticOffset != 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, query), Translation != OriginalOnly);
                     if (better != lyrics)
                     {
                         lyrics = better;
@@ -499,9 +501,12 @@ internal sealed partial class SyncedLyrics
 
     internal void Remember(string key, List<Line> lyrics, DateTime now, bool instrumental = false)
     {
-        if (cache.Count >= 64 && !cache.ContainsKey(key))
+        cache.Remove(key);
+        int total = (lyrics == null ? 0 : lyrics.Count) + cache.Values.Sum(x => x.Lines == null ? 0 : x.Lines.Count);
+        while (cache.Count > 0 && (cache.Count >= 64 || total > 8000))
         {
             var oldest = cache.OrderBy(pair => pair.Value.Expires > now).ThenBy(pair => pair.Value.Used).First();
+            if (oldest.Value.Lines != null) total -= oldest.Value.Lines.Count;
             cache.Remove(oldest.Key);
         }
         cache[key] = new CachedLyrics
@@ -592,7 +597,7 @@ internal sealed partial class SyncedLyrics
         }
         if (isPlaying && lyrics != null)
         {
-            double at = LyricPosition(track, clock ?? DateTimeOffset.UtcNow);
+            double at = track.PositionAt(clock ?? DateTimeOffset.UtcNow) + EffectiveOffset(lyrics);
             nextIndex = DisplayIndex(lyrics, at, track.Length);
             if (activeTrack == key && Lines != null && Lines != lyrics && index >= 0 &&
                 Lines[index].Source != 0 && lyrics[0].Source != 0 &&
@@ -1261,12 +1266,12 @@ internal sealed partial class SyncedLyrics
                     }
                     int width = (int)Math.Ceiling(longest) + 12;
                     float lineHeight = primary.GetHeight(measure);
-                    int slot = (int)Math.Ceiling(lineHeight * 1.55);
+                    int slot = (int)Math.Ceiling(lineHeight * Leading(0, 1.55));
                     int titleHeight = 0, artistHeight = 0, artistTop = 0;
-                    int step = (int)Math.Ceiling(lineHeight * 1.08);
+                    int step = (int)Math.Ceiling(lineHeight * Leading(0, 1.08));
                     int wrapExtra = rows != null ? step * (rows.Length - 1) : 0;
-                    int translationStep = bilingual ? (int)Math.Ceiling(secondary.GetHeight(measure) * 1.12) : 0;
-                    int readingStep = phonetic == null ? 0 : (int)Math.Ceiling(phonetic.GetHeight(measure) * 1.12);
+                    int translationStep = bilingual ? (int)Math.Ceiling(secondary.GetHeight(measure) * Leading(2, 1.12)) : 0;
+                    int readingStep = phonetic == null ? 0 : (int)Math.Ceiling(phonetic.GetHeight(measure) * Leading(1, 1.12));
                     int readingHeight = pronunciation == null ? 0 : readingStep * pronunciation.Length;
                     int gap = readingHeight > 0 && translated.Length > 0 ? Math.Max(2, pixels / 10) : 0;
                     int extra = wrapExtra + readingHeight + gap + (bilingual ? translationStep * translated.Length : 0);
