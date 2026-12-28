@@ -15,6 +15,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
 {
     internal static readonly Color Surface = Color.FromArgb(24, 24, 26);
     internal static readonly Color Side = Color.FromArgb(16, 16, 18);
+    // Native edit text needs an opaque strip, so this colour is not a glass material.
+    internal static readonly Color Field = Color.FromArgb(22, 22, 25);
     internal static readonly Color CardColor = Color.FromArgb(42, 42, 46);
     internal static readonly Color Rule = Color.FromArgb(58, 58, 64);
     internal static readonly Color Ink = Color.FromArgb(240, 240, 242);
@@ -346,16 +348,16 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         var sidebar = new GlassPanel { Dock = DockStyle.Left, Width = 216, BackColor = Surface };
         var sideCard = new RoundPanel { Fill = Side };
         sidebar.Controls.Add(sideCard);
-        var searchBox = new RoundPanel { Fill = Side, BackColor = Side, Radius = InnerRadius };
+        var searchBox = new RoundPanel { Fill = Field, BackColor = Field, Radius = InnerRadius };
         search = new SearchField
         {
-            BorderStyle = BorderStyle.None, BackColor = Side,
+            BorderStyle = BorderStyle.None, BackColor = Field,
             ForeColor = Ink, Font = new Font(FontName, 10), Text = "",
         };
         var lens = new GlassLabel
         {
             Text = IconFont != null ? "\uE721" : "", Font = new Font(IconFont ?? FontName, 9.5f), ForeColor = Muted,
-            BackColor = Side, TextAlign = ContentAlignment.MiddleCenter,
+            BackColor = Field, TextAlign = ContentAlignment.MiddleCenter,
         };
         lens.Click += delegate { search.Focus(); };
         searchBox.Controls.Add(lens);
@@ -415,7 +417,15 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         protected override void WndProc(ref Message m)
         {
             base.WndProc(ref m);
-            if (m.Msg != 0x000F || TextLength != 0 || !IsHandleCreated || IsDisposed) return;
+            if (!IsHandleCreated || IsDisposed) return;
+            if (m.Msg == 0x000F && TextLength == 0) DrawCue();
+            // The edit control also draws outside WM_PAINT: typing, IME composition,
+            // selection and caret blinking all leave GDI pixels with zero alpha.
+            var owner = FindForm() as SettingsWindow;
+            if (owner != null && owner.GlassActive) SettingsGlass.MakeOpaque(this);
+        }
+        private void DrawCue()
+        {
             using (var g = Graphics.FromHwnd(Handle))
             using (var args = new PaintEventArgs(g, ClientRectangle))
                 SettingsGlass.Paint(this, args, delegate(PaintEventArgs paint)

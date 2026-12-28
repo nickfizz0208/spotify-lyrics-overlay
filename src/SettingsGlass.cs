@@ -116,6 +116,26 @@ internal static class SettingsGlass
     [DllImport("gdi32.dll")] private static extern int SetDIBitsToDevice(IntPtr dc, int x, int y, int width, int height,
         int sourceX, int sourceY, int start, int lines, IntPtr pixels, ref Native.BitmapHeader header, int usage);
 
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+    [DllImport("gdi32.dll")] private static extern int StretchDIBits(IntPtr dc, int x, int y, int width, int height,
+        int sourceX, int sourceY, int sourceWidth, int sourceHeight, ref uint pixel, ref Native.BitmapHeader header, int usage, int operation);
+
+    // ORs full alpha into a native control's pixels without changing their colours.
+    internal static void MakeOpaque(Control control)
+    {
+        IntPtr dc = GetDC(control.Handle);
+        if (dc == IntPtr.Zero) return;
+        try
+        {
+            uint pixel = 0xff000000;
+            var header = new Native.BitmapHeader { Size = 40, Width = 1, Height = 1, Planes = 1, BitsPerPixel = 32 };
+            StretchDIBits(dc, 0, 0, control.ClientSize.Width, control.ClientSize.Height, 0, 0, 1, 1,
+                ref pixel, ref header, 0, 0x00EE0086); // SRCPAINT
+        }
+        finally { ReleaseDC(control.Handle, dc); }
+    }
+
     internal static bool Supported(int build, bool remote, bool highContrast, bool composition)
     {
         return build >= 17134 && !remote && !highContrast && composition;

@@ -979,6 +979,40 @@ internal static partial class OverlayUpdateTests
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool BitBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, int operation);
+
+    // Reads the window's own pixels: a screenshot can look right while alpha is zero.
+    private static void CheckOpaque(System.Windows.Forms.Control control, string label)
+    {
+        int width = control.ClientSize.Width, height = control.ClientSize.Height, clear = 0, bright = 0;
+        using (var g = Graphics.FromHwnd(control.Handle))
+        {
+            IntPtr source = g.GetHdc(), pixels, memory = Native.CreateCompatibleDC(source);
+            var header = new Native.BitmapHeader { Size = 40, Width = width, Height = -height, Planes = 1, BitsPerPixel = 32 };
+            IntPtr dib = Native.CreateDIBSection(source, ref header, 0, out pixels, IntPtr.Zero, 0);
+            IntPtr previous = Native.SelectObject(memory, dib);
+            try
+            {
+                Assert(BitBlt(memory, 0, 0, width, height, source, 0, 0, 0x00CC0020), "read " + label);
+                for (int i = 0; i < width * height; i++)
+                {
+                    var color = Color.FromArgb(System.Runtime.InteropServices.Marshal.ReadInt32(pixels, i * 4));
+                    if (color.A != 255) clear++;
+                    if (color.G > 120) bright++;
+                }
+            }
+            finally
+            {
+                Native.SelectObject(memory, previous);
+                Native.DeleteObject(dib);
+                Native.DeleteDC(memory);
+                g.ReleaseHdc(source);
+            }
+        }
+        Assert(clear == 0 && bright > 0, label + " must be opaque on glass; non-opaque=" + clear + " bright=" + bright);
+    }
+
     private static void CheckSettingsWindow()
     {
         CheckShortcuts();
@@ -1214,15 +1248,23 @@ internal static partial class OverlayUpdateTests
                     .SequenceEqual(new[] { "毛玻璃透明度", "毛玻璃模糊度" }), "opacity and blur without manual glass switch");
                 var field = Descendants(window).OfType<SettingsWindow.SearchField>().Single();
                 var strip = (SettingsWindow.RoundPanel)field.Parent;
-                Assert(strip.Fill == SettingsWindow.Side && strip.BackColor == SettingsWindow.Side &&
-                    strip.Border == Color.Empty && strip.Controls.Cast<System.Windows.Forms.Control>().All(c => c.BackColor == SettingsWindow.Side) &&
-                    field.BorderStyle == System.Windows.Forms.BorderStyle.None, "search field and lens share the borderless sidebar background");
+                Assert(strip.Fill == SettingsWindow.Field && strip.BackColor == SettingsWindow.Field &&
+                    strip.Border == Color.Empty && strip.Controls.Cast<System.Windows.Forms.Control>().All(c => c.BackColor == SettingsWindow.Field) &&
+                    SettingsGlass.Material(SettingsWindow.Field).A == 255 &&
+                    field.BorderStyle == System.Windows.Forms.BorderStyle.None, "search field and lens share a borderless opaque background");
                 Assert(SettingsWindow.SearchField.Cue == Color.FromArgb(207, 210, 218) &&
                     SettingsWindow.SearchField.Cue.GetBrightness() > SettingsWindow.Muted.GetBrightness() &&
                     field.TextLength == 0, "brighter hint is separate from search input");
                 field.Text = "透明度";
                 Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title)
                     .SequenceEqual(new[] { "底色透明度", "歌詞透明度", "毛玻璃透明度", "拼音不透明度", "譯文不透明度" }), "opacity search follows settings order");
+                if (window.GlassActive)
+                {
+                    field.Update();
+                    CheckOpaque(field, "painted search text");
+                    SendMessage(field.Handle, 0x0102, new IntPtr('A'), IntPtr.Zero); // drawn without WM_PAINT
+                    CheckOpaque(field, "typed search text");
+                }
                 field.Clear();
                 using (var toggle = new SettingsWindow.ToggleSwitch(false, on => on))
                 using (var pixels = new Bitmap(52, 28))
