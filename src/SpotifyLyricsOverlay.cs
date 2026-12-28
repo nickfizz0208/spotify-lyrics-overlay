@@ -924,12 +924,55 @@ internal sealed class Overlay : Form
         UpdateOverlay();
     }
 
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+    [DllImport("gdi32.dll")] private static extern uint GetPixel(IntPtr dc,int x,int y);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int WindowStyle(IntPtr hwnd,int index);
+    private DateTimeOffset nextContrast;
+    private int shadowOverride;
+    private void CheckContrast(DateTimeOffset now)
+    {
+        var p=syncedLyrics.Presentation;
+        if (p[17]==0 && p[18]==0 && p[19]==0 && shadowOverride==0) return;
+        if (now<nextContrast) return;
+        nextContrast=now.AddSeconds(1);
+        int style=0;
+        if ((p[18]!=0 || p[19]!=0) && DesktopUpdates.ForegroundIsFullscreen())
+        {
+            int flags=WindowStyle(GetForegroundWindow(),-16);
+            style=p[(flags & 0x00c00000)==0 && (flags & unchecked((int)0x80000000))!=0 ? 19 : 18];
+        }
+        if (style==0 && p[17]!=0 && !lyricHitArea.IsEmpty)
+        {
+            IntPtr dc=GetDC(IntPtr.Zero);
+            if (dc!=IntPtr.Zero)
+            {
+                try
+                {
+                    int total=0,count=0;
+                    for(int n=1;n<=3;n++)
+                    {
+                        uint pixel=GetPixel(dc,lyricHitArea.Left+n*lyricHitArea.Width/4,lyricHitArea.Top-2);
+                        if(pixel==uint.MaxValue) continue;
+                        total+=(int)((pixel&255)*3+((pixel>>8)&255)*6+((pixel>>16)&255));
+                        count++;
+                    }
+                    if(count>0) style=total/count>(shadowOverride==2 ? 1080 : 1400) ? 2 : 1;
+                }
+                finally { ReleaseDC(IntPtr.Zero,dc); }
+            }
+        }
+        if (style!=shadowOverride) { shadowOverride=style; DrawFrame(); }
+    }
+
     private bool pointerNear;
     private void UpdateOverlay()
     {
         if (!Visible || IsDisposed || adjusting) return;
         if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
         var now = DateTimeOffset.UtcNow;
+        CheckContrast(now);
         int delay = syncedLyrics.Tick(now);
         animation.Interval = syncedLyrics.Presentation[15]==1 ? 6 : 16;
         if (pointerNear || syncedLyrics.Presentation[10]==1)
@@ -1125,7 +1168,7 @@ internal sealed class Overlay : Form
         Bitmap visibleFrame = opacity == 0 ? null : shownFrame;
         // Only the animation fade applies to the complete composited surface.
         retryFrame = !LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
-            scale, shadowStyle == 1, true, opacity, syncedLyrics.Centered, 0xffffff, CurrentStyle(), TextOpacities[textOpacity]);
+            scale, shadowOverride==0 ? shadowStyle==1 : shadowOverride==2, true, opacity, syncedLyrics.Centered, 0xffffff, CurrentStyle(), TextOpacities[textOpacity]);
         if (retryFrame) return;
         hasFrame = visibleFrame != null;
         if (!hasFrame)

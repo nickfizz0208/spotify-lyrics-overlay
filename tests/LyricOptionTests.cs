@@ -548,6 +548,16 @@ internal static partial class OverlayUpdateTests
                 { Romanize = true, Translation = SyncedLyrics.ExistingTranslation };
             await playback.ApplyTrack(Sample("Long test", 0, cycleTime));
             CheckLongPlayback(playback, cycleTime);
+            Assert(Romanization.ConvertLine("다가 Love",false).Contains("Love") &&
+                Romanization.ConvertLine("앉히다",false)=="anchida","mixed text and Korean aspirated cluster");
+            Assert(playback.Presentation.Length==SyncedLyrics.Choices.Length,"presentation schema length");
+            playback.Tick(cycleTime.AddSeconds(1));
+            playback.Presentation[16]=1;
+            playback.Presentation[14]=2;
+            playback.Karaoke=true;
+            playback.EstimateKaraoke=true;
+            using(var focusedFrame=playback.Render(new Size(640,320),1))
+                Assert(focusedFrame!=null,"render extended presentation");
             var dictionaryFixture = new Dictionary<string,string>();
             Romanization.AddDictionary(dictionaryFixture,new StringReader("海辺,0,0,7,*,*,*,*,*,*,*,ウミベ,*\ninvalid"));
             Assert(dictionaryFixture.Count==1 && dictionaryFixture["海辺"]=="ウミベ","IPADIC input");

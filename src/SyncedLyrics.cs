@@ -55,8 +55,8 @@ internal sealed partial class SyncedLyrics
     private List<Line> pendingRows;
     internal bool Centered = true;
     // Reading size, colour, opacity / translation equivalents / speed / countdown / reading KTV.
-    internal readonly int[] Presentation = { 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
-    internal static readonly int[] Choices = { 3, 4, 3, 3, 4, 3, 3, 2, 2, 3, 2, 4, 4, 4, 3, 2 };
+    internal readonly int[] Presentation = { 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    internal static readonly int[] Choices = { 3, 4, 3, 3, 4, 3, 3, 2, 2, 3, 2, 4, 4, 4, 3, 2, 2, 2, 3, 3 };
     private static readonly int[] LayerColors = { 0xffffff, 0x8de6ff, 0xffe399, 0xffb8db };
     private static readonly int[] LayerAlpha = { 223, 175, 128 };
     private static readonly double[] LayerScale = { 0.65, 0.78, 0.92 };
@@ -1272,9 +1272,9 @@ internal sealed partial class SyncedLyrics
                         {
                             var extraRows = new List<string>();
                             if (phonetic != null)
-                                pronunciation = Wrapped(reading, phonetic, measure, format, wrap, room, ref longest);
+                                pronunciation = Wrapped(reading, phonetic, measure, format, wrap || originalWidth <= room, room, ref longest);
                             if (!string.IsNullOrWhiteSpace(translation))
-                                extraRows.AddRange(Wrapped(translation, secondary, measure, format, wrap, room, ref longest));
+                                extraRows.AddRange(Wrapped(translation, secondary, measure, format, wrap || originalWidth <= room, room, ref longest));
                             translated = extraRows.ToArray();
                         }
                         // Neighbours never force the current line smaller. They are elided instead.
@@ -1411,7 +1411,7 @@ internal sealed partial class SyncedLyrics
                         int[] breaks = rows.Length > 1 ? RowBreaks(active.Text, rows) : null;
                         if (rows.Length == 1 || breaks != null)
                             KaraokeMask.Attach(frame, bands.ToArray(), breaks, active, end, measure, primary,
-                                LyricPosition(latestTrack, DateTimeOffset.UtcNow));
+                                LyricPosition(latestTrack, DateTimeOffset.UtcNow), Presentation[16]==1);
                         var mask = frame.Tag as KaraokeMask;
                         if (mask != null && pronunciation != null && Presentation[8] == 1)
                             mask.AttachReading(frame, readingBands.ToArray(), reading, RowBreaks(reading, pronunciation),

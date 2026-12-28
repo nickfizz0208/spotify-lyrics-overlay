@@ -18,6 +18,7 @@ internal sealed class KaraokeMask
     private readonly float[] advances;
     private readonly SyncedLyrics.Word[] parts;
     private const int Feather = 4;
+    private bool glow;
     internal int Rows { get { return bands.Length; } }
     internal bool Rapid
     {
@@ -70,7 +71,7 @@ internal sealed class KaraokeMask
 
     // breaks[i] is the text index where visual row i + 1 begins.
     internal static void Attach(Bitmap frame, Rectangle[] areas, int[] breaks, SyncedLyrics.Line line, double end,
-        Graphics measure, Font font, double position)
+        Graphics measure, Font font, double position, bool glow = false)
     {
         if (end <= line.Seconds || (double.IsInfinity(end) && line.Words == null)) return;
         if (double.IsInfinity(end))
@@ -82,6 +83,7 @@ internal sealed class KaraokeMask
         if (starts == null) return;
         var parts = line.Words ?? Estimate(line, end);
         var mask = new KaraokeMask(areas, starts, line, end, MeasureStops(line, end, measure, font, parts), parts);
+        mask.glow=glow;
         if (!mask.Capture(frame)) return;
         frame.Tag = mask;
         mask.Advance(frame, position);
@@ -342,7 +344,13 @@ internal sealed class KaraokeMask
                 for (int y = 0; y < band.Area.Height; y++)
                 {
                     int value = band.Coverage[y * width + x];
-                    if (value == 0) continue;
+                    if (glow && value < 255 && x > 0 && x+1 < width && y > 0 && y+1 < band.Area.Height)
+                    {
+                        int p=y*width+x;
+                        int around=band.Coverage[p-1]+band.Coverage[p+1]+band.Coverage[p-width]+band.Coverage[p+width];
+                        value+= (int)((255-value)*around/4080.0 * (4*mix*(1-mix)));
+                    }
+                    if (value == 0 && !glow) continue;
                     uint* dst = (uint*)((byte*)bits.Scan0 + y * bits.Stride);
                     uint pixel = (uint)((alpha * value + 127) / 255) * 0x01010101u;
                     dst[x - left] = color == 0xffffff ? pixel : LyricsFrame.Tint(pixel, color);
