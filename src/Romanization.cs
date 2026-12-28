@@ -154,8 +154,31 @@ internal static class Romanization
         return map;
     }
 
+    private static string ResolveJapaneseTerms(string text)
+    {
+        return text.Replace("一輪草", " いちりんそう ")
+            .Replace("晴るる原", " ハルル ハラ ")
+            .Replace("詠む歌や", " よむ うた や ").Trim();
+    }
+
+    // Provider readings can survive in the on-disk cache. Only repair known
+    // misreadings when the corresponding Japanese context is present.
+    internal static string CorrectReading(string text, string reading)
+    {
+        if (reading == null || string.IsNullOrEmpty(text)) return reading;
+        const RegexOptions flags = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+        if (text.Contains("一輪草"))
+            reading = Regex.Replace(reading, @"\bichirin\s*kusa\b", "ichirinsou", flags);
+        if (text.Contains("晴るる原"))
+            reading = Regex.Replace(reading, @"\bharuru\s*gen\b", "haruru hara", flags);
+        if (text.Contains("詠む歌や"))
+            reading = Regex.Replace(reading, @"\byomu\s*ka\s*ya\b", "yomu uta ya", flags);
+        return reading;
+    }
+
     internal static string OfflineJapanese(string text)
     {
+        text = ResolveJapaneseTerms(text);
         // Apply productive counter, time and particle contexts before longest matching.
         text = Regex.Replace(text, @"(?<=[0-9一二三四五六七八九十])時(?=半|頃|間|に|から|まで|$)", "じ");
         text = text.Replace("何時", "なんじ").Replace("何度", "なんど").Replace("何回", "なんかい")
@@ -200,7 +223,7 @@ internal static class Romanization
             i++;
         }
         // Retain an unknown character in place instead of losing the entire cue.
-        string result = ReadKana(kana.ToString()).Trim();
+        string result = Regex.Replace(ReadKana(kana.ToString()), @"\s+", " ").Trim();
         return Regex.IsMatch(result, "[a-zA-Z]") && result != text ? result : null;
     }
 
@@ -239,6 +262,7 @@ internal static class Romanization
         string result = korean ? Korean(input) : input;
         if (kana || japanese && Han(input))
         {
+            result = ResolveJapaneseTerms(result);
             string fallback = result;
             if (!Han(result) && !Regex.IsMatch(result, "[はへ]")) return ReadKana(result);
             try { result = Japanese(result); }
@@ -262,9 +286,21 @@ internal sealed partial class SyncedLyrics
 {
     internal bool Romanize;
     private bool japaneseSong;
+    private string readingText, readingSource, displayReading;
     internal string CurrentReading
     {
-        get { return Romanize && HasPreviewLine ? Lines[index].Reading : null; }
+        get
+        {
+            if (!Romanize || !HasPreviewLine) return null;
+            var row = Lines[index];
+            if (readingText != row.Text || readingSource != row.Reading)
+            {
+                readingText = row.Text;
+                readingSource = row.Reading;
+                displayReading = Romanization.CorrectReading(readingText, readingSource);
+            }
+            return displayReading;
+        }
     }
 
     // The Windows reading service needs an STA on some installations.

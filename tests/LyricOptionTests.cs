@@ -396,6 +396,14 @@ internal static partial class OverlayUpdateTests
         Assert(Romanization.ConvertLine("오늘 Love", false) == "oneul Love", "keep mixed English");
         Assert(Romanization.ConvertLine("晴天", false) == null && Romanization.ConvertLine("English", true) == null,
             "no duplicate text on Chinese or English cues");
+        Assert(Romanization.ConvertLine("一輪草", true) == "ichirinsou" &&
+            Romanization.OfflineJapanese("一輪草") == "ichirinsou", "flower name uses compound pronunciation");
+        Assert(Romanization.ConvertLine("晴るる原", true) == "haruru hara" &&
+            Romanization.ConvertLine("詠む歌や", true) == "yomu uta ya", "contextual Japanese readings");
+        Assert(Romanization.CorrectReading("一輪草", "ichirin kusa") == "ichirinsou" &&
+            Romanization.CorrectReading("晴るる原", "haruru gen") == "haruru hara" &&
+            Romanization.CorrectReading("詠む歌や", "yomu kaya") == "yomu uta ya" &&
+            Romanization.CorrectReading("原作", "gen") == "gen", "repair cached readings only in context");
         Assert(Romanization.ConvertLine("電車が走る", true) != null, "Japanese without a language pack");
         Assert(Romanization.OfflineJapanese("小さく丸まって").Replace(" ", "") == "chiisakumarumatte",
             "adjective and gemination across a dictionary boundary");
