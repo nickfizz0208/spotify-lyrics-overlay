@@ -963,7 +963,7 @@ internal sealed class Overlay : Form
             }
             else
             {
-                int dissolve = newSong ? (rapid ? 100 : 180) : switchesTitle ? 150 : 0;
+                int dissolve = newSong ? (rapid ? 145 : 180) : switchesTitle ? 150 : 0;
                 ReplaceFrame(frame, adjacent ? Math.Sign(difference) : 0, dissolve);
             }
             StartFade(255, changedTrack || switchesTitle ? TrackFadeMilliseconds : FadeInMilliseconds);
@@ -974,13 +974,24 @@ internal sealed class Overlay : Form
     private void ReplaceFrame(Bitmap frame, int direction, int dissolve = 0)
     {
         if (dissolve > 0 && previousFrame != null && shownFrame != null && slide.IsRunning &&
-            slide.Elapsed.TotalMilliseconds < transitionMs && slide.Elapsed.TotalMilliseconds >= 16 && ClientSize.Width > 0 && ClientSize.Height > 0)
+            slide.Elapsed.TotalMilliseconds < transitionMs && ClientSize.Width > 0 && ClientSize.Height > 0)
         {
             float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / transitionMs);
+            // If the destination has barely appeared, retain the old visible
+            // bitmap rather than flashing the skipped track at full opacity.
+            if (progress < 0.08f)
+            {
+                shownFrame.Dispose();
+                shownFrame = previousFrame;
+                previousFrame = null;
+            }
+            else
+            {
             var visible = LyricsFrame.Snapshot(ClientSize, previousFrame, shownFrame, progress, slideDirection,
                 syncedLyrics.Centered);
             shownFrame.Dispose();
             shownFrame = visible;
+            }
         }
         slide.Reset();
         if (previousFrame != null) previousFrame.Dispose();

@@ -25,7 +25,7 @@ internal static partial class OverlayUpdateTests
             long managed = GC.GetTotalMemory(true);
             process.Refresh();
             long native = process.PrivateMemorySize64;
-            for (int second = 0; second < 7200; second++)
+            for (int second = 0; second < 28800; second++)
             {
                 var now = start.AddSeconds(second % 9);
                 source.Tick(now);
@@ -37,7 +37,7 @@ internal static partial class OverlayUpdateTests
             process.Refresh();
             long privateGrowth = process.PrivateMemorySize64 - native;
             long change = (long)CountGdiObjects(process.Handle, 0) - gdi;
-            Console.WriteLine("Playback simulation 7200 ticks 480 renders: GDI delta={0}, managed delta={1}, private delta={2}",
+            Console.WriteLine("Playback simulation 28800 ticks 1920 renders: GDI delta={0}, managed delta={1}, private delta={2}",
                 change, retained, privateGrowth);
             Assert(change < 16 && retained < 8 * 1024 * 1024 && privateGrowth < 64 * 1024 * 1024,
                 "bounded resource use during repeated seeks and rendering");
@@ -439,12 +439,36 @@ internal static partial class OverlayUpdateTests
             Romanization.OfflineJapanese("一輪草") == "ichirinsou" &&
             SyncedLyrics.CorrectReading("一輪草を", "ichrin kusa o", true) == "ichirinsou o",
             "compound flower name overrides stale split reading");
+        var segmentation = Romanization.Segment("甲乙丙", new Dictionary<string,string> {
+            { "甲乙", "a" }, { "甲", "b" }, { "乙丙", "c" } });
+        Assert(segmentation[0] == 1 && segmentation[1] == 2, "avoid stranding a final kanji");
+        var grouped = KaraokeMask.ReadingParts("一輪草と", "ichirinsou to",
+            Enumerable.Range(1,4).Select(k => new SyncedLyrics.Word { Start=k, End=k+1, Until=k }).ToArray());
+        Assert(grouped != null && grouped.Length == 2 && grouped[0].End == 4 && grouped[0].Until == 10,
+            "compound reading uses the complete timing span");
+        var history = new SyncedLyrics();
+        for (int runId=0;runId<5;runId++)
+        {
+            history.ObserveSource(SyncedLyrics.QQMusic, true, 100);
+            history.ObserveSource(SyncedLyrics.Lrclib, false, 900);
+        }
+        Assert(history.PreferEarlyQQ(), "promote reliable fallback");
+        history.SourceOrder = SyncedLyrics.AutomaticOrder.Reverse().ToArray();
+        Assert(!history.PreferEarlyQQ(), "manual priority wins");
+        var randomSeek = new Random(71);
+        for (int seekId=0;seekId<500;seekId++)
+        {
+            var instant = epoch.AddSeconds(seekId+3);
+            var targetTrack = Sample("smooth", randomSeek.Next(1,140) + seekId * 0.0001, instant);
+            smoothClock.Accept(targetTrack, instant);
+            Assert(Math.Abs(targetTrack.PositionAt(instant)-targetTrack.Position) <= 0.181, "seek calibration");
+        }
         var mappedGrass = KaraokeMask.ReadingParts("草と", "kusa to", new[] {
             new SyncedLyrics.Word { Start=1, End=2, Until=1 },
             new SyncedLyrics.Word { Start=2, End=3, Until=2 } });
         Assert(mappedGrass != null && mappedGrass[0].Until == 4, "reading follows word timing");
         foreach (string languageSeed in new[] {"Sample","花の色","하늘","臺灣"})
-            for(int sampleIndex=0;sampleIndex<50;sampleIndex++)
+            for(int sampleIndex=0;sampleIndex<100;sampleIndex++)
             {
                 string songName=languageSeed+sampleIndex;
                 var syntheticRecord=new SyncedLyrics.Record {trackName=songName,artistName="Artist",duration=120,
@@ -530,15 +554,15 @@ internal static partial class OverlayUpdateTests
                 overlay.Show();
                 try
                 {
-                    for (int n = 0; n < 500; n++)
+                    for (int n = 0; n < 1000; n++)
                     {
                         var snapshotTime = DateTimeOffset.UtcNow;
                         await switching.ApplyTrack(Sample("Switch " + n, 0.1, snapshotTime));
                         if (n % 10 == 0) await Task.Delay(16);
                     }
                     await Task.Delay(350);
-                    Assert(switching.Title == "Switch 499" && switching.HasLyrics && switching.LineIndex == 0,
-                        "500 rapid track changes leave the final recording visible");
+                    Assert(switching.Title == "Switch 999" && switching.HasLyrics && switching.LineIndex == 0,
+                        "1000 rapid track changes leave the final recording visible");
                 }
                 finally { overlay.Close(); }
             }

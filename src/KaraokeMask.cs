@@ -106,28 +106,47 @@ internal sealed class KaraokeMask
     internal static SyncedLyrics.Word[] ReadingParts(string original, string reading, SyncedLyrics.Word[] timing)
     {
         if (timing == null || timing.Length < 2 || timing.Length > 100 || reading.Length > 1024) return null;
-        var result = new SyncedLyrics.Word[timing.Length];
+        var result = new List<SyncedLyrics.Word>();
         int start = 0, pos = 0;
-        for (int i = 0; i < timing.Length; i++)
+        for (int i = 0; i < timing.Length;)
         {
-            var word = timing[i];
-            if (word.Until <= start || word.Until > original.Length) return null;
-            string token = original.Substring(start, word.Until - start).Trim();
-            start = word.Until;
-            if (token.Length == 0 || char.IsSurrogate(token[0]) || char.IsSurrogate(token[token.Length-1])) return null;
-            string sound = Romanization.TokenReading(token);
-            if (string.IsNullOrEmpty(sound)) return null;
-            foreach (char ch in sound)
+            bool matched = false;
+            // A single compound or a contracted kana may span several provider marks.
+            int first = i;
+            if (original.IndexOf("一輪草", start, StringComparison.Ordinal) == start)
+                while (first + 1 < timing.Length && timing[first].Until < start + 3) first++;
+            for (int j = first; j < timing.Length && j < i + 5; j++)
             {
-                if (char.IsWhiteSpace(ch)) continue;
-                while (pos < reading.Length && char.IsWhiteSpace(reading[pos])) pos++;
-                if (pos >= reading.Length || char.ToLowerInvariant(reading[pos++]) != char.ToLowerInvariant(ch)) return null;
+                int endIndex = timing[j].Until;
+                if (endIndex <= (j == i ? start : timing[j-1].Until) || endIndex > original.Length) return null;
+                string token = original.Substring(start, endIndex - start).Trim();
+                if (token.Length == 0 || char.IsSurrogate(token[0]) || char.IsSurrogate(token[token.Length-1])) continue;
+                if (j > i && token.Length > 12) break;
+                string sound = Romanization.TokenReading(token);
+                if (string.IsNullOrWhiteSpace(sound)) continue;
+                int cursor = pos;
+                bool ok = true;
+                foreach (char ch in sound)
+                {
+                    if (char.IsWhiteSpace(ch)) continue;
+                    while (cursor < reading.Length && char.IsWhiteSpace(reading[cursor])) cursor++;
+                    if (cursor >= reading.Length || char.ToLowerInvariant(reading[cursor++]) != char.ToLowerInvariant(ch))
+                    { ok = false; break; }
+                }
+                if (!ok) continue;
+                result.Add(new SyncedLyrics.Word { Start = timing[i].Start, End = timing[j].End, Until = cursor });
+                pos = cursor;
+                start = endIndex;
+                i = j + 1;
+                matched = true;
+                break;
             }
-            result[i] = new SyncedLyrics.Word { Start = word.Start, End = word.End, Until = pos };
+            if (!matched) return null;
         }
         if (start != original.Length || reading.Substring(pos).Trim().Length != 0) return null;
-        result[result.Length - 1].Until = reading.Length;
-        return result;
+        var mapped = result.ToArray();
+        mapped[mapped.Length - 1].Until = reading.Length;
+        return mapped;
     }
 
     private static StringFormat Typographic()

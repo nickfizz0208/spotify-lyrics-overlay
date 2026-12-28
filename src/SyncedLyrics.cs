@@ -163,8 +163,14 @@ internal sealed partial class SyncedLyrics
         internal double PositionAt(DateTimeOffset now)
         {
             double elapsed = Math.Max(0, (now - PositionTime).TotalSeconds);
-            double residual = Correction == 0 ? 0 : Correction *
-                Math.Max(0, 1 - Math.Max(0, (now - CorrectionStart).TotalSeconds) / 0.45);
+            double residual = 0;
+            if (Correction != 0)
+            {
+                // Bound the steepest part of the smoothstep even at slow playback rates.
+                double window = Math.Min(0.60, Math.Max(0.22, 3 * Math.Abs(Correction) / Math.Max(0.01, Rate)));
+                double u = Math.Min(1, Math.Max(0, (now - CorrectionStart).TotalSeconds) / window);
+                residual = Correction * (1 - u * u * (3 - 2 * u));
+            }
             return Anchor + (Playing ? elapsed * Rate + residual : 0);
         }
     }

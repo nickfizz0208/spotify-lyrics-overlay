@@ -162,6 +162,33 @@ internal static class Romanization
         return map;
     }
 
+    // Find a complete path through the local lexicon. An uncovered kanji costs
+    // more than splitting a phrase, then prefer fewer words and longer ties.
+    internal static int[] Segment(string text, Dictionary<string,string> map)
+    {
+        int n = text.Length;
+        var cost = new int[n + 1];
+        var span = new int[n];
+        for (int i = n - 1; i >= 0; i--)
+        {
+            char c = text[i];
+            bool han = c >= '㐀' && c <= '鿿';
+            cost[i] = cost[i+1] + (han ? n + 1 : 0);
+            if (!han && !(c >= 'ぁ' && c <= 'ヺ')) continue;
+            for (int len = Math.Min(12, n-i); len > 0; len--)
+            {
+                int next = 1 + cost[i+len];
+                if (next > cost[i] || (next == cost[i] && span[i] != 0)) continue;
+                string key = text.Substring(i, len);
+                if (!han && !Han(key)) continue;
+                if (!map.ContainsKey(key)) continue;
+                span[i] = len;
+                cost[i] = next;
+            }
+        }
+        return span;
+    }
+
     internal static string OfflineJapanese(string text)
     {
         // Apply productive counter, time and particle contexts before longest matching.
@@ -172,6 +199,7 @@ internal static class Romanization
         text = text.Replace("人気者", "にんきもの").Replace("一日中", "いちにちじゅう")
             .Replace("大人", "おとな").Replace("明日も", "あした も");
         var map = Readings.Value;
+        var spans = Segment(text, map);
         var kana = new StringBuilder();
         bool afterWord = false;
         for (int i = 0; i < text.Length;)
@@ -180,12 +208,8 @@ internal static class Romanization
             // stay attached to the next syllable for consonant doubling.
             char c = text[i];
             string reading = null;
-            int length = 0;
-            if (c >= '㐀' && c <= '鿿')
-            {
-                for (length = Math.Min(9, text.Length - i); length > 0; length--)
-                    if (map.TryGetValue(text.Substring(i, length), out reading)) break;
-            }
+            int length = spans[i];
+            if (length > 0) reading = map[text.Substring(i, length)];
             if (length > 0)
             {
                 if (kana.Length > 0 && char.IsLetterOrDigit(kana[kana.Length - 1]) &&
