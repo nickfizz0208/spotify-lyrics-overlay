@@ -548,6 +548,9 @@ internal static partial class OverlayUpdateTests
                 { Romanize = true, Translation = SyncedLyrics.ExistingTranslation };
             await playback.ApplyTrack(Sample("Long test", 0, cycleTime));
             CheckLongPlayback(playback, cycleTime);
+            var dictionaryFixture = new Dictionary<string,string>();
+            Romanization.AddDictionary(dictionaryFixture,new StringReader("海辺,0,0,7,*,*,*,*,*,*,*,ウミベ,*\ninvalid"));
+            Assert(dictionaryFixture.Count==1 && dictionaryFixture["海辺"]=="ウミベ","IPADIC input");
             string savedRoot = SyncedLyrics.StoreRoot;
             try
             {
@@ -564,6 +567,12 @@ internal static partial class OverlayUpdateTests
                 Assert(customSong.CurrentReading=="test","reload per-song corrections");
                 customSong.SaveEdits(customSong.TrackKey,customSong.CueKey(0),"","",null);
                 Assert(!customSong.ShowReading && customSong.CurrentTranslation==null,"clear overrides");
+                foreach (var item in customSong.Lines) item.Source=SyncedLyrics.NetEase;
+                customSong.TogglePin();
+                int selectedVersion;
+                Assert(customSong.Pinned && customSong.ReadStored(Sample("Personal",0,DateTimeOffset.UtcNow),out selectedVersion,true,true)!=null,"read pinned version");
+                customSong.TogglePin();
+                Assert(!customSong.Pinned,"remove pin");
             }
             finally { SyncedLyrics.StoreRoot=savedRoot; }
             var switching = new SyncedLyrics((track, token) => SyncedLyrics.Parse("[00:00]Test cue"), key => null);

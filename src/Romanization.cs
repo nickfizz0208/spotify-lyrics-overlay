@@ -136,6 +136,30 @@ internal static class Romanization
     private static readonly Lazy<Dictionary<string, string>> Readings =
         new Lazy<Dictionary<string, string>>(LoadReadings);
 
+    // UTF-8 IPADIC source CSV, restricted to simple kanji/kana entries.
+    // Never load third-party binaries or send a line to a remote tokenizer.
+    internal static int AddDictionary(Dictionary<string,string> map, System.IO.TextReader input)
+    {
+        string row;
+        int added=0;
+        var costs = new Dictionary<string,int>();
+        while ((row=input.ReadLine())!=null && costs.Count<150000)
+        {
+            if (row.Length>1024) continue;
+            string[] a=row.Split(',');
+            int cost;
+            if (a.Length!=13 || !int.TryParse(a[3],out cost) ||
+                !Regex.IsMatch(a[0],@"^[ぁ-ヺー一-鿿々]{2,12}$") || !Han(a[0]) ||
+                !Regex.IsMatch(a[11],@"^[ァ-ヺー]{1,40}$")) continue;
+            int old;
+            if (costs.TryGetValue(a[0],out old) && cost>=old) continue;
+            costs[a[0]]=cost;
+            map[a[0]]=a[11];
+            added++;
+        }
+        return added;
+    }
+
     private static Dictionary<string, string> LoadReadings()
     {
         var map = new Dictionary<string, string>(56000, StringComparer.Ordinal);
@@ -152,6 +176,14 @@ internal static class Romanization
                 }
             }
         }
+        try
+        {
+            var file = new System.IO.FileInfo(System.IO.Path.Combine(SyncedLyrics.StoreRoot,"ipadic.csv"));
+            if(file.Exists && file.Length<=32*1024*1024)
+                using(var reader=file.OpenText()) AddDictionary(map,reader);
+        }
+        catch(System.IO.IOException) {}
+        catch(UnauthorizedAccessException) {}
         // Prefer independent words to counters and suffixes in song text.
         foreach (string pair in "草くさ 風かぜ 星ほし 光ひかり 時とき 雨あめ 空そら 月つき 日ひ 手て 音おと 声こえ 道みち 花はな 色いろ 目め 生なま 夢ゆめ 誰だれ 何なに".Split())
             map[pair.Substring(0, 1)] = pair.Substring(1);
@@ -255,6 +287,14 @@ internal static class Romanization
         text = text.Replace("明日も", "あしたも").Replace("今日も", "きょうも")
             .Replace("生きる", "いきる").Replace("生まれ", "うまれ")
             .Replace("人気者", "にんきもの");
+        if (Regex.IsMatch(text,@"[A-Za-z]"))
+        {
+            var segments = Regex.Split(text,@"([A-Za-z]+(?:['’\-][A-Za-z]+)*)");
+            for (int s=0;s<segments.Length;s+=2)
+                if (Han(segments[s]) || Regex.IsMatch(segments[s],"[ぁ-ヺ]"))
+                    segments[s]=Japanese(segments[s]);
+            return string.Join(" ",segments).Trim();
+        }
         var words = Windows.Globalization.JapanesePhoneticAnalyzer.GetWords(text, false);
         var parts = new List<string>();
         for (int i = 0; i < words.Count; i++)

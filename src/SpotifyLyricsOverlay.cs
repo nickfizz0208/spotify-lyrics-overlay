@@ -844,6 +844,7 @@ internal sealed class Overlay : Form
     internal void NextLyricVersion()
     {
         if (!syncedLyrics.HasTrack) { Hint("換一個歌詞版本", "請先播放歌曲。"); return; }
+        if (syncedLyrics.Pinned) { Hint("已固定版本","請先在歌詞設定解除固定。"); return; }
         if (!syncedLyrics.NextVersion()) { Hint("換一個歌詞版本", "這首歌使用你匯入的 LRC，不會換成線上版本。"); return; }
         Hint("換一個歌詞版本", "正在換成下一個版本，用完會回到第一個。");
         ClearFrame();

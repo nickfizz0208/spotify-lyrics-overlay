@@ -302,6 +302,22 @@ internal sealed partial class SyncedLyrics
 
     // ---- On-disk lyrics ----
 
+    private string PinnedPath(Track track)
+    {
+        return Path.Combine(StoreRoot,"Pinned",Hash(track.Key+"\n"+Provider)+".lyrics.gz");
+    }
+    internal bool Pinned { get { return latestTrack!=null && File.Exists(PinnedPath(latestTrack)); } }
+    internal void TogglePin()
+    {
+        if (latestTrack==null || !HasLyrics || Lines[0].Source==0) return;
+        if (Pinned) File.Delete(PinnedPath(latestTrack));
+        else
+        {
+            WriteStored(latestTrack,Lines,VariantFor(activeTrack),DateTime.UtcNow,true);
+            if (!Pinned) throw new IOException("無法儲存固定版本。");
+        }
+    }
+
     private string CachePath(Track track, int? mode = null)
     {
         return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + (mode ?? Translation) +
@@ -325,11 +341,12 @@ internal sealed partial class SyncedLyrics
 
     // Returns null when missing, unreadable or older than the lifetime. The chosen
     // version survives expiry so a refresh asks for the same one.
-    internal List<Line> ReadStored(Track track, out int variant, bool stale = false)
+    internal List<Line> ReadStored(Track track, out int variant, bool stale = false, bool pinned = false)
     {
         variant = 0;
         lock (skipDisk) if (skipDisk.Contains(track.Key)) return null;
-        string path = CachePath(track);
+        string path = pinned ? PinnedPath(track) : CachePath(track);
+        if (pinned && !File.Exists(path)) return null;
         try
         {
             bool preferenceOnly = !File.Exists(path);
@@ -406,10 +423,10 @@ internal sealed partial class SyncedLyrics
         WriteStored(track, lines, variant, DateTime.UtcNow);
     }
 
-    internal void WriteStored(Track track, List<Line> lines, int variant, DateTime fetched)
+    internal void WriteStored(Track track, List<Line> lines, int variant, DateTime fetched, bool pinned = false)
     {
         if (lines == null || lines.Count == 0 || lines[0].Source == 0) return;
-        string path = CachePath(track);
+        string path = pinned ? PinnedPath(track) : CachePath(track);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -433,7 +450,7 @@ internal sealed partial class SyncedLyrics
             if (File.Exists(path)) File.Replace(temporary, path, null);
             else File.Move(temporary, path);
             lock (skipDisk) skipDisk.Remove(track.Key);
-            PruneStored(Path.GetDirectoryName(path));
+            if (!pinned) PruneStored(Path.GetDirectoryName(path));
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
@@ -461,7 +478,7 @@ internal sealed partial class SyncedLyrics
                 f.Name.Take(64).All(Uri.IsHexDigit)).ToArray();
         long bytes = files.Sum(f => f.Length);
         int count = files.Length;
-        DateTime cutoff = DateTime.UtcNow - TimeSpan.FromDays(90);
+        DateTime cutoff = DateTime.UtcNow - CacheLifetime;
         foreach (var old in files.OrderBy(f => f.LastWriteTimeUtc))
         {
             if (count <= CacheLimit && bytes <= CacheBytes && old.LastWriteTimeUtc >= cutoff) break;

@@ -225,7 +225,7 @@ internal sealed partial class SyncedLyrics
 
     internal void NetworkRestored()
     {
-        if (lookup != null || HasLyrics || activeTrack == null) return;
+        if (lookup != null || (HasLyrics && !loadStatus.Contains("舊快取")) || activeTrack == null) return;
         CachedLyrics entry;
         if (cache.TryGetValue(activeTrack, out entry) && !entry.Instrumental) cache.Remove(activeTrack);
         retryAfter = BlockedUntil(Provider);
@@ -355,7 +355,7 @@ internal sealed partial class SyncedLyrics
                 var stored = await Task.Run(() =>
                 {
                     int chosen;
-                    var rows = ReadStored(track, out chosen);
+                    var rows = ReadStored(track,out chosen,true,true) ?? ReadStored(track, out chosen);
                     var old = rows == null ? ReadStored(track, out chosen, true) : null;
                     return Tuple.Create(rows, chosen, old);
                 }, token);
@@ -379,6 +379,7 @@ internal sealed partial class SyncedLyrics
                     DateTime blocked = BlockedUntil(Provider);
                     if (DateTime.UtcNow < blocked)
                     {
+                        if (loadStatus.Contains("舊快取")) loadStatus = " · 舊快取";
                         retryAfter = blocked;
                         return;
                     }
@@ -388,7 +389,7 @@ internal sealed partial class SyncedLyrics
                     IProgress<List<Line>> preview = new Progress<List<Line>>(rows =>
                     {
                         if (!accepting || lookup != request || latestTrack == null || latestTrack.Key != key) return;
-                        if (rows == null) return;
+                        if (rows == null || loadStatus.Contains("舊快取")) return;
                         loadStatus = " · 首筆 " + timer.ElapsedMilliseconds + " ms";
                         Remember(key, rows, DateTime.UtcNow);
                         SetTrack(latestTrack, rows);
@@ -458,7 +459,7 @@ internal sealed partial class SyncedLyrics
             if (Translation == OnlineTranslation && missing > 0 && (download == null || !fromDisk))
                 await TranslateMissing(lyrics, token, TranslateBatch);
             if (fromDisk && missing == lyrics.Count(x => x.Chinese == null)) return;
-            if (UseDisk && lookup == request && latestTrack != null && latestTrack.Key == key)
+            if (UseDisk && !Pinned && lookup == request && latestTrack != null && latestTrack.Key == key)
             {
                 var finished = lyrics;
                 int chosen = VariantFor(key);

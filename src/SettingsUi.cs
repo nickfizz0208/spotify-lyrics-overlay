@@ -615,6 +615,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 blocks.Add(Heading("歌詞", "歌詞從哪裡來、要不要翻譯，以及目前這首歌的調整。"));
                 var lyricSettings = SettingsCard(menu.Lyrics.Items);
                 AddPriority(lyricSettings);
+                lyricSettings.AddRow(new Row("日文離線詞典","選用 UTF-8 格式的 IPADIC 原始 CSV",new FlatButton("匯入詞典",false,delegate { ImportDictionary(); })));
                 blocks.Add(lyricSettings);
                 blocks.Add(SectionTitle("目前這首歌"));
                 blocks.Add(CurrentSongCard());
@@ -1055,6 +1056,33 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         return text.EndsWith("音樂") && text.Length > 3 ? text.Substring(0, text.Length - 2).Trim() : text;
     }
 
+    private async void ImportDictionary()
+    {
+        using(var picker=new OpenFileDialog { Filter="IPADIC (*.csv)|*.csv" })
+        {
+            if(picker.ShowDialog(this)!=DialogResult.OK) return;
+            string file=picker.FileName;
+            string target=System.IO.Path.Combine(SyncedLyrics.StoreRoot,"ipadic.csv");
+            if (System.IO.File.Exists(target) && MessageBox.Show(this,"取代現有自訂詞典？","日文詞典",MessageBoxButtons.OKCancel)!=DialogResult.OK) return;
+            try
+            {
+                int count=await System.Threading.Tasks.Task.Run(()=> {
+                    if(new System.IO.FileInfo(file).Length>32*1024*1024) throw new FormatException("上限 32 MB");
+                    var words=new Dictionary<string,string>();
+                    using(var input=System.IO.File.OpenText(file)) Romanization.AddDictionary(words,input);
+                    if(words.Count==0) throw new FormatException("沒有可用的日文詞條。");
+                    System.IO.Directory.CreateDirectory(SyncedLyrics.StoreRoot);
+                    string tmp=target+Guid.NewGuid().ToString("N")+".tmp";
+                    System.IO.File.WriteAllLines(tmp,words.Select(pair=>pair.Key+",0,0,0,*,*,*,*,*,*,*,"+pair.Value+",*"));
+                    if(System.IO.File.Exists(target)) System.IO.File.Replace(tmp,target,null); else System.IO.File.Move(tmp,target);
+                    return words.Count;
+                });
+                if (!IsDisposed) MessageBox.Show(this,count+" 個詞條，重開浮窗後生效。");
+            }
+            catch(Exception ex) { if(!IsDisposed) MessageBox.Show(this,ex.Message,"無法匯入詞典"); }
+        }
+    }
+
     private void Profile(bool restore)
     {
         using (FileDialog picker = restore ? (FileDialog)new OpenFileDialog() : new SaveFileDialog())
@@ -1125,6 +1153,10 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string detail = lyrics.HasTrack ? lyrics.Status + (lyrics.HasLyrics ? " · " + lyrics.Lines.Count(l => l.Text.Length > 0) +
             " 句，" + lyrics.Lines.Count(l => l.Words != null) + " 句逐字，" + lyrics.Lines.Count(l => l.Chinese != null) + " 句譯文" : "") : "播放歌曲後可以調整這首歌";
         card.AddRow(new Row(title, detail, new FlatButton("換一個歌詞版本", false, delegate { overlay.NextLyricVersion(); ShowCategory(1); })));
+        card.AddRow(new Row("固定目前版本","保留目前來源與歌詞，直到手動解除",new FlatButton(lyrics.Pinned ? "解除固定" : "固定版本",false,delegate {
+            try { lyrics.TogglePin(); ShowCategory(1); }
+            catch(Exception ex) { MessageBox.Show(this,ex.Message,"版本設定"); }
+        }) { Enabled=lyrics.HasLyrics && lyrics.Lines[0].Source!=0 }));
         card.AddRow(new Row("單曲設定", "修改指定句的拼音、譯文或查看同步狀態", new ButtonPair(
             new FlatButton("修正歌詞",false,delegate { EditCue(); }) { Enabled=lyrics.HasLyrics },
             new FlatButton("診斷",false,delegate { MessageBox.Show(this,lyrics.Diagnostics(),"歌詞診斷"); }))));
