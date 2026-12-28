@@ -233,9 +233,9 @@ internal sealed partial class SyncedLyrics
 
     // ---- On-disk lyrics ----
 
-    private string CachePath(Track track)
+    private string CachePath(Track track, int? mode = null)
     {
-        return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + Translation +
+        return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + (mode ?? Translation) +
             (Provider == Automatic && !SourceOrder.SequenceEqual(AutomaticOrder) ? "\n" + string.Join("", SourceOrder) : "")) + ".lyrics.gz");
     }
 
@@ -263,7 +263,14 @@ internal sealed partial class SyncedLyrics
         string path = CachePath(track);
         try
         {
-            if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return null;
+            bool preferenceOnly = !File.Exists(path);
+            if (preferenceOnly)
+            {
+                path = Enumerable.Range(0, 3).Where(m => m != Translation).Select(m => CachePath(track, m))
+                    .Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+                if (path == null) return null;
+            }
+            if (new FileInfo(path).Length > 1024 * 1024) return null;
             StoredLyrics stored;
             using (var file = File.OpenRead(path))
             using (var unzip = new GZipStream(file, CompressionMode.Decompress))
@@ -283,7 +290,8 @@ internal sealed partial class SyncedLyrics
             }
             if (stored == null || stored.Format != CacheFormat || stored.Lines == null || stored.Lines.Count == 0) return null;
             variant = Math.Max(0, stored.Variant);
-            if (DateTime.UtcNow - new DateTime(stored.Fetched, DateTimeKind.Utc) > CacheLifetime) return null;
+            // Keep explicitly selected alternate versions across routine expiry.
+            if (preferenceOnly || DateTime.UtcNow - new DateTime(stored.Fetched, DateTimeKind.Utc) > CacheLifetime) return null;
             var lines = new List<Line>();
             foreach (var row in stored.Lines)
             {

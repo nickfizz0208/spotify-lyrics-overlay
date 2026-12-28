@@ -479,6 +479,18 @@ internal sealed partial class SyncedLyrics
         return sung == 0 ? 0 : (double)translated / sung;
     }
 
+    // Compare only matched recordings. Keep configured order unless a result is substantially truncated.
+    internal static bool MoreComplete(List<Line> best, List<Line> alternative)
+    {
+        if (best == null || alternative == null || alternative.Count < 4 || alternative.Count < 2 * best.Count) return false;
+        var first = best.Where(x => x.Text.Length > 0).ToArray();
+        var second = alternative.Where(x => x.Text.Length > 0).ToArray();
+        if (first.Length == 0 || second.Length < 4 || second.Length < 2 * first.Length) return false;
+        if (second.Last().Seconds < first.Last().Seconds + 20) return false;
+        return first.Take(3).All(x => second.Any(y => Math.Abs(x.Seconds - y.Seconds) <= 0.35 &&
+            Compact(x.Text).Length > 0 && Compact(x.Text) == Compact(y.Text)));
+    }
+
     private static bool Preferred(List<Line> rows, int translation)
     {
         return translation == OriginalOnly || ChineseLyrics(rows) ||
@@ -546,6 +558,9 @@ internal sealed partial class SyncedLyrics
                         pending.RemoveAt(done);
                     }
                 }
+                foreach (int id in priority ?? AutomaticOrder)
+                    if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion &&
+                        MoreComplete(selected, jobs[id].Result)) selected = jobs[id].Result;
                 foreach (int id in priority ?? AutomaticOrder)
                     if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion)
                     {

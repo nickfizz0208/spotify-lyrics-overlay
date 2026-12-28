@@ -807,6 +807,8 @@ internal sealed partial class SyncedLyrics
         string key = NormalizeMetadata(Regex.Replace(clean, @"(?<=\p{L})['’ʼ](?=\p{L})", ""));
         string lead = ArtistKey(ArtistSeparator.Split(artist ?? "")[0]);
         // Keep TV edits, opening/ending cuts and alternate recordings distinct.
+        key = Regex.Replace(key, @"\b(?:sped up|speed up|spedup)(?: version| ver)?$|加速版$", " sped up").Trim();
+        key = Regex.Replace(key, @"\b(?:slowed down|slowed)(?: version| ver)?$|降速版$", " slowed").Trim();
         key = Regex.Replace(key, @"\btv (?:size|edit|ver|version)\b", "tv size");
         key = Regex.Replace(key, @"\b(?:opening|op) (?:theme|ver|version)$", "op");
         key = Regex.Replace(key, @"\b(?:ending|ed) (?:theme|ver|version)$", "ed");
@@ -855,6 +857,9 @@ internal sealed partial class SyncedLyrics
     }
 
     private static readonly Dictionary<string,string> LocalNames = new Dictionary<string,string> {
+        { "jay chou", "周杰倫" }, { "mayday", "五月天" }, { "jolin tsai", "蔡依林" },
+        { "jj lin", "林俊傑" }, { "a lin", "黃麗玲" }, { "eason chan", "陳奕迅" },
+        { "gem", "鄧紫棋" }, { "sodagreen", "蘇打綠" }, { "crowd lu", "盧廣仲" },
         { "kenshi yonezu", "米津玄師" }, { "hikaru utada", "宇多田ヒカル" },
         { "sakanaction", "サカナクション" }, { "fujii kaze", "藤井風" },
         { "sheena ringo", "椎名林檎" }, { "aimyon", "あいみょん" },
@@ -888,6 +893,7 @@ internal sealed partial class SyncedLyrics
             if ((NameKeys.TryGetValue(one, out canonical) && canonical == two) ||
                 (NameKeys.TryGetValue(two, out canonical) && canonical == one)) return canonical;
         }
+        if (name == "g e m" || name == "g e m 邓紫棋") return "gem";
         if (name == "金泰妍" || name == "太妍" || name == "泰妍") return "taeyeon";
         if (name == "kaze fujii") return "fujii kaze";
         if (name == "ringo sheena" || name == "shiina ringo") return "sheena ringo";
@@ -897,10 +903,17 @@ internal sealed partial class SyncedLyrics
         return name;
     }
 
+    private static bool ChineseArtist(string key)
+    {
+        return Array.IndexOf(new[] { "jay chou", "mayday", "jolin tsai", "jj lin", "a lin",
+            "eason chan", "gem", "sodagreen", "crowd lu" }, key) >= 0;
+    }
+
     private static bool JapaneseArtist(string artist)
     {
         string key = ArtistKey(ArtistSeparator.Split(artist ?? "")[0]);
         string local = LocalArtist(key);
+        if (ChineseArtist(key)) return false;
         return key == "yoasobi" || key == "king gnu" ||
             (local != null && (ContainsKana(local) || ContainsHan(local)));
     }
@@ -970,8 +983,9 @@ internal sealed partial class SyncedLyrics
             if (sung.Count == 0) continue;
             if (best == null) bestDelta = delta;
             double span = sung.Last().Seconds - sung[0].Seconds;
-            double score = Math.Min(1, span / Math.Max(1, duration)) * 60 +
-                Math.Min(20, sung.Count) + 20 * TimedShare(lyrics) - delta;
+            double score = 30 * (match.SameArtist ? 1 : 0.8) + 25 * (1 - Math.Min(1, delta / 3)) +
+                20 * TimedShare(lyrics) + 15 * TranslationShare(lyrics) +
+                5 * Math.Min(1, span / Math.Max(1, duration)) + 5 * Math.Min(1, sung.Count / 20.0);
             if (score <= bestScore) continue;
             best = lyrics;
             bestScore = score;

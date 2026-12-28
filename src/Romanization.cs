@@ -49,6 +49,9 @@ internal static class Romanization
                     end = Final[Remain[tail]];
                     carry = 10;
                 }
+                else if ((end == "k" || end == "t" || end == "p") && tail != 27 &&
+                    (next == 0 || next == 3 || next == 7 || next == 9 || next == 12))
+                    carry = next + 1;
                 else if (tail == 27 && next == 2) end = "n";
                 else if (tail == 7 && next == 18 && following / 28 % 21 == 20)
                 {
@@ -149,8 +152,13 @@ internal static class Romanization
             }
         }
         // Prefer independent words to counters and suffixes in song text.
-        foreach (string pair in "風かぜ 星ほし 光ひかり 時とき 雨あめ 空そら 月つき 日ひ 手て 音おと 声こえ 道みち 花はな 色いろ 目め 生なま 夢ゆめ 誰だれ 何なに".Split())
+        foreach (string pair in "草くさ 風かぜ 星ほし 光ひかり 時とき 雨あめ 空そら 月つき 日ひ 手て 音おと 声こえ 道みち 花はな 色いろ 目め 生なま 夢ゆめ 誰だれ 何なに".Split())
             map[pair.Substring(0, 1)] = pair.Substring(1);
+        foreach (string pair in "草木:くさき 草花:くさばな 草むら:くさむら 草原:そうげん 草笛:くさぶえ 草枕:くさまくら 草地:くさち 草履:ぞうり 草稿:そうこう 浅草:あさくさ 若草:わかくさ 夏草:なつくさ 道草:みちくさ 雑草:ざっそう 野草:やそう 薬草:やくそう 煙草:たばこ 仕草:しぐさ 青草:あおくさ 七草:ななくさ 草の葉:くさのは 草の根:くさのね".Split())
+        {
+            var fields = pair.Split(':');
+            map[fields[0]] = fields[1];
+        }
         return map;
     }
 
@@ -204,6 +212,17 @@ internal static class Romanization
         return Regex.IsMatch(result, "[a-zA-Z]") && result != text ? result : null;
     }
 
+    internal static string TokenReading(string token)
+    {
+        if (token == "は") return "wa";
+        if (token == "へ") return "e";
+        if (token.Any(Hangul)) return Korean(token);
+        if (!Han(token)) return ReadKana(token);
+        // The rendering thread must never block waiting for the dictionary.
+        if (token == "草") return "kusa";
+        return Readings.IsValueCreated ? OfflineJapanese(token) : null;
+    }
+
     private static string Japanese(string text)
     {
         // Only resolve ambiguous readings when the adjacent inflection is known.
@@ -233,6 +252,13 @@ internal static class Romanization
     {
         if (string.IsNullOrWhiteSpace(text) || text.Length > 1024) return null;
         string input = text.Normalize(NormalizationForm.FormKC);
+        if (japanese && input.Trim() == "草") return "kusa";
+        if (japanese || Regex.IsMatch(input, "[ぁ-ヺ]"))
+        {
+            input = Regex.Replace(input, @"(?<![一-鿿])草(?=しか|[をはがのにと]|[\s。、！？!?]|$)", "くさ");
+            if (Regex.IsMatch(input, "^(草木|草花|浅草|若草|夏草|雑草|草原|仕草|煙草|道草)$"))
+                return OfflineJapanese(input);
+        }
         bool korean = input.Any(Hangul);
         bool kana = Regex.IsMatch(input, @"[ぁ-ヺ]");
         if (!korean && !kana && !(japanese && Han(input))) return null;
@@ -264,7 +290,13 @@ internal sealed partial class SyncedLyrics
     private bool japaneseSong;
     internal string CurrentReading
     {
-        get { return Romanize && HasPreviewLine ? Lines[index].Reading : null; }
+        get
+        {
+            if (!Romanize || !HasPreviewLine) return null;
+            var cue = Lines[index];
+            if (japaneseSong && cue.Text.Trim() == "草") return "kusa";
+            return cue.Reading;
+        }
     }
 
     // The Windows reading service needs an STA on some installations.

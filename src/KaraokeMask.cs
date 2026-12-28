@@ -94,10 +94,40 @@ internal sealed class KaraokeMask
         if (areas.Length == 0) return;
         float[] starts = RowStarts(text, breaks, areas.Length, measure, font);
         if (starts == null) return;
-        var layer = new KaraokeMask(areas, starts, Line, end, null, null) { color = rgb };
+        var mapped = ReadingParts(Line.Text, text, parts);
+        var stops = MeasureStops(new SyncedLyrics.Line { Text = text }, end, measure, font, mapped);
+        var layer = new KaraokeMask(areas, starts, Line, end, stops, mapped) { color = rgb };
         if (!layer.Capture(frame)) return;
         readingMask = layer;
-        layer.Sweep(frame, Fraction(position));
+        layer.Sweep(frame, stops == null ? Fraction(position) : layer.Fraction(position));
+    }
+
+    // Accept only a complete monotone match; never pair words just by count.
+    internal static SyncedLyrics.Word[] ReadingParts(string original, string reading, SyncedLyrics.Word[] timing)
+    {
+        if (timing == null || timing.Length < 2 || timing.Length > 100 || reading.Length > 1024) return null;
+        var result = new SyncedLyrics.Word[timing.Length];
+        int start = 0, pos = 0;
+        for (int i = 0; i < timing.Length; i++)
+        {
+            var word = timing[i];
+            if (word.Until <= start || word.Until > original.Length) return null;
+            string token = original.Substring(start, word.Until - start).Trim();
+            start = word.Until;
+            if (token.Length == 0 || char.IsSurrogate(token[0]) || char.IsSurrogate(token[token.Length-1])) return null;
+            string sound = Romanization.TokenReading(token);
+            if (string.IsNullOrEmpty(sound)) return null;
+            foreach (char ch in sound)
+            {
+                if (char.IsWhiteSpace(ch)) continue;
+                while (pos < reading.Length && char.IsWhiteSpace(reading[pos])) pos++;
+                if (pos >= reading.Length || char.ToLowerInvariant(reading[pos++]) != char.ToLowerInvariant(ch)) return null;
+            }
+            result[i] = new SyncedLyrics.Word { Start = word.Start, End = word.End, Until = pos };
+        }
+        if (start != original.Length || reading.Substring(pos).Trim().Length != 0) return null;
+        result[result.Length - 1].Until = reading.Length;
+        return result;
     }
 
     private static StringFormat Typographic()
@@ -257,7 +287,7 @@ internal sealed class KaraokeMask
     {
         double progress = Fraction(position);
         bool updated = Sweep(frame, progress);
-        if (readingMask != null) updated |= readingMask.Sweep(frame, progress);
+        if (readingMask != null) updated |= readingMask.Sweep(frame, readingMask.advances == null ? progress : readingMask.Fraction(position));
         return updated;
     }
 

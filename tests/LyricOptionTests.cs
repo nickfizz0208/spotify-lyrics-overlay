@@ -432,6 +432,22 @@ internal static partial class OverlayUpdateTests
         smoothClock.Accept(corrected, epoch.AddSeconds(1));
         Assert(Math.Abs(corrected.PositionAt(epoch.AddSeconds(1)) - 11) < 0.001 &&
             Math.Abs(corrected.PositionAt(epoch.AddSeconds(1.5)) - 11.62) < 0.001, "ease drift then converge");
+        Assert(Romanization.ConvertLine("草", true) == "kusa" &&
+            Romanization.ConvertLine("草花", true) == "kusabana" &&
+            Romanization.ConvertLine("草原", true) == "sougen", "Japanese noun and compound readings");
+        var mappedGrass = KaraokeMask.ReadingParts("草き", "kusa ki", new[] {
+            new SyncedLyrics.Word { Start=1, End=2, Until=1 },
+            new SyncedLyrics.Word { Start=2, End=3, Until=2 } });
+        Assert(mappedGrass != null && mappedGrass[0].Until == 4, "reading follows word timing");
+        foreach (string languageSeed in new[] {"Sample","花の色","하늘","臺灣"})
+            for(int sampleIndex=0;sampleIndex<50;sampleIndex++)
+            {
+                string songName=languageSeed+sampleIndex;
+                var syntheticRecord=new SyncedLyrics.Record {trackName=songName,artistName="Artist",duration=120,
+                    syncedLyrics="[00:01]"+languageSeed+"\n[00:30]"+languageSeed};
+                Assert(SyncedLyrics.BestLyrics(new[]{syntheticRecord},songName,"Artist","",120)!=null &&
+                    !SyncedLyrics.SameRecordingTitle(songName,songName+" (Live)","Artist",120),"multilingual version "+songName);
+            }
         var fastCue = SyncedLyrics.Parse("[00:01]あした");
         var lateCue = SyncedLyrics.Parse("[00:01.05]あした");
         lateCue[0].Reading = "ashita";
@@ -510,15 +526,15 @@ internal static partial class OverlayUpdateTests
                 overlay.Show();
                 try
                 {
-                    for (int n = 0; n < 100; n++)
+                    for (int n = 0; n < 500; n++)
                     {
                         var snapshotTime = DateTimeOffset.UtcNow;
                         await switching.ApplyTrack(Sample("Switch " + n, 0.1, snapshotTime));
                         if (n % 10 == 0) await Task.Delay(16);
                     }
                     await Task.Delay(350);
-                    Assert(switching.Title == "Switch 99" && switching.HasLyrics && switching.LineIndex == 0,
-                        "100 rapid track changes leave the final recording visible");
+                    Assert(switching.Title == "Switch 499" && switching.HasLyrics && switching.LineIndex == 0,
+                        "500 rapid track changes leave the final recording visible");
                 }
                 finally { overlay.Close(); }
             }

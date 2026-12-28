@@ -119,7 +119,7 @@ internal sealed partial class SyncedLyrics
         int start = index < 0 || index >= rows.Count ? 0 : index;
         var pending = rows.Skip(start).Concat(rows.Take(start))
             .Where(x => x.Source != 0 && x.Chinese == null && x.Text.Length > 0 && x.Text.Length <= 300)
-            .GroupBy(x => x.Text).Take(200)
+            .GroupBy(x => x.Text.Trim()).Take(200)
             .GroupBy(group => Language(group.Key, japanese)).Where(batch => batch.Key != null);
 
         int requests = 0;
@@ -151,7 +151,8 @@ internal sealed partial class SyncedLyrics
                 if (result == null || result.Length != batch.Length) continue;
                 for (int j = 0; j < batch.Length; j++)
                 {
-                    string text = (result[j] ?? "").Trim();
+                    string text = Traditional((result[j] ?? "").Trim());
+                    if (ContainsKana(text) || Regex.IsMatch(text, "[가-힣]")) continue;
                     if (text == batch[j] || !ContainsHan(text)) continue;
                     foreach (var line in groups[first + j]) line.Chinese = text;
                 }
