@@ -354,6 +354,8 @@ internal static partial class OverlayUpdateTests
         Assert(SyncedLyrics.SourceQuality(first) > SyncedLyrics.SourceQuality(late), "reading coverage tie break");
         Assert(Overlay.ValidProfile(new[] { -200, 10, 500, 280, 1, 1 }) &&
             !Overlay.ValidProfile(new[] { 0, 0, 500, 280, 99, 1 }), "profile bounds and preset validation");
+        Assert(Romanization.ConvertLine("何時から何時まで", true) == "nanjikarananjimade" &&
+            Romanization.ConvertLine("何時からか", true) == "itsukaraka", "distinguish clock ranges from indefinite time");
         Assert(Romanization.ConvertLine("색연필", false) == "saengnyeonpil" &&
             Romanization.ConvertLine("꽃잎", false) == "kkonnip", "compound nasal insertion");
         var rows = SyncedLyrics.Parse("[00:01]Hello\n[00:02]朝の空\n[00:03]안녕하세요\n[00:05]Hello\n[00:06]World");

@@ -208,8 +208,9 @@ internal static class Romanization
         const string standard = "誰張動蟻飛満風確夢掻飲見進師";
         for (int i = 0; i < variants.Length; i++)
             if (text.IndexOf(variants[i]) >= 0) text = text.Replace(variants[i], standard[i]);
+        text = Regex.Replace(text, "何時(?=から何時まで|から[0-9一二三四五六七八九十]+時)", "なんじ");
         text = Regex.Replace(text, "何時(?=も|か|までも|だって|の日か)", "いつ");
-        text = Regex.Replace(text, "何時(?=に|から|まで|です|だろう|頃|半)", "なんじ");
+        text = Regex.Replace(text, "何時(?=に|まで|です|だろう|頃|半)", "なんじ");
         return text.Replace("一輪草", " いちりんそう ")
             .Replace("晴るる原", " ハルル ハラ ")
             .Replace("詠む歌や", " よむ うた や ").Trim();
