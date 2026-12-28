@@ -41,7 +41,7 @@ internal sealed class CaptionStyle
 {
     internal CaptionInk Text = new CaptionInk(0xffffff), Outline = new CaptionInk(0xd9d9d9), Back = new CaptionInk(0);
     internal bool Stroke, NoShadow;
-    internal bool Background, Rounded;
+    internal bool Background, Rounded, Wave;
     internal int BackOpacity = 100;
     internal bool HideShadow { get { return NoShadow || (Text.Left == 0 && Text.Right == 0); } }
 }

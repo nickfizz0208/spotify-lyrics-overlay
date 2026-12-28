@@ -303,10 +303,12 @@ internal sealed partial class SyncedLyrics
         var found = SearchCatalog(source, query, token, send).ToList();
         string alternate = LocalArtist(lead);
         if (!found.Any(x => Matches(source, x, track, artist)) &&
-            (alternate != null || (title != track.Title && JapaneseArtist(artist))))
+            (alternate != null || (title != track.Title && JapaneseArtist(artist)) ||
+                Regex.IsMatch(track.Title, @"(Korean|Japanese|English|Chinese) Ver", RegexOptions.IgnoreCase)))
         {
             token.ThrowIfCancellationRequested();
-            string retry = track.Title + " " + (alternate == artist ? lead : alternate ?? artist);
+            string retryTitle = Regex.Replace(track.Title, @"\s*[-(]?\s*(Korean|Japanese|English|Chinese) Ver(?:sion)?\.?\)?$", "", RegexOptions.IgnoreCase);
+            string retry = retryTitle + " " + (alternate == artist ? lead : alternate ?? artist);
             if (lead == "taeyeon" && SongKey(track.Title, artist) == "사계") retry = "Four Seasons TAEYEON";
             if (lead == "taeyeon" && SongKey(track.Title, artist) == "불티") retry = "Spark TAEYEON";
             if (retry != query)
@@ -331,7 +333,12 @@ internal sealed partial class SyncedLyrics
                 if (preview != null && (track.Length <= 0 || lines.Last().Seconds <= track.Length + 3))
                     preview(lines);
             });
-            if (rows != null && (track.Length <= 0 || rows.Last().Seconds <= track.Length + 3)) return rows;
+            if (rows != null && (track.Length <= 0 || rows.Last().Seconds <= track.Length + 3))
+            {
+                double length = Duration(source, song);
+                foreach (var row in rows) row.RecordingLength = length;
+                return rows;
+            }
         }
         return null;
     }
@@ -454,7 +461,7 @@ internal sealed partial class SyncedLyrics
                 // Chinese lyrics need no translation, so they never wait for another catalog.
                 if (Preferred(rows, translation)) return rows;
                 double coverage = TranslationShare(rows);
-                if (coverage > bestCoverage)
+                if (coverage > bestCoverage || (coverage == bestCoverage && SourceQuality(rows) > SourceQuality(original)))
                 {
                     original = rows;
                     bestCoverage = coverage;
@@ -517,13 +524,13 @@ internal sealed partial class SyncedLyrics
                         int first = Task.WaitAny(new Task[] { jobs[Kugou], other, quick }, ct);
                         // Hedge only after a slot is free and both primary sources are slow.
                         if (first == 2 && quick.Status == TaskStatus.RanToCompletion && quick.Result == null &&
-                            Task.WaitAny(new Task[] { jobs[Kugou], other }, 350, ct) == -1)
+                            Task.WaitAny(new Task[] { jobs[Kugou], other }, 90, ct) == -1)
                             jobs[QQMusic] = start(QQMusic);
                         else if (first == 2) Task.WaitAny(new Task[] { jobs[Kugou], other }, ct);
                         // A Kugou miss also frees a slot. Allow NetEase a short head start.
                         if (!jobs.ContainsKey(QQMusic) && jobs[Kugou].Status == TaskStatus.RanToCompletion &&
                             jobs[Kugou].Result == null && !other.IsCompleted &&
-                            Task.WaitAny(new Task[] { other }, 350, ct) == -1)
+                            Task.WaitAny(new Task[] { other }, 90, ct) == -1)
                             jobs[QQMusic] = start(QQMusic);
                         if (!jobs.ContainsKey(QQMusic) && !jobs[Kugou].IsCompleted && (other.Status != TaskStatus.RanToCompletion ||
                             other.Result == null || !Preferred(other.Result, translation)))
@@ -551,13 +558,19 @@ internal sealed partial class SyncedLyrics
                         pending.RemoveAt(done);
                     }
                 }
-                foreach (int id in priority ?? AutomaticOrder)
+                // Use only finished results from this request. Do not wait for more providers.
+                var completed = (priority ?? AutomaticOrder).Where(id => jobs.ContainsKey(id) &&
+                    jobs[id].Status == TaskStatus.RanToCompletion).ToArray();
+                double correction = ConsensusOffset(selected, completed.Select(id => jobs[id].Result));
+                foreach (int id in completed)
                     if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion)
                     {
                         var other = jobs[id].Result;
                         MatchTiming(selected, other);
                         FillExtras(selected, other, translation != OriginalOnly);
                     }
+                if (correction != 0 && !selected.Any(x => x.Words != null))
+                    foreach (var row in selected) row.AutomaticOffset = correction;
                 return selected;
             }
             finally
@@ -593,6 +606,19 @@ internal sealed partial class SyncedLyrics
             var best = FastSelection(Translation, token, (id, ct) =>
                 batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke, SourceOrder);
             return StripCredits(best, track);
+        }
+        // Manual Kugou can publish its validated LRC before the optional KRC.
+        if (Provider == Kugou && variant == 0)
+        {
+            var manual = batch.Read(Kugou, token, lines =>
+            {
+                token.ThrowIfCancellationRequested();
+                var copy = lines.Select(x => new Line { Source = Kugou, Text = x.Text,
+                    Seconds = x.Seconds, Chinese = x.Chinese, Reading = x.Reading, Words = x.Words }).ToList();
+                var clean = StripCredits(copy, track);
+                if (clean != null && clean.Count > 0) publish(clean);
+            });
+            return StripCredits(manual, track);
         }
         var rows = FetchVariant(batch, token, variant);
         if (rows == null && variant > 0)

@@ -18,10 +18,15 @@ $eventFacade = Get-ChildItem -LiteralPath $eventRoot -Filter System.Runtime.Inte
     Where-Object DirectoryName -like '*v4.0_4.0.0.0__*' | Select-Object -First 1
 $metadata = Join-Path $env:WINDIR 'System32\WinMetadata'
 $references = @(
+    "/r:$framework\WPF\UIAutomationClient.dll"
+    "/r:$framework\WPF\UIAutomationTypes.dll"
+    "/r:$framework\WPF\WindowsBase.dll"
     "/r:$($facade.FullName)"
     "/r:$($eventFacade.FullName)"
     "/r:$framework\System.Runtime.WindowsRuntime.dll"
     '/r:System.Web.Extensions.dll'
+    '/r:System.Security.dll'
+    '/r:System.Web.dll'
     '/r:System.IO.Compression.dll'
 )
 $references += 'Foundation','Graphics','Media','UI','System','Globalization' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
@@ -53,6 +58,10 @@ using System.Reflection;
         'src\SpotifyLyricsOverlay.cs'
         'src\LyricsFrame.cs'
         'src\CaptionStyle.cs'
+        'src\LyricQuality.cs'
+        'src\QueuePreload.cs'
+        'src\SpotifyQueueApi.cs'
+        'src\OverlayOptions.cs'
         'src\InkDialog.cs'
         'src\SyncedLyrics.cs'
         'src\MediaSessions.cs'
@@ -64,6 +73,7 @@ using System.Reflection;
         'src\LyricSources.cs'
         'src\LyricTranslation.cs'
         'src\Romanization.cs'
+        'src\JapaneseAnalyzer.cs'
         'src\SpotifyTimeline.cs'
         'src\PlacementGuide.cs'
         'src\PlacementArtwork.cs'
@@ -81,6 +91,8 @@ using System.Reflection;
         '/win32icon:src\SpotifyLyricsOverlay.ico'
         '/resource:src\SpotifyLyricsOverlay.ico,SpotifyLyricsOverlay.ico'
         '/resource:src\JapaneseReadings.txt,JapaneseReadings.txt'
+        '/resource:src\Ipadic.gz,Ipadic.gz'
+        '/resource:src\Ipadic.NOTICE.txt,Ipadic.NOTICE.txt'
         '/resource:src\JapaneseReadings.NOTICE.txt,JapaneseReadings.NOTICE.txt'
     )
     $options = @('/nologo', '/unsafe', '/platform:x64', '/optimize+', '/warnaserror+', '/codepage:65001')

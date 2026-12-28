@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
@@ -51,13 +51,50 @@ internal static class Native
     [DllImport("gdi32.dll")] internal static extern bool DeleteDC(IntPtr dc);
 }
 
-internal sealed class Overlay : Form
+internal sealed partial class Overlay : Form
 {
     private readonly NotifyIcon tray;
     private readonly DesktopUpdates updates;
     private readonly Icon trayIcon, gameIcon;
     private readonly Timer timer = new Timer();
     private readonly Timer animation = new Timer();
+    private readonly LyricsFrame.Layer layer = new LyricsFrame.Layer();
+    private int waitingForRefresh;
+    private const int RefreshMessage = 0x8000 + 173;
+    private long lastDraw;
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+    // At most one compositor wait or queued refresh, even when painting is slow.
+    private void FollowRefresh()
+    {
+        if (System.Threading.Interlocked.Exchange(ref waitingForRefresh, 1) != 0) return;
+        System.Threading.ThreadPool.QueueUserWorkItem(WaitForRefresh, Handle);
+    }
+
+    private void WaitForRefresh(object window)
+    {
+        long start = Stopwatch.GetTimestamp();
+        if (DwmFlush() != 0 || Stopwatch.GetTimestamp() - start < Stopwatch.Frequency / 1000)
+            System.Threading.Thread.Sleep(8);
+        // Count time already spent drawing. A late compositor wake must never skip another refresh.
+        long budget = Stopwatch.Frequency * minimumFrame / 1000;
+        if (budget > 0 && Stopwatch.GetTimestamp() - System.Threading.Interlocked.Read(ref lastDraw) < budget * 2 / 3)
+            DwmFlush();
+        if (!PostMessage((IntPtr)window, RefreshMessage, IntPtr.Zero, IntPtr.Zero))
+            System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        layer.Dispose();
+        System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
+        base.OnHandleDestroyed(e);
+    }
+
     private readonly Stopwatch lastSongChange = new Stopwatch();
     private int transitionMs = 260, shownDots;
     private bool networkHook;
@@ -88,6 +125,7 @@ internal sealed class Overlay : Form
     private object shownSyncedTrack;
     private string shownTitle, shownArtist;
     private string shownTranslation, shownReading;
+    private int[] shownReadingEnds;
     private SyncedLyrics.Word[] shownWords;
     internal TrayMenu MenuView { get { return menu; } }
     private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
@@ -142,6 +180,7 @@ internal sealed class Overlay : Form
         Rectangle work = Screen.PrimaryScreen.WorkingArea;
         Location = new Point(work.Right - Width - 22, work.Bottom - Height - 26);
         LoadSettings();
+        LoadProfiles();
 
         var toggle = menu.ToggleOverlay;
         toggle.Click += delegate { ToggleVisibility(); };
@@ -174,8 +213,8 @@ internal sealed class Overlay : Form
             value => Caption.Stroke = value == 1));
         menu.Appearance.Add(AppearanceMenu("背景底色", new[] { "關閉", "開啟" }, Caption.Background ? 1 : 0,
             value => Caption.Background = value == 1));
-        menu.Appearance.Add(AppearanceMenu("底色形狀", new[] { "直角矩形", "圓角矩形" }, Caption.Rounded ? 1 : 0,
-            value => Caption.Rounded = value == 1));
+        menu.Appearance.Add(AppearanceMenu("底色形狀", new[] { "直角矩形", "圓角矩形", "水波" }, Caption.Wave ? 2 : Caption.Rounded ? 1 : 0,
+            value => { Caption.Rounded = value != 0; Caption.Wave = value == 2; }));
         AddOpacity("底色透明度", backOpacity, value => backOpacity = value);
         AddOpacity("歌詞透明度", textOpacity, value => textOpacity = value);
         rowsMenu = AppearanceMenu("歌詞行數", new[] { "單行", "三行", "五行" },
@@ -302,8 +341,11 @@ internal sealed class Overlay : Form
         };
         timer.Interval = 150;
         timer.Tick += delegate { UpdateOverlay(); };
-        animation.Interval = 10; // Only active during transitions. Progress uses elapsed time.
-        animation.Tick += delegate { DrawFrame(); };
+        animation.Interval = 64; // Watchdog for a stalled compositor.
+        animation.Tick += delegate
+        {
+            if (Stopwatch.GetTimestamp() - lastDraw >= Stopwatch.Frequency / 20) DrawFrame();
+        };
         syncedLyrics.Changed += UpdateSyncedFrame;
         if (testSource == IntPtr.Zero) syncedLyrics.MediaWake = UpdateOverlay;
         timer.Start();
@@ -376,6 +418,9 @@ internal sealed class Overlay : Form
                 if (key == null) return;
                 Shortcuts.Load(key);
                 UiTheme.Load(key);
+                var spacing = key.GetValue("LineSpacing") as byte[];
+                if (spacing != null && spacing.Length == 3)
+                    for (int i = 0; i < 3; i++) if (spacing[i] <= 2) syncedLyrics.Spacing[i] = spacing[i];
                 var choices = key.GetValue("Presentation") as byte[];
                 if (choices != null && choices.Length == syncedLyrics.Presentation.Length)
                     for (int i = 0; i < choices.Length; i++)
@@ -388,6 +433,7 @@ internal sealed class Overlay : Form
                 Caption.Stroke = object.Equals(key.GetValue("CaptionStroke"), 1);
                 Caption.Background = object.Equals(key.GetValue("CaptionBackground"), 1);
                 Caption.Rounded = object.Equals(key.GetValue("CaptionRounded"), 1);
+                Caption.Wave = Caption.Rounded && object.Equals(key.GetValue("CaptionWave"), 1);
                 Caption.Back = CaptionInk.Read(key, "CaptionBack", Caption.Back);
                 Caption.Outline = CaptionInk.Read(key, "CaptionOutline", Caption.Outline);
                 CustomText = CaptionInk.Read(key, "CustomText", CustomText);
@@ -466,6 +512,7 @@ internal sealed class Overlay : Form
             {
                 if (key == null) return;
                 UiTheme.Save(key);
+                key.SetValue("LineSpacing", Array.ConvertAll(syncedLyrics.Spacing, x => (byte)x));
                 key.SetValue("Presentation", Array.ConvertAll(syncedLyrics.Presentation, x => (byte)x));
                 key.SetValue("LyricRows", syncedLyrics.RowCount);
                 key.SetValue("KaraokeMode", KaraokeMode);
@@ -484,6 +531,7 @@ internal sealed class Overlay : Form
                 key.SetValue("CaptionStroke", Caption.Stroke ? 1 : 0);
                 key.SetValue("CaptionBackground", Caption.Background ? 1 : 0);
                 key.SetValue("CaptionRounded", Caption.Rounded ? 1 : 0);
+                key.SetValue("CaptionWave", Caption.Wave ? 1 : 0);
                 key.SetValue("CaptionBack", Caption.Back.ToString());
                 key.SetValue("CaptionOutline", Caption.Outline.ToString());
                 key.SetValue("CustomText", CustomText.ToString());
@@ -665,6 +713,12 @@ internal sealed class Overlay : Form
 
     protected override void WndProc(ref Message message)
     {
+        if (message.Msg == RefreshMessage)
+        {
+            System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
+            if (!IsDisposed && animation.Enabled) DrawFrame();
+            return;
+        }
         if (message.Msg == 0x0312) HandleHotkey(Shortcuts.ActionFor(message.WParam.ToInt32()));
         base.WndProc(ref message);
         const int displayChange = 0x007e, compositionChange = 0x031e, powerBroadcast = 0x0218;
@@ -852,22 +906,23 @@ internal sealed class Overlay : Form
     private void UpdateOverlay()
     {
         if (!Visible || IsDisposed || adjusting) return;
+        CheckProfile();
         if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
         var now = DateTimeOffset.UtcNow;
         int delay = syncedLyrics.Tick(now);
         UpdateSyncedFrame();
         if (fadeTarget != 0 && shownFrame != null && shownFrame.Tag is KaraokeMask)
         {
-            // The media session still has its own 300 ms throttle. Reuse the glyphs
+            // Media reads remain throttled independently. Reuse the glyphs
             // and only present a new surface when the highlight has actually moved.
-            if (syncedLyrics.AdvanceHighlight(shownFrame, now) && !animation.Enabled) DrawFrame();
+            // Active transitions already sample the playback clock on compositor ticks.
+            if (!animation.Enabled && syncedLyrics.AdvanceHighlight(shownFrame, now)) DrawFrame();
             if (!((KaraokeMask)shownFrame.Tag).Complete)
             {
-                bool rapid = ((KaraokeMask)shownFrame.Tag).Rapid;
-                delay = Math.Min(delay, rapid ? 16 : 32);
+                delay = Math.Min(delay, syncedLyrics.HighlightDelay((KaraokeMask)shownFrame.Tag, now, Shortcuts.GameMode));
             }
         }
-        timer.Interval = delay;
+        timer.Interval = syncedLyrics.WakeDelay(delay, now);
     }
 
     internal void ImportLyrics()
@@ -918,7 +973,7 @@ internal sealed class Overlay : Form
         int line = syncedLyrics.Suppressed ? SyncedLyrics.Hidden : syncedLyrics.LineIndex;
         int dots = syncedLyrics.Suppressed ? 0 : syncedLyrics.Countdown;
         if (shownDots == dots && !changedTrack && line == shownSyncedLine && shownTranslation == syncedLyrics.CurrentTranslation &&
-            shownReading == syncedLyrics.CurrentReading &&
+            shownReading == syncedLyrics.CurrentReading && shownReadingEnds == syncedLyrics.CurrentReadingEnds &&
             shownWords == syncedLyrics.CurrentWords)
         {
             if (retryFrame) DrawFrame();
@@ -938,8 +993,9 @@ internal sealed class Overlay : Form
         shownSyncedLine = line;
         shownTranslation = syncedLyrics.CurrentTranslation;
         shownReading = syncedLyrics.CurrentReading;
+        shownReadingEnds = syncedLyrics.CurrentReadingEnds;
         shownWords = syncedLyrics.CurrentWords;
-        Bitmap frame = line == SyncedLyrics.Hidden && dots == 0 ? null : syncedLyrics.Render(ClientSize, TextScales[textSize]);
+        Bitmap frame = line == SyncedLyrics.Hidden && dots == 0 ? null : syncedLyrics.Render(ClientSize, TextScales[activeProfile == null ? textSize : activeProfile[4]]);
         if (refreshDuringSlide && frame != null)
         {
             // A late translation or word timing update only changes the destination.
@@ -967,6 +1023,15 @@ internal sealed class Overlay : Form
                 ReplaceFrame(frame, adjacent && !syncedLyrics.Single ? Math.Sign(difference) : 0, dissolve);
             }
             StartFade(255, changedTrack || switchesTitle ? TrackFadeMilliseconds : FadeInMilliseconds);
+            // At t=0 a dissolve would only re-submit the already visible source.
+            // Paint the first blended frame on the next compositor tick.
+            if (hasFrame && !retryFrame && slideDirection == 0 && previousFrame != null &&
+                slide.ElapsedMilliseconds == 0 && IsHandleCreated)
+            {
+                animation.Start();
+                FollowRefresh();
+                return;
+            }
         }
         DrawFrame();
     }
@@ -1008,8 +1073,12 @@ internal sealed class Overlay : Form
             : fadeTarget;
     }
 
+    internal Action<long,long,long> FrameSample { get; set; }
+
     private void DrawFrame()
     {
+        long started = Stopwatch.GetTimestamp();
+        long allocated = FrameSample == null ? 0 : AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize;
         byte opacity = CurrentOpacity();
         if (opacity == fadeTarget) fade.Reset();
         if (opacity == 0 && fadeTarget == 0 && shownFrame != null)
@@ -1023,13 +1092,25 @@ internal sealed class Overlay : Form
             previousFrame.Dispose();
             previousFrame = null;
         }
-        animation.Enabled = fade.IsRunning || previousFrame != null;
+        bool animate = fade.IsRunning || previousFrame != null;
+        animation.Enabled = animate;
+        System.Threading.Interlocked.Exchange(ref lastDraw, started);
+        if (animate && IsHandleCreated) FollowRefresh();
         if (!Visible || (!hasFrame && shownFrame == null)) return;
-        float scale = TextScales[textSize];
+        float scale = TextScales[activeProfile == null ? textSize : activeProfile[4]];
         Bitmap visibleFrame = opacity == 0 ? null : shownFrame;
+        if (previousFrame != null && visibleFrame != null && fadeTarget != 0 && visibleFrame.Tag is KaraokeMask)
+            syncedLyrics.AdvanceHighlight(visibleFrame, DateTimeOffset.UtcNow);
         // Only the animation fade applies to the complete composited surface.
         retryFrame = !LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
-            scale, shadowStyle == 1, true, opacity, syncedLyrics.Centered, 0xffffff, CurrentStyle(), TextOpacities[textOpacity]);
+            scale, shadowStyle == 1, true, opacity, syncedLyrics.Centered, 0xffffff, CurrentStyle(), TextOpacities[activeProfile == null ? textOpacity : activeProfile[5]], layer);
+        long elapsed = Stopwatch.GetTimestamp() - started;
+        pressure = Math.Max(0, Math.Min(16, pressure + (elapsed > Stopwatch.Frequency * 7 / 1000 ? 2 : -1)));
+        if (pressure >= 12) minimumFrame = 12;
+        else if (pressure <= 3) minimumFrame = 0;
+        if (FrameSample != null && previousFrame != null)
+            FrameSample(started, Stopwatch.GetTimestamp() - started,
+                AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize - allocated);
         if (retryFrame) return;
         hasFrame = visibleFrame != null;
         if (!hasFrame)
@@ -1058,6 +1139,8 @@ internal sealed class Overlay : Form
         int originalRows = syncedLyrics.RowCount;
         int originalTranslation = syncedLyrics.Translation;
         bool wasVisible = Visible;
+        ApplyProfile(null);
+        previousWindow = IntPtr.Zero;
         adjusting = true;
         bool applied = false;
         try
@@ -1157,6 +1240,7 @@ internal sealed class Overlay : Form
         Shortcuts.Stop();
         ClearFrame();
         animation.Dispose();
+        layer.Dispose();
         updates.Dispose();
         tray.Visible = false;
         tray.Dispose();

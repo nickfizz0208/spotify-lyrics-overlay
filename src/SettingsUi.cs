@@ -33,7 +33,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         { "字幕顏色", "自訂單色、漸層或 HEX 色號" },
         { "字幕描邊", "沿字形加外框，預設超淺灰" },
         { "背景底色", "只包覆目前演唱的原文" },
-        { "底色形狀", "預設直角，也可選圓角氣泡" },
+        { "底色形狀", "可選直角、圓角或隨換句起伏的水波" },
         { "歌詞透明度", "調整歌詞、譯文、描邊和陰影" },
         { "底色透明度", "只調整目前歌詞下方的底色" },
         { "歌詞行數", "目前唱的這句永遠在中間" },
@@ -590,6 +590,45 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         return card;
     }
 
+    private void LinkQueue(bool linked)
+    {
+        if (linked)
+        {
+            SyncedLyrics.SpotifyQueueApi.Disconnect();
+            lyrics.Resync();
+            ShowCategory(2);
+            return;
+        }
+        using (var form = new Form { Text = "連結 Spotify", ClientSize = new Size(470, 172),
+            FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false, MinimizeBox = false })
+        using (var cancel = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(4)))
+        {
+            var hint = new Label { Left = 16, Top = 14, Width = 440, Height = 58,
+                Text = "輸入 Spotify 開發者應用程式的 Client ID，請勿輸入密鑰。\r\n請先登記 http://127.0.0.1:43819/callback" };
+            var id = new TextBox { Left = 16, Top = 78, Width = 432 };
+            var submit = new Button { Text = "開啟授權頁", Left = 300, Top = 122, Width = 148, Height = 32 };
+            form.Controls.AddRange(new Control[] { hint, id, submit });
+            form.FormClosing += delegate { cancel.Cancel(); };
+            submit.Click += async delegate
+            {
+                submit.Enabled = false;
+                try
+                {
+                    await SyncedLyrics.SpotifyQueueApi.Connect(id.Text.Trim(), cancel.Token);
+                    if (!form.IsDisposed) form.Close();
+                }
+                catch (Exception)
+                {
+                    if (form.IsDisposed) return;
+                    hint.Text = "連結未完成。請確認 Client ID 和返回網址後，關閉此視窗再重試。";
+                }
+            };
+            form.ShowDialog(this);
+        }
+        if (!IsDisposed) ShowCategory(2);
+    }
+
     internal void ShowCategory(int index)
     {
         if (index != CurrentCategory) scroll = 0;
@@ -621,12 +660,19 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 break;
             case 2:
                 blocks.Add(Heading("播放器", "要跟著哪些播放器顯示歌詞。"));
-                blocks.Add(SettingsCard(menu.Players.Items));
+                var players = SettingsCard(menu.Players.Items);
+                bool linked = SyncedLyrics.SpotifyQueueApi.Connected;
+                players.AddRow(new Row("Spotify 背景佇列", linked ? "已連結，關閉側欄也能讀取下一首" : "選用，授權讀取播放狀態及佇列",
+                    new FlatButton(linked ? "解除連結" : "連結 Spotify", false, delegate { LinkQueue(linked); })));
+                blocks.Add(players);
                 break;
             case 3:
                 blocks.Add(Heading("浮窗", "調整快捷鍵　" + overlay.Shortcuts.Describe(ShortcutMap.Edit)));
                 blocks.Add(LockCard());
                 var window = new Card();
+                window.AddRow(new Row("遊戲專屬設定", "依執行檔名稱切換位置、尺寸、字級與文字透明度", new ButtonPair(
+                    new FlatButton("儲存", false, delegate { overlay.ManageProfile(this, false); }),
+                    new FlatButton("移除", false, delegate { overlay.ManageProfile(this, true); }))));
                 window.AddRow(new Row("顯示浮窗", overlay.Shortcuts.Describe(1), new ToggleSwitch(overlay.Visible, on =>
                 {
                     if (on != overlay.Visible) overlay.ToggleOverlay();
@@ -686,7 +732,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
         bool lockResult = "鎖定字幕編輯".Contains(query) || "遊戲模式".Contains(query);
-        bool themeResult = DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
+        bool themeResult = SpacingLabels.Any(x => x.Contains(query)) || DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
         bool shortcutResult = "快捷鍵".Contains(query);
         var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !themeResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
         if (found.Count > 0) blocks.Add(SettingsCard(found));
@@ -828,7 +874,23 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 return choice;
             })));
         }
+        for (int i = 0; i < SpacingLabels.Length; i++)
+        {
+            int slot = i;
+            if (!SpacingLabels[i].Contains(query)) continue;
+            card.AddRow(new Row(SpacingLabels[i], null, new Segmented(new[] { "緊密", "標準", "寬鬆" }, lyrics.Spacing[i], choice =>
+            {
+                if (lyrics.Spacing[slot] == choice) return choice;
+                RememberAppearance();
+                lyrics.Spacing[slot] = choice;
+                overlay.RefreshPresentation();
+                if (preview != null) preview.Invalidate();
+                return choice;
+            })));
+        }
     }
+
+    private static readonly string[] SpacingLabels = { "原文行距", "拼音行距", "翻譯行距" };
 
     private void AddPriority(Card card)
     {
@@ -854,6 +916,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         var selected = menu.Appearance.Items.SelectMany(item => item.DropDownItems.OfType<ToolStripMenuItem>())
             .Where(choice => choice.Checked).ToArray();
+        var spacing = (int[])lyrics.Spacing.Clone();
         var presentation = (int[])lyrics.Presentation.Clone();
         var text = overlay.CustomText;
         var outline = overlay.Caption.Outline;
@@ -861,6 +924,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         int theme = UiTheme.Rgb, opacity = UiTheme.Opacity, blurLevel = UiTheme.Blur;
         return delegate
         {
+            spacing.CopyTo(lyrics.Spacing, 0);
             presentation.CopyTo(lyrics.Presentation, 0);
             UiTheme.Rgb = theme;
             UiTheme.Opacity = opacity;
@@ -1055,6 +1119,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string detail = lyrics.HasTrack ? lyrics.Status + (lyrics.HasLyrics ? " · " + lyrics.Lines.Count(l => l.Text.Length > 0) +
             " 句，" + lyrics.Lines.Count(l => l.Words != null) + " 句逐字，" + lyrics.Lines.Count(l => l.Chinese != null) + " 句譯文" : "") : "播放歌曲後可以調整這首歌";
         card.AddRow(new Row(title, detail, new FlatButton("換一個歌詞版本", false, delegate { overlay.NextLyricVersion(); ShowCategory(1); })));
+        card.AddRow(new Row("拼音校正", "只儲存在本機，同曲相同歌詞共用", new FlatButton("編輯拼音", false,
+            delegate { lyrics.EditReading(this, overlay.RefreshPresentation); })));
         card.AddRow(new Row("歌詞時間", "±0.1 秒　Shift 0.05 秒　Ctrl 0.5 秒", new OffsetControl(lyrics, overlay)));
         card.AddRow(new Row("找不到或抓錯歌詞", "用曲庫的寫法重新搜尋，或匯入自己的 LRC", new ButtonPair(
             new FlatButton("手動搜尋", false, delegate { overlay.SearchLyrics(); ShowCategory(1); }),
