@@ -273,6 +273,24 @@ internal static partial class OverlayUpdateTests
             Assert(earlyFallback && chosen == qq && callsMade == 3 && excess == 0,
                 "a NetEase miss frees a slot for QQ before slow Kugou finishes");
         }
+        using (var fallback = new ManualResetEventSlim())
+        {
+            int active = 0, excess = 0, callsMade = 0;
+            bool earlyFallback = false;
+            var chosen = SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, token, (id, ct) =>
+            {
+                if (id != SyncedLyrics.Lrclib) Interlocked.Increment(ref callsMade);
+                if (Interlocked.Increment(ref active) > 3) Interlocked.Increment(ref excess);
+                try
+                {
+                    if (id == SyncedLyrics.NetEase) earlyFallback = fallback.Wait(4000);
+                    return id == SyncedLyrics.QQMusic ? qq : null;
+                }
+                finally { Interlocked.Decrement(ref active); }
+            }, (id, rows) => { if (id == SyncedLyrics.QQMusic) fallback.Set(); });
+            Assert(earlyFallback && chosen == qq && callsMade == 3 && excess == 0,
+                "a Kugou miss frees a slot for QQ before slow NetEase finishes");
+        }
         var log = new List<int>();
         var choice = SyncedLyrics.SelectLyrics(0, SyncedLyrics.OriginalOnly, id =>
         {
@@ -366,6 +384,11 @@ internal static partial class OverlayUpdateTests
 
     private static void CheckRowOptions()
     {
+        Assert(SyncedLyrics.SongKey("Echo (Featuring Guest)", "Test") == "echo" &&
+            SyncedLyrics.SongKey("Echo (Live)", "Test") != "echo", "guest credits preserve recording variants");
+        Assert(SyncedLyrics.SongKey("Gunjō", "YOASOBI") == SyncedLyrics.SongKey("ぐんじょう", "YOASOBI") &&
+            SyncedLyrics.SongKey("밤편지 (Through the Night)", "IU") == "밤편지", "artist scoped multilingual titles");
+        Assert(Romanization.ReadKana("フュ デュ クァ") == "fyu dyu kwa", "extended katakana");
         Assert(Romanization.ReadKana("がっこう キャット コーヒー") == "gakkou kyatto koohii", "kana clusters, stops and long vowels");
         Assert(Romanization.ConvertLine("안녕하세요", false) == "annyeonghaseyo" &&
             Romanization.ConvertLine("한국어 같이 좋아", false) == "hangugeo gachi joa", "Korean liaison and palatalization");

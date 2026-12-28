@@ -172,6 +172,15 @@ internal static partial class OverlayUpdateTests
             {
                 var from = LyricsFrame.Fit(size, before, 1, true, engine.Centered);
                 var to = LyricsFrame.Fit(size, after, 1, true, engine.Centered);
+                // Exercise both directions between the endpoints, with fractional row offsets.
+                foreach (int step in new[] { 1, 4, 7, 11, 15 })
+                {
+                    g.ResetClip();
+                    g.Clear(Color.Transparent);
+                    LyricsFrame.DrawTransition(g, size, after, before, to, from, step / 16f, -1, true, attributes);
+                    Assert(InkRows(surface).Count >= 3, "reverse slide retains shared rows at step " + step);
+                }
+                g.ResetClip();
                 // The edge rows take turns fading, as in three-line mode, so mid-way one row is out.
                 var counts = new List<int>();
                 foreach (float progress in new[] { 0f, 0.5f, 1f })

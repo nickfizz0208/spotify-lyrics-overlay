@@ -25,7 +25,7 @@ internal sealed partial class SyncedLyrics
     private static readonly Regex TimeTag = new Regex(@"\[" + Timestamp + @"\]", RegexOptions.Compiled);
     private static readonly Regex WordTag = new Regex("<" + Timestamp + ">");
     private static readonly Regex OffsetTag = new Regex(@"\[offset:\s*([+-]?\d+)\]", RegexOptions.IgnoreCase);
-    private static readonly Regex ArtistSeparator = new Regex(@",\s*|;\s*|\s+(?:feat\.?|ft\.?|with|&)\s+",
+    private static readonly Regex ArtistSeparator = new Regex(@",\s*|;\s*|\s+(?:feat(?:uring)?\.?|ft\.?|with|&)\s+",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex MetadataPunctuation = new Regex(@"[^\p{L}\p{M}\p{N}]+");
     private const string LatinFont = "Segoe UI";
@@ -771,7 +771,7 @@ internal sealed partial class SyncedLyrics
     // Missing guest metadata is common, but two explicit conflicting credits
     // cannot safely be treated as the same recording.
     private static readonly Regex GuestCredit = new Regex(
-        @"(?:[\(\[]\s*(?:feat\.?|ft\.?|with)\s+([^\[\]()]+)[\)\]]|\s+(?:feat\.?|ft\.?)\s+([^\[\]()–—-]+))\s*$",
+        @"(?:[\(\[]\s*(?:feat(?:uring)?\.?|ft\.?|with)\s+([^\[\]()]+)[\)\]]|\s+(?:feat(?:uring)?\.?|ft\.?)\s+([^\[\]()–—-]+))\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string GuestKey(string title)
@@ -815,6 +815,7 @@ internal sealed partial class SyncedLyrics
         if (lead == "taeyeon" && (key == "four seasons" || key == "사계 four seasons" || key == "four seasons 사계")) return "사계";
         if (lead == "taeyeon" && (key == "spark" || key == "불티 spark" || key == "spark 불티")) return "불티";
         if (lead == "iu" && key == "autumn morning") return "가을 아침";
+        if (lead == "iu" && (key == "밤편지 through the night" || key == "through the night 밤편지")) return "밤편지";
         if (lead == "iu" && key == "through the night") return "밤편지";
         if (lead == "bts" && key == "spring day") return "봄날";
         if (lead == "lisa" && key == "gurenge") return NormalizeMetadata("紅蓮華");
@@ -823,7 +824,7 @@ internal sealed partial class SyncedLyrics
         if (lead == "yoasobi")
         {
             if (key == "idol" || key == "aidoru" || key == "あいどる") return "アイドル";
-            if (key == "gunjou" || key == "gunjo") return "群青";
+            if (key == "gunjou" || key == "gunjo" || key == "gunjō" || key == "ぐんじょう") return "群青";
             if (key == "kaibutsu") return "怪物";
             if (key == "yuusha" || key == "yusha") return "勇者";
             if (key == "shukufuku") return "祝福";

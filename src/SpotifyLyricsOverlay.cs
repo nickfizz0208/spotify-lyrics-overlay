@@ -302,7 +302,7 @@ internal sealed class Overlay : Form
         };
         timer.Interval = 150;
         timer.Tick += delegate { UpdateOverlay(); };
-        animation.Interval = 16;
+        animation.Interval = 10; // Only active during transitions. Progress uses elapsed time.
         animation.Tick += delegate { DrawFrame(); };
         syncedLyrics.Changed += UpdateSyncedFrame;
         if (testSource == IntPtr.Zero) syncedLyrics.MediaWake = UpdateOverlay;
@@ -926,7 +926,7 @@ internal sealed class Overlay : Form
         }
 
         long difference = (long)line - shownSyncedLine;
-        bool adjacent = !syncedLyrics.Single && !changedTrack && line >= 0 && shownSyncedLine >= 0 &&
+        bool adjacent = !changedTrack && line >= 0 && shownSyncedLine >= 0 &&
             Math.Abs(difference) == 1;
         bool refreshDuringSlide = !changedTrack && difference == 0 && previousFrame != null;
         bool switchesTitle = (line == SyncedLyrics.Intro && shownSyncedLine >= 0) ||
@@ -963,8 +963,8 @@ internal sealed class Overlay : Form
             }
             else
             {
-                int dissolve = newSong ? (rapid ? 100 : 180) : switchesTitle ? 150 : 0;
-                ReplaceFrame(frame, adjacent ? Math.Sign(difference) : 0, dissolve);
+                int dissolve = newSong ? (rapid ? 100 : 180) : switchesTitle ? 150 : adjacent && syncedLyrics.Single ? 100 : 0;
+                ReplaceFrame(frame, adjacent && !syncedLyrics.Single ? Math.Sign(difference) : 0, dissolve);
             }
             StartFade(255, changedTrack || switchesTitle ? TrackFadeMilliseconds : FadeInMilliseconds);
         }

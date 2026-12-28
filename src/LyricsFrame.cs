@@ -324,6 +324,8 @@ internal static class LyricsFrame
         float top = from.Top + (to.Top - from.Top) * p;
         float height = from.Height + (to.Height - from.Height) * p;
         graphics.CompositingMode = CompositingMode.SourceOver;
+        graphics.InterpolationMode = InterpolationMode.Bilinear;
+        graphics.PixelOffsetMode = PixelOffsetMode.Half;
         graphics.SetClip(new RectangleF(0, top, size.Width, height));
         // The edge lines take turns fading so only the visible positions are occupied.
         int count = Math.Min(oldRows.Count, newRows.Count);
@@ -354,7 +356,7 @@ internal static class LyricsFrame
         float center = area.Top + (start + rows.Slot / 2f) * scale;
         float end = otherArea.Top + (other.Top(target) + other.Slot / 2f) * otherScale;
         float x = area.X;
-        if (nativeText && (rows.Extra > 0 || other.Extra > 0) && target >= 0 && target < other.Count)
+        if (nativeText && target >= 0 && target < other.Count)
         {
             // Match the two font sizes throughout the crossfade to avoid double lettering.
             float ratio = other.FontSize(target) / rows.FontSize(index);
@@ -364,10 +366,12 @@ internal static class LyricsFrame
         }
         else if (!nativeText) scale += (otherScale * other.Slot / rows.Slot - scale) * p;
         float y = center + (end - center) * p - rows.Slot * scale / 2;
-        int width = nativeText ? (int)Math.Round(frame.Width * scale) : area.Width;
-        var destination = new Rectangle((int)Math.Round(x), (int)Math.Round(y), Math.Max(1, width),
-            Math.Max(1, (int)Math.Round(height * scale)));
+        // Keep both copies on the same fractional baseline throughout the slide.
+        float width = nativeText ? frame.Width * scale : area.Width;
+        var corners = new[] { new PointF(x, y), new PointF(x + width, y),
+            new PointF(x, y + height * scale) };
         attributes.SetColorMatrix(new ColorMatrix { Matrix33 = opacity });
-        graphics.DrawImage(frame, destination, 0, start, frame.Width, height, GraphicsUnit.Pixel, attributes);
+        graphics.DrawImage(frame, corners, new RectangleF(0, start, frame.Width, height),
+            GraphicsUnit.Pixel, attributes);
     }
 }

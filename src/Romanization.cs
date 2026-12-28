@@ -98,7 +98,7 @@ internal static class Romanization
             char c = "きぎしじちぢにひびぴみり"[k++];
             map[c+"ゃ"] = stem+"a"; map[c+"ゅ"] = stem+"u"; map[c+"ょ"] = stem+"o";
         }
-        foreach (string item in "ふぁfa ふぃfi ふぇfe ふぉfo てぃti でぃdi しぇshe じぇje ちぇche うぃwi うぇwe うぉwo とぅtu どぅdu ゔぁva ゔぃvi ゔぇve ゔぉvo つぁtsa つぃtsi つぇtse つぉtso".Split())
+        foreach (string item in "ふぁfa ふぃfi ふぇfe ふぉfo てぃti でぃdi しぇshe じぇje ちぇche うぃwi うぇwe うぉwo とぅtu どぅdu ゔぁva ゔぃvi ゔぇve ゔぉvo つぁtsa つぃtsi つぇtse つぉtso ふゅfyu てゅtyu でゅdyu ゔゅvyu くぁkwa くぃkwi くぇkwe くぉkwo ぐぁgwa".Split())
             map[item.Substring(0,2)] = item.Substring(2);
         return map;
     }
