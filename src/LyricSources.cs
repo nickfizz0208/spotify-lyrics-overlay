@@ -303,10 +303,12 @@ internal sealed partial class SyncedLyrics
         var found = SearchCatalog(source, query, token, send).ToList();
         string alternate = LocalArtist(lead);
         if (!found.Any(x => Matches(source, x, track, artist)) &&
-            (alternate != null || (title != track.Title && JapaneseArtist(artist))))
+            (alternate != null || (title != track.Title && JapaneseArtist(artist)) ||
+                Regex.IsMatch(track.Title, @"(Korean|Japanese|English|Chinese) Ver", RegexOptions.IgnoreCase)))
         {
             token.ThrowIfCancellationRequested();
-            string retry = track.Title + " " + (alternate == artist ? lead : alternate ?? artist);
+            string retryTitle = Regex.Replace(track.Title, @"\s*[-(]?\s*(Korean|Japanese|English|Chinese) Ver(?:sion)?\.?\)?$", "", RegexOptions.IgnoreCase);
+            string retry = retryTitle + " " + (alternate == artist ? lead : alternate ?? artist);
             if (lead == "taeyeon" && SongKey(track.Title, artist) == "사계") retry = "Four Seasons TAEYEON";
             if (lead == "taeyeon" && SongKey(track.Title, artist) == "불티") retry = "Spark TAEYEON";
             if (retry != query)

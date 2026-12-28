@@ -44,7 +44,8 @@ internal sealed partial class SyncedLyrics
     private string loadStatus = "";
     private string activeTrack;
     private string title, artist;
-    private DateTimeOffset titleUntil, retryMetadataUntil;
+    private DateTimeOffset titleUntil, retryMetadataUntil, mixedUntil;
+    private string mixedSong;
     private bool metadataPending, stopped;
     private string lyricFont = LatinFont;
     private Track latestTrack;
@@ -283,7 +284,14 @@ internal sealed partial class SyncedLyrics
         {
             await ApplyTrack(track);
             if (!stopped && latestTrack == track) PollQueue(track);
+            if (!stopped && !pending && MediaWake != null && (timeline.Waiting || DateTimeOffset.UtcNow < retryMetadataUntil))
+                MediaWake();
         }
+    }
+
+    internal int WakeDelay(int delay, DateTimeOffset now)
+    {
+        return timeline.Waiting || now < retryMetadataUntil ? Math.Min(22, delay) : delay;
     }
 
     internal bool AcceptTimeline(Track track)
@@ -306,14 +314,33 @@ internal sealed partial class SyncedLyrics
         if (track != null)
         {
             if (latestTrack != null && track.Song == latestTrack.Song && DateTimeOffset.UtcNow < retryMetadataUntil)
-                nextRead = DateTime.UtcNow.AddMilliseconds(60);
+                nextRead = DateTime.UtcNow.AddMilliseconds(22);
             else retryMetadataUntil = DateTimeOffset.MinValue;
         }
         else if (playing) retryMetadataUntil = DateTimeOffset.UtcNow.AddMilliseconds(600);
+        // Spotify can publish the next duration while still naming the old recording.
+        // Suppress the obsolete lookup, but never guess the title from the queue.
+        if (track != null && track.Player == SpotifyPlayer && track.Position < 2 &&
+            (track.Song == mixedSong || (latestTrack != null && track.Song == latestTrack.Song &&
+            latestTrack.Length > 0 && Math.Abs(track.Length - latestTrack.Length) > 3)) &&
+            candidate != null && ValidRecording(prepared, track.Length))
+        {
+            if (mixedUntil == DateTimeOffset.MinValue) mixedUntil = DateTimeOffset.UtcNow.AddMilliseconds(750);
+            if (DateTimeOffset.UtcNow < mixedUntil)
+            {
+                mixedSong = track.Song;
+                retryMetadataUntil = mixedUntil;
+                nextRead = DateTime.UtcNow.AddMilliseconds(22);
+                SetTrack(null, null);
+                return;
+            }
+        }
+        mixedUntil = DateTimeOffset.MinValue;
+        mixedSong = null;
         if (!AcceptTimeline(track))
         {
             if (timeline.Waiting || DateTimeOffset.UtcNow < retryMetadataUntil)
-                nextRead = DateTime.UtcNow.AddMilliseconds(60);
+                nextRead = DateTime.UtcNow.AddMilliseconds(22);
             return;
         }
         List<Line> lyrics;
@@ -837,6 +864,10 @@ internal sealed partial class SyncedLyrics
         string clean = Regex.Replace(SearchTitle(title), @"\b(?:[A-Za-z]\.){2,}", m => m.Value.Replace(".", ""));
         string key = NormalizeMetadata(Regex.Replace(clean, @"(?<=\p{L})['’ʼ](?=\p{L})", ""));
         string lead = ArtistKey(ArtistSeparator.Split(artist ?? "")[0]);
+        // Normalize equivalent language labels without conflating recordings of the same duration.
+        key = Regex.Replace(key, @"\b(korean|japanese|english|chinese) ver(?:sion)?$", "$1 version");
+        key = Regex.Replace(key, @"\bkor ver(?:sion)?$", "korean version");
+        key = Regex.Replace(key, @"\b(?:jp|jpn) ver(?:sion)?$", "japanese version");
         // Keep TV edits, opening/ending cuts and alternate recordings distinct.
         key = Regex.Replace(key, @"\btv (?:size|edit|ver|version)\b", "tv size");
         key = Regex.Replace(key, @"\b(?:opening|op) (?:theme|ver|version)$", "op");
@@ -887,6 +918,9 @@ internal sealed partial class SyncedLyrics
     }
 
     private static readonly Dictionary<string,string> LocalNames = new Dictionary<string,string> {
+        { "ronghao li", "李荣浩" },
+        { "official hige dandism", "Official髭男dism" },
+        { "henry lau", "刘宪华" },
         { "kenshi yonezu", "米津玄師" }, { "hikaru utada", "宇多田ヒカル" },
         { "sakanaction", "サカナクション" }, { "fujii kaze", "藤井風" },
         { "sheena ringo", "椎名林檎" }, { "aimyon", "あいみょん" },
@@ -920,6 +954,8 @@ internal sealed partial class SyncedLyrics
             if ((NameKeys.TryGetValue(one, out canonical) && canonical == two) ||
                 (NameKeys.TryGetValue(two, out canonical) && canonical == one)) return canonical;
         }
+        if (name == "official胡子男dism" || name == "official鬍子男dism" || name == "official higedandism") return "official hige dandism";
+        if (name == "henry刘宪华" || name == "henry 刘宪华" || name == "헨리") return "henry lau";
         if (name == "金泰妍" || name == "太妍" || name == "泰妍") return "taeyeon";
         if (name == "kaze fujii") return "fujii kaze";
         if (name == "ringo sheena" || name == "shiina ringo") return "sheena ringo";
@@ -932,9 +968,11 @@ internal sealed partial class SyncedLyrics
     private static bool JapaneseArtist(string artist)
     {
         string key = ArtistKey(ArtistSeparator.Split(artist ?? "")[0]);
-        string local = LocalArtist(key);
-        return key == "yoasobi" || key == "king gnu" ||
-            (local != null && (ContainsKana(local) || ContainsHan(local)));
+        // A Chinese catalog name alone is not evidence that the performance is Japanese.
+        return key == "yoasobi" || key == "king gnu" || key == "official hige dandism" ||
+            key == "kenshi yonezu" || key == "hikaru utada" || key == "sakanaction" ||
+            key == "fujii kaze" || key == "sheena ringo" || key == "aimyon" ||
+            key == "yorushika" || key == "radwimps";
     }
 
     private static bool SpecificAlbum(string album, string title)

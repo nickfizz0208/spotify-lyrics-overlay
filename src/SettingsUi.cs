@@ -590,6 +590,45 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         return card;
     }
 
+    private void LinkQueue(bool linked)
+    {
+        if (linked)
+        {
+            SyncedLyrics.SpotifyQueueApi.Disconnect();
+            lyrics.Resync();
+            ShowCategory(2);
+            return;
+        }
+        using (var form = new Form { Text = "連結 Spotify", ClientSize = new Size(470, 172),
+            FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false, MinimizeBox = false })
+        using (var cancel = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(4)))
+        {
+            var hint = new Label { Left = 16, Top = 14, Width = 440, Height = 58,
+                Text = "輸入 Spotify 開發者應用程式的 Client ID，請勿輸入密鑰。\r\n請先登記 http://127.0.0.1:43819/callback" };
+            var id = new TextBox { Left = 16, Top = 78, Width = 432 };
+            var submit = new Button { Text = "開啟授權頁", Left = 300, Top = 122, Width = 148, Height = 32 };
+            form.Controls.AddRange(new Control[] { hint, id, submit });
+            form.FormClosing += delegate { cancel.Cancel(); };
+            submit.Click += async delegate
+            {
+                submit.Enabled = false;
+                try
+                {
+                    await SyncedLyrics.SpotifyQueueApi.Connect(id.Text.Trim(), cancel.Token);
+                    if (!form.IsDisposed) form.Close();
+                }
+                catch (Exception)
+                {
+                    if (form.IsDisposed) return;
+                    hint.Text = "連結未完成。請確認 Client ID 和返回網址後，關閉此視窗再重試。";
+                }
+            };
+            form.ShowDialog(this);
+        }
+        if (!IsDisposed) ShowCategory(2);
+    }
+
     internal void ShowCategory(int index)
     {
         if (index != CurrentCategory) scroll = 0;
@@ -621,7 +660,11 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 break;
             case 2:
                 blocks.Add(Heading("播放器", "要跟著哪些播放器顯示歌詞。"));
-                blocks.Add(SettingsCard(menu.Players.Items));
+                var players = SettingsCard(menu.Players.Items);
+                bool linked = SyncedLyrics.SpotifyQueueApi.Connected;
+                players.AddRow(new Row("Spotify 背景佇列", linked ? "已連結，關閉側欄也能讀取下一首" : "選用，授權讀取播放狀態及佇列",
+                    new FlatButton(linked ? "解除連結" : "連結 Spotify", false, delegate { LinkQueue(linked); })));
+                blocks.Add(players);
                 break;
             case 3:
                 blocks.Add(Heading("浮窗", "調整快捷鍵　" + overlay.Shortcuts.Describe(ShortcutMap.Edit)));

@@ -45,7 +45,9 @@ internal static class Romanization
                 if (tail == 11 && next != 11 &&
                     (text[i] == '밟' || text[i] == '넓' && "죽둥적".IndexOf(text[i+1]) >= 0)) end = "p";
                 // Insert ㄴ only at known compound boundaries, never before ordinary vowel suffixes.
-                if (next == 11 && ((text[i+1] == '잎' && "꽃깻풀솔".IndexOf(text[i]) >= 0) ||
+                if (next == 11 && ((text[i+1] == '역' && text[i] == '울' && i > 0 && text[i-1] == '서') ||
+                    (text[i+1] == '일' && "막뒷".IndexOf(text[i]) >= 0) ||
+                    (text[i+1] == '잎' && "꽃깻풀솔".IndexOf(text[i]) >= 0) ||
                     (text[i] == '색' && text.IndexOf("연필", i+1, StringComparison.Ordinal) == i+1) ||
                     (text[i] == '솜' && text.IndexOf("이불", i+1, StringComparison.Ordinal) == i+1) ||
                     (text[i] == '한' && text.IndexOf("여름", i+1, StringComparison.Ordinal) == i+1)))
@@ -200,6 +202,8 @@ internal static class Romanization
         return map;
     }
 
+    private static readonly string[] ClockDigits = { "", "いち", "に", "さん", "よ", "ご", "ろく", "しち", "はち", "く" };
+
     private static string ResolveJapaneseTerms(string text)
     {
         // Some catalogues simplify Japanese kanji along with Chinese translations.
@@ -208,6 +212,14 @@ internal static class Romanization
         const string standard = "誰張動蟻飛満風確夢掻飲見進師";
         for (int i = 0; i < variants.Length; i++)
             if (text.IndexOf(variants[i]) >= 0) text = text.Replace(variants[i], standard[i]);
+        // Spoken clock hours use yo, shichi and ku, unlike ordinary counting.
+        text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十])([01]?\d|2[0-4])時(?!間)", m =>
+        {
+            int hour;
+            if (!int.TryParse(m.Groups[1].Value, out hour) || hour > 24) return m.Value;
+            string tens = hour >= 20 ? "にじゅう" : hour >= 10 ? "じゅう" : "";
+            return (hour == 0 ? "れい" : tens + ClockDigits[hour % 10]) + "じ";
+        });
         text = Regex.Replace(text, "何時(?=から何時まで|から[0-9一二三四五六七八九十]+時)", "なんじ");
         text = Regex.Replace(text, "何時(?=も|か|までも|だって|の日か)", "いつ");
         text = Regex.Replace(text, "何時(?=に|まで|です|だろう|頃|半)", "なんじ");

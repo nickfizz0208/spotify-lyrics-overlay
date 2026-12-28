@@ -13,8 +13,23 @@ internal sealed partial class SyncedLyrics
         return new PropertyCondition(AutomationElement.ControlTypeProperty, type);
     }
 
+    private List<Track> snapshot;
+    private DateTime snapshotUntil;
+    private int snapshotIndex;
+
+    internal static Track NextInOrder(List<Track> order, Track current, ref int index)
+    {
+        if (order == null || index < 0 || index >= order.Count) return null;
+        if (!SameQueueSong(order[index], current))
+        {
+            if (index + 1 >= order.Count || !SameQueueSong(order[index+1], current)) return null;
+            index++;
+        }
+        return index + 1 < order.Count ? order[index+1] : null;
+    }
+
     // Read only the queue panel. Never open it, move focus, or infer order from a playlist.
-    internal static Track ReadQueue(Track current)
+    private Track ReadQueue(Track current)
     {
         foreach (var process in Process.GetProcessesByName("Spotify"))
         using (process)
@@ -30,14 +45,30 @@ internal sealed partial class SyncedLyrics
             if (grids.Count < 2) continue;
             var now = QueueRow(grids[0]);
             if (!SameQueueSong(now, current)) continue;
-            return QueueRow(grids[1]);
+            var order = new List<Track> { now };
+            var items = grids[1].FindAll(TreeScope.Descendants, Kind(ControlType.TreeItem));
+            for (int i = 0; i < Math.Min(items.Count, 5); i++)
+            {
+                var item = QueueItem(items[i]);
+                if (item == null) break;
+                order.Add(item);
+            }
+            snapshot = order;
+            snapshotIndex = 0;
+            snapshotUntil = DateTime.UtcNow.AddMinutes(20);
+            break;
         }
-        return null;
+        return DateTime.UtcNow < snapshotUntil ? NextInOrder(snapshot, current, ref snapshotIndex) : null;
     }
 
     private static Track QueueRow(AutomationElement grid)
     {
         var row = grid.FindFirst(TreeScope.Descendants, Kind(ControlType.TreeItem));
+        return QueueItem(row);
+    }
+
+    private static Track QueueItem(AutomationElement row)
+    {
         if (row == null) return null;
         string title = row.Current.Name;
         var artist = row.FindFirst(TreeScope.Descendants, Kind(ControlType.Hyperlink));
@@ -50,9 +81,12 @@ internal sealed partial class SyncedLyrics
     internal static bool SameQueueSong(Track hint, Track actual)
     {
         return hint != null && actual != null && actual.Player == SpotifyPlayer &&
-            string.Equals(hint.Title, actual.Title, StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(hint.Title) && !string.IsNullOrWhiteSpace(actual.Title) &&
+            (string.Equals(hint.Title, actual.Title, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(Simplified(hint.Title), Simplified(actual.Title), StringComparison.OrdinalIgnoreCase)) &&
             (string.Equals(hint.Artist, actual.Artist, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(hint.Artist, ArtistSeparator.Split(actual.Artist)[0].Trim(), StringComparison.OrdinalIgnoreCase));
+            (!string.IsNullOrWhiteSpace(hint.Artist) && !string.IsNullOrWhiteSpace(actual.Artist) &&
+                ArtistKey(hint.Artist) == ArtistKey(ArtistSeparator.Split(actual.Artist)[0].Trim())));
     }
 
     private bool checkingQueue;
@@ -107,7 +141,7 @@ internal sealed partial class SyncedLyrics
         nextQueueRead = DateTime.UtcNow.AddSeconds(6);
         try
         {
-            var next = await Task.Run(() => ReadQueue(current));
+            var next = await Task.Run(() => SpotifyQueueApi.Read(current) ?? ReadQueue(current));
             if (stopped || activeTrack != current.Key || lookup != null) return;
             if (next == null || SameQueueSong(next, current))
             {
@@ -142,6 +176,16 @@ internal sealed partial class SyncedLyrics
         var token = request.Token;
         try
         {
+            if (UseDisk && next.Length > 0)
+            {
+                bool available = await Task.Run(() =>
+                {
+                    int variant;
+                    return readLocal(next.Key) != null || readLocal(next.Song + "\n0") != null ||
+                        ReadStored(next, out variant) != null;
+                }, token);
+                if (available || warmup != request || token.IsCancellationRequested) return;
+            }
             if (DateTime.UtcNow < BlockedUntil(Provider)) return;
             var batch = new CatalogBatch((id, ct, show, skip) => FromSource(id, next, ct, skip, show));
             await networkSlots.WaitAsync(token);

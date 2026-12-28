@@ -344,6 +344,30 @@ internal static partial class OverlayUpdateTests
         var before = Sample("Before", 10, DateTimeOffset.UtcNow);
         var queued = Sample("Queued", 0, DateTimeOffset.UtcNow);
         var replacement = Sample("Replacement", 0, DateTimeOffset.UtcNow);
+        Assert(Romanization.ConvertLine("4時", true) == "yoji" && Romanization.ConvertLine("19時", true) == "juukuji",
+            "irregular Japanese clock hours");
+        Assert(Romanization.ConvertLine("막일", false) == "mangnil" && Romanization.ConvertLine("뒷일", false) == "dwinnil",
+            "compound work nouns insert n and assimilate the preceding coda");
+        int cursor = 0;
+        var snapshot = new List<SyncedLyrics.Track> { before, queued, replacement };
+        Assert(SyncedLyrics.NextInOrder(snapshot, before, ref cursor) == queued &&
+            SyncedLyrics.NextInOrder(snapshot, queued, ref cursor) == replacement &&
+            SyncedLyrics.NextInOrder(snapshot, before, ref cursor) == null, "closed sidebar follows only an observed queue sequence");
+        Func<string,object> apiSong = name => new Dictionary<string,object> {
+            { "type", "track" }, { "duration_ms", 180000 }, { "name", name },
+            { "artists", new object[] { new Dictionary<string,object> { { "name", "Artist" } } } } };
+        var queueReply = new Dictionary<string,object> { { "currently_playing", apiSong("Before") },
+            { "queue", new object[] { apiSong("Queued"), apiSong("Replacement") } } };
+        var nextSong = SyncedLyrics.SpotifyQueueApi.ParseQueue(queueReply, before);
+        Assert(nextSong != null && nextSong.Title == "Queued" && nextSong.Length == 180 &&
+            SyncedLyrics.SpotifyQueueApi.ParseQueue(queueReply, queued) == null, "Spotify API queue matches the current player");
+        queueReply["queue"] = new object[] { null, apiSong("Replacement") };
+        Assert(SyncedLyrics.SpotifyQueueApi.ParseQueue(queueReply, before) == null, "do not skip a missing first queue item");
+        Assert(SyncedLyrics.SameRecordingTitle("Example - Korean Version", "Example (Korean Ver.)", "Artist", 180) &&
+            !SyncedLyrics.SameRecordingTitle("Example - Korean Version", "Example (English Ver.)", "Artist", 180),
+            "same length language edits stay distinct");
+        Assert(SyncedLyrics.PhraseIdentity("It’s   here") == SyncedLyrics.PhraseIdentity("It's here") &&
+            SyncedLyrics.PhraseIdentity("Here?") != SyncedLyrics.PhraseIdentity("Here!"), "repeated refrain identity preserves sentence intent");
         int requests = 0;
         var preload = new SyncedLyrics((song, ct) =>
         {

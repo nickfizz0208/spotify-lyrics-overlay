@@ -101,7 +101,7 @@ internal sealed partial class SyncedLyrics
     {
         bool changed = false;
         foreach (var group in rows.Where(x => x.Source > 0 && !string.IsNullOrWhiteSpace(x.Text))
-            .GroupBy(x => x.Text.Trim(), StringComparer.Ordinal))
+            .GroupBy(x => PhraseIdentity(x.Text), StringComparer.Ordinal))
         {
             var known = group.Select(x => x.Chinese).Where(x => !string.IsNullOrWhiteSpace(x))
                 .Distinct().Take(2).ToArray();
@@ -112,10 +112,18 @@ internal sealed partial class SyncedLyrics
         return changed;
     }
 
+    // Preserve case, negation and sentence punctuation. Normalize only presentation
+    // variants, so repeated refrains across sections share one approved translation.
+    internal static string PhraseIdentity(string text)
+    {
+        return Regex.Replace(text.Normalize(NormalizationForm.FormKC).Trim()
+            .Replace('’', '\'').Replace('‘', '\''), @"\s+", " ");
+    }
+
     internal async Task TranslateMissing(List<Line> rows, CancellationToken token,
         Func<string[], CancellationToken, string, string[]> translate)
     {
-        bool japanese = (Lines == rows && japaneseSong) || rows.Any(row => row.Source != 0 && ContainsKana(row.Text));
+        bool japanese = (Lines == rows && japaneseSong && rows.All(row => row.Source != 0)) || rows.Any(row => row.Source != 0 && ContainsKana(row.Text));
         int start = index < 0 || index >= rows.Count ? 0 : index;
         var positions = new Dictionary<Line,int>();
         for (int n = 0; n < rows.Count; n++) positions[rows[n]] = n;
@@ -124,7 +132,7 @@ internal sealed partial class SyncedLyrics
             Language(rows[start-1].Text, japanese) == Language(rows[start].Text, japanese)) start--;
         var pending = rows.Skip(start).Concat(rows.Take(start))
             .Where(x => x.Source != 0 && x.Chinese == null && x.Text.Length > 0 && x.Text.Length <= 300)
-            .GroupBy(x => x.Text).Take(200)
+            .GroupBy(x => PhraseIdentity(x.Text)).Where(group => group.Key.Length > 0 && group.Key.Length <= 300).Take(200)
             .GroupBy(group => Language(group.Key, japanese)).Where(batch => batch.Key != null);
 
         int requests = 0;
@@ -135,12 +143,18 @@ internal sealed partial class SyncedLyrics
             {
                 int first = i;
                 int length = 0;
-                while (i < groups.Length && i - first < 12 && length + groups[i].Key.Length <= 320)
-                    {
+                // Prefer a complete stanza within the same URL and request limits.
+                // When a long stanza must split, end at a sentence boundary.
+                int boundary = first;
+                while (i < groups.Length && i - first < 16 && length + groups[i].Key.Length <= 320)
+                {
                     if (i > first && (positions[groups[i].First()] != positions[groups[i-1].First()] + 1 ||
                         groups[i].First().Seconds - groups[i-1].First().Seconds > 10)) break;
                     length += groups[i++].Key.Length + 1;
+                    if (Regex.IsMatch(groups[i-1].Key, @"[。.!?！？]$")) boundary = i;
                 }
+                if (boundary >= first + 4 && boundary < i && i < groups.Length &&
+                    positions[groups[i].First()] == positions[groups[i-1].First()] + 1) i = boundary;
                 var batch = groups.Skip(first).Take(i - first).Select(x => x.Key).ToArray();
                 if (++requests > 30) return;
                 token.ThrowIfCancellationRequested();

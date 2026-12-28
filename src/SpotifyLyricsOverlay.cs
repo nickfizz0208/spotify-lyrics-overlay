@@ -80,7 +80,9 @@ internal sealed partial class Overlay : Form
         long start = Stopwatch.GetTimestamp();
         if (DwmFlush() != 0 || Stopwatch.GetTimestamp() - start < Stopwatch.Frequency / 1000)
             System.Threading.Thread.Sleep(8);
-        if (minimumFrame > 0 && Stopwatch.GetTimestamp() - start < Stopwatch.Frequency * minimumFrame / 1000)
+        // Count time already spent drawing. A late compositor wake must never skip another refresh.
+        long budget = Stopwatch.Frequency * minimumFrame / 1000;
+        if (budget > 0 && Stopwatch.GetTimestamp() - System.Threading.Interlocked.Read(ref lastDraw) < budget * 2 / 3)
             DwmFlush();
         if (!PostMessage((IntPtr)window, RefreshMessage, IntPtr.Zero, IntPtr.Zero))
             System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
@@ -920,7 +922,7 @@ internal sealed partial class Overlay : Form
                 delay = Math.Min(delay, syncedLyrics.HighlightDelay((KaraokeMask)shownFrame.Tag, now, Shortcuts.GameMode));
             }
         }
-        timer.Interval = delay;
+        timer.Interval = syncedLyrics.WakeDelay(delay, now);
     }
 
     internal void ImportLyrics()
@@ -1092,7 +1094,7 @@ internal sealed partial class Overlay : Form
         }
         bool animate = fade.IsRunning || previousFrame != null;
         animation.Enabled = animate;
-        lastDraw = Stopwatch.GetTimestamp();
+        System.Threading.Interlocked.Exchange(ref lastDraw, started);
         if (animate && IsHandleCreated) FollowRefresh();
         if (!Visible || (!hasFrame && shownFrame == null)) return;
         float scale = TextScales[activeProfile == null ? textSize : activeProfile[4]];

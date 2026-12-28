@@ -25,6 +25,8 @@ $references = @(
     "/r:$($eventFacade.FullName)"
     "/r:$framework\System.Runtime.WindowsRuntime.dll"
     '/r:System.Web.Extensions.dll'
+    '/r:System.Security.dll'
+    '/r:System.Web.dll'
     '/r:System.IO.Compression.dll'
 )
 $references += 'Foundation','Graphics','Media','UI','System','Globalization' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
@@ -58,6 +60,7 @@ using System.Reflection;
         'src\CaptionStyle.cs'
         'src\LyricQuality.cs'
         'src\QueuePreload.cs'
+        'src\SpotifyQueueApi.cs'
         'src\OverlayOptions.cs'
         'src\InkDialog.cs'
         'src\SyncedLyrics.cs'

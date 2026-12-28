@@ -200,6 +200,7 @@ internal sealed partial class SyncedLyrics
             {
                 Interlocked.Exchange(ref wakePosted, 0);
                 if (stopped || unavailable || MediaWake == null || sender != watched) return;
+                retryMetadataUntil = DateTimeOffset.UtcNow.AddMilliseconds(420);
                 metadataPending = true;
                 nextRead = DateTime.MinValue;
                 MediaWake();
