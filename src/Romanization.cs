@@ -162,11 +162,28 @@ internal static class Romanization
         // Prefer independent words to counters and suffixes in song text.
         foreach (string pair in "風かぜ 星ほし 光ひかり 時とき 雨あめ 空そら 月つき 日ひ 手て 音おと 声こえ 道みち 花はな 色いろ 目め 生なま 夢ゆめ 誰だれ 何なに 歌うた 原はら 夜よる 朝あさ 愛あい 心こころ 海うみ 水みず 人ひと 今いま".Split())
             map[pair.Substring(0, 1)] = pair.Substring(1);
+        // Standalone nouns and inflected stems absent from the compact lexicon.
+        foreach (string pair in ("奈落:ならく 動悸:どうき 硝子:がらす 林檎:りんご 浪漫:ろまん 疲労困憊:ひろうこんぱい " +
+            "困憊:こんぱい 喧騒:けんそう 哀:あい 燈:あかり 此処:ここ 萎れ:しおれ 萎び:しなび " +
+            "褪せ:あせ 浮つ:うわつ 蔑み:さげすみ 紛い:まがい 戯け:おどけ 呷ろ:あおろ " +
+            "漫然:まんぜん 漫画:まんが 救済:きゅうさい 闊歩:かっぽ 張り:はり " +
+            "雨催い:あまもよい 雪催い:ゆきもよい 突風:とっぷう 暴発:ぼうはつ 呆気:あっけ 謳歌:おうか " +
+            "潮騒:しおさい 感受性:かんじゅせい 救世主:きゅうせいしゅ 救世:きゅうせい").Split())
+        {
+            int colon = pair.IndexOf(':');
+            map[pair.Substring(0, colon)] = pair.Substring(colon + 1);
+        }
         return map;
     }
 
     private static string ResolveJapaneseTerms(string text)
     {
+        // Some catalogues simplify Japanese kanji along with Chinese translations.
+        // Normalize only the pronunciation input, never the displayed glyphs.
+        const string variants = "谁张动蚁飞满风确梦搔饮见进师";
+        const string standard = "誰張動蟻飛満風確夢掻飲見進師";
+        for (int i = 0; i < variants.Length; i++)
+            if (text.IndexOf(variants[i]) >= 0) text = text.Replace(variants[i], standard[i]);
         return text.Replace("一輪草", " いちりんそう ")
             .Replace("晴るる原", " ハルル ハラ ")
             .Replace("詠む歌や", " よむ うた や ").Trim();

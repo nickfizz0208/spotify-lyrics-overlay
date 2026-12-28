@@ -143,6 +143,26 @@ internal static partial class OverlayUpdateTests
                             graphics.PixelOffsetMode = PixelOffsetMode.Half;
                             attributes.SetWrapMode(WrapMode.TileFlipXY);
                             LyricsFrame.DrawTransition(graphics, size, before, after, from, to, i / 8f, 1, true, attributes);
+                            if (i == 4)
+                            {
+                                using (var direct = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb))
+                                {
+                                    var bits = direct.LockBits(new Rectangle(Point.Empty, size),
+                                        ImageLockMode.ReadWrite, PixelFormat.Format32bppPArgb);
+                                    try
+                                    {
+                                        LyricsFrame.DrawTransition(null, size, before, after, from, to, 0.5f,
+                                            1, true, null, bits.Scan0);
+                                    }
+                                    finally { direct.UnlockBits(bits); }
+                                    var reference = ReadBands(frame, 32);
+                                    var actual = ReadBands(direct, 32);
+                                    Assert(actual.Count == reference.Count &&
+                                        Math.Abs(actual[0].Top - reference[0].Top) <= 1 &&
+                                        Math.Abs(actual[actual.Count-1].Bottom - reference[reference.Count-1].Bottom) <= 1,
+                                        "direct slide keeps translated rows aligned with the GDI preview");
+                                }
+                            }
                             preview.DrawImageUnscaled(frame, i % 3 * size.Width, i / 3 * size.Height);
                             if (i == 0 || i == 8)
                             {

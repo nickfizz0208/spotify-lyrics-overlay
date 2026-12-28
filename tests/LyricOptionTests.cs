@@ -388,6 +388,11 @@ internal static partial class OverlayUpdateTests
             SyncedLyrics.SongKey("Echo (Live)", "Test") != "echo", "guest credits preserve recording variants");
         Assert(SyncedLyrics.SongKey("Gunjō", "YOASOBI") == SyncedLyrics.SongKey("ぐんじょう", "YOASOBI") &&
             SyncedLyrics.SongKey("밤편지 (Through the Night)", "IU") == "밤편지", "artist scoped multilingual titles");
+        Assert(Romanization.OfflineJapanese("奈落の").Replace(" ", "") == "narakuno" &&
+            Romanization.OfflineJapanese("褪せる") == "aseru" &&
+            Romanization.OfflineJapanese("雨催い 潮騒 突風") == "amamoyoi shiosai toppuu" &&
+            Romanization.OfflineJapanese("梦を").Replace(" ", "") == "yumeo",
+            "read compounds, inflected stems and simplified catalogue glyphs");
         Assert(Romanization.OfflineJapanese("学校へ").Trim() == "gakkou e" &&
             Romanization.OfflineJapanese("わたしは").Trim() == "watashi wa" &&
             Romanization.OfflineJapanese("生まれる 生きる") == "umareru ikiru", "Japanese segmentation and inflection");
