@@ -157,7 +157,7 @@ internal static class Romanization
     private static string ResolveJapaneseTerms(string text)
     {
         return text.Replace("一輪草", " いちりんそう ")
-            .Replace("晴るる原", " はるる はら ")
+            .Replace("晴るる原", " ハルル ハラ ")
             .Replace("詠む歌や", " よむ うた や ").Trim();
     }
 
