@@ -6,7 +6,7 @@
 
 [查看 GitHub Releases 和校驗碼](https://github.com/nickfizz0208/spotify-lyrics-overlay/releases) · [原本的下載入口（舊版 ZIP）](https://raw.githubusercontent.com/nickfizz0208/spotify-lyrics-overlay/main/downloads/Spotify-Lyrics-Transparent-Overlay.zip)
 
-## v1.9.3 測試分支
+## v1.9.3 新功能
 
 - 在「設定 → 歌詞 → 目前這首歌」選「永久保留」，清除一般快取後仍能套用。選「管理校正」查看、取消保留、匯出或匯入資料夾。備份含歌曲資訊和歌詞，請妥善保管。匯入及匯出會略過同名檔案，更新備份時請選新的空資料夾。舊檔缺少曲名時會顯示識別碼和首句。
 - 在「設定 → 一般 → 效能診斷」開始量測。換行 FPS 僅反映浮窗動畫。首句延遲含前奏，來源旁的毫秒數只計算歌詞載入。關閉診斷視窗即停止量測。
