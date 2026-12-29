@@ -331,7 +331,10 @@ internal sealed partial class SyncedLyrics
             var rows = ReadSong(source, song, query, token, send, lines =>
             {
                 if (preview != null && (track.Length <= 0 || lines.Last().Seconds <= track.Length + 3))
+                {
+                    foreach (var line in lines) line.RecordingLength = Duration(source, song);
                     preview(lines);
+                }
             });
             if (rows != null && (track.Length <= 0 || rows.Last().Seconds <= track.Length + 3))
             {
@@ -598,7 +601,7 @@ internal sealed partial class SyncedLyrics
                 if (token.IsCancellationRequested || Volatile.Read(ref shown) != 0) return;
                 // KRC and MatchTiming can still mutate the provider's rows.
                 var snapshot = lines.Select(x => new Line { Source = source, Text = x.Text,
-                    Seconds = x.Seconds, Chinese = x.Chinese, Reading = x.Reading, Words = x.Words }).ToList();
+                    Seconds = x.Seconds, Chinese = x.Chinese, Reading = x.Reading, RecordingLength = x.RecordingLength, Words = x.Words }).ToList();
                 var clean = StripCredits(snapshot, track);
                 if (clean != null && clean.Count > 0 && Interlocked.CompareExchange(ref shown, 1, 0) == 0)
                     publish(clean);
@@ -614,7 +617,7 @@ internal sealed partial class SyncedLyrics
             {
                 token.ThrowIfCancellationRequested();
                 var copy = lines.Select(x => new Line { Source = Kugou, Text = x.Text,
-                    Seconds = x.Seconds, Chinese = x.Chinese, Reading = x.Reading, Words = x.Words }).ToList();
+                    Seconds = x.Seconds, Chinese = x.Chinese, Reading = x.Reading, RecordingLength = x.RecordingLength, Words = x.Words }).ToList();
                 var clean = StripCredits(copy, track);
                 if (clean != null && clean.Count > 0) publish(clean);
             });

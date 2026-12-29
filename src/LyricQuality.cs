@@ -36,6 +36,52 @@ internal sealed partial class SyncedLyrics
         return result;
     }
 
+    // A single can omit the album intro even when both catalogs report the
+    // right duration. Do not extend the small clock correction to such edits.
+    // Require matching words across the recording before replacing the timeline.
+    internal static bool PossibleSingleEdit(Track track, List<Line> rows)
+    {
+        if (track == null || track.Length < 60 || rows == null || rows.Count < 10 ||
+            rows[0].Source != Lrclib || rows[0].AutomaticOffset != 0 ||
+            rows.Any(x => x.Words != null || x.Source != Lrclib)) return false;
+        string album = NormalizeMetadata(track.Album), title = NormalizeMetadata(track.Title);
+        if (title.Length == 0 || !(album == title || album.StartsWith(title + " ", StringComparison.Ordinal))) return false;
+        var first = rows.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Text));
+        return first != null && first.Seconds >= 30;
+    }
+
+    internal static double IntroDifference(List<Line> original, List<Line> other, double duration)
+    {
+        if (original == null || original.Count < 10 || !ValidRecording(other, duration) || other[0].Source != QQMusic ||
+            Math.Abs(other[0].RecordingLength - duration) > 1.5) return 0;
+        var a = Anchors(original);
+        var b = Anchors(other);
+        var pairs = a.Where(p => !double.IsNaN(p.Value) && b.ContainsKey(p.Key) &&
+            !double.IsNaN(b[p.Key])).OrderBy(p => p.Value).ToArray();
+        if (pairs.Length < 10 || pairs[0].Value > duration * 0.35 ||
+            pairs.Last().Value - pairs[0].Value < duration * 0.50) return 0;
+        var delta = pairs.Select(p => p.Value - b[p.Key]).OrderBy(v => v).ToArray();
+        double median = delta[delta.Length / 2];
+        if (median < 5 || median > 35 || delta.Any(v => Math.Abs(v - median) > 1.25) ||
+            delta.Count(v => Math.Abs(v - median) <= 0.65) < delta.Length * 0.9) return 0;
+        return median;
+    }
+
+    private static List<Line> CheckSingleEdit(List<Line> original, Track track, CatalogBatch batch,
+        System.Threading.CancellationToken token, bool translations)
+    {
+        List<Line> other;
+        try { other = StripCredits(batch.Read(QQMusic, token), track); }
+        catch (System.IO.IOException) { return original; }
+        double difference = IntroDifference(original, other, track.Length);
+        if (difference == 0) return original;
+        // Use the matched catalog's own timestamps, including its actual ending.
+        var shifted = original.Select(row => new Line { Seconds = row.Seconds - difference,
+            Text = row.Text, Chinese = row.Chinese, Reading = row.Reading }).ToList();
+        FillExtras(other, shifted, translations);
+        return other;
+    }
+
     // Positive means show the selected lyrics earlier. A cover, remix, repeated
     // chorus or different cut must not produce a global clock adjustment.
     internal static double ConsensusOffset(List<Line> selected, IEnumerable<List<Line>> alternatives)

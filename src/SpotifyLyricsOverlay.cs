@@ -72,13 +72,18 @@ internal sealed partial class Overlay : Form
     private void FollowRefresh()
     {
         if (System.Threading.Interlocked.Exchange(ref waitingForRefresh, 1) != 0) return;
-        System.Threading.ThreadPool.QueueUserWorkItem(WaitForRefresh, Handle);
+        // The compositor wait needs only the window handle. Do not copy the UI
+        // execution context on every frame.
+        System.Threading.ThreadPool.UnsafeQueueUserWorkItem(WaitForRefresh, Handle);
     }
 
     private void WaitForRefresh(object window)
     {
         long start = Stopwatch.GetTimestamp();
-        if (DwmFlush() != 0 || Stopwatch.GetTimestamp() - start < Stopwatch.Frequency / 1000)
+        // An immediate successful return often means the previous paint just
+        // landed on vblank. Wait for the next one instead of oversleeping at 165 Hz.
+        if (DwmFlush() != 0 || (Stopwatch.GetTimestamp() - start < Stopwatch.Frequency / 1000 &&
+            (DwmFlush() != 0 || Stopwatch.GetTimestamp() - start < Stopwatch.Frequency / 1000)))
             System.Threading.Thread.Sleep(8);
         // Count time already spent drawing. A late compositor wake must never skip another refresh.
         long budget = Stopwatch.Frequency * minimumFrame / 1000;
