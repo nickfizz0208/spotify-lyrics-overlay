@@ -406,6 +406,10 @@ internal static partial class OverlayUpdateTests
         Assert(SyncedLyrics.PossibleSingleEdit(single, longIntro) &&
             Math.Abs(SyncedLyrics.IntroDifference(longIntro, shortIntro, single.Length) - 15.8) < 0.01,
             "single release with a stable missing introduction across three sections");
+        single.Title = "Example - Radio Edit";
+        single.Album = "Example";
+        Assert(SyncedLyrics.PossibleSingleEdit(single, longIntro), "radio edit of the matching album");
+        Assert(SyncedLyrics.RecordingScore(shortIntro, 240) > SyncedLyrics.RecordingScore(shortIntro, 260), "duration breaks incomplete coverage ties");
         single.Album = "Unrelated album";
         Assert(!SyncedLyrics.PossibleSingleEdit(single, longIntro) &&
             SyncedLyrics.IntroDifference(longIntro, shortIntro, 300) == 0, "do not replace another album or recording");
@@ -463,6 +467,12 @@ internal static partial class OverlayUpdateTests
         foreach (var row in test) row.Source = SyncedLyrics.Kugou;
         await engine.TranslateMissing(test, CancellationToken.None, delegate { return new[] { "只有一行" }; });
         Assert(test.All(x => x.Chinese == null), "a merged translation cannot shift the next cue");
+        var collapsed = SyncedLyrics.Parse("[00:00]Sunny day\n[00:02]Dark night\n[00:04]Blue sky");
+        foreach (var row in collapsed) row.Source = SyncedLyrics.Lrclib;
+        await engine.TranslateMissing(collapsed, CancellationToken.None, (batch, token, language) =>
+            batch.Length > 1 ? new[] { "重複", "重複", "重複" } :
+            new[] { batch[0] == "Sunny day" ? "晴天" : batch[0] == "Blue sky" ? "藍天" : "夜晚" });
+        Assert(collapsed[0].Chinese == "晴天" && collapsed[2].Chinese == "藍天", "retry collapsed duplicate translations");
         var stanza = SyncedLyrics.Parse("[00:00]One\n[00:01]Two\n[00:02]Three\n[00:03]Four\n[00:04]Five");
         foreach (var row in stanza) row.Source = SyncedLyrics.Lrclib;
         int attempts = 0;
@@ -507,6 +517,9 @@ internal static partial class OverlayUpdateTests
         Assert(Romanization.OfflineJapanese("学校へ").Trim() == "gakkou e" &&
             Romanization.OfflineJapanese("わたしは").Trim() == "watashi wa" &&
             Romanization.OfflineJapanese("生まれる 生きる") == "umareru ikiru", "Japanese segmentation and inflection");
+        Assert(Romanization.ReadKana("イェー グェ グウェ") == "yee gwe guwe", "extended kana and long vowel");
+        Assert(Romanization.ConvertLine("밥 먹어 할 수 끝", false) == "bam meogeo hal ssu kkeut", "spaced nasal and tense consonants");
+        Assert(Romanization.ConvertLine("옷, 나", false) == "ot, na", "no sandhi across punctuation");
         Assert(Romanization.ReadKana("ｽｰﾊﾟｰ ケーキ") == "suupaa keeki", "normalize extended vowels");
         Assert(Romanization.ConvertLine("국물 신라 읽고 값이 앉히다", false) == "gungmul silla ilkko gapssi anchida",
             "Korean nasal, liquid, cluster liaison and aspiration");

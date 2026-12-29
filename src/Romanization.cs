@@ -33,13 +33,30 @@ internal static class Romanization
         int carry = -1;
         for (int i = 0; i < text.Length; i++)
         {
-            if (!Hangul(text[i])) { result.Append(text[i]); carry = -1; continue; }
+            if (!Hangul(text[i])) { result.Append(text[i]); if (text[i] != ' ') carry = -1; continue; }
             int begin = result.Length;
             int syllable = text[i] - '가', onset = carry < 0 ? syllable / 588 : carry;
             int vowel = syllable / 28 % 21, tail = syllable % 28;
             carry = -1;
             string end = Final[tail];
-            if (tail != 0 && i + 1 < text.Length && Hangul(text[i+1]))
+            // Only join across one ordinary space at a predictable boundary.
+            if (tail != 0 && i + 2 < text.Length && text[i+1] == ' ' && Hangul(text[i+2]))
+            {
+                int next = (text[i+2] - '가') / 588;
+                if (next == 2 || next == 6)
+                {
+                    if (end == "k") end = "ng";
+                    else if (end == "p") end = "m";
+                    else if (end == "t") end = "n";
+                    else if (end == "l" && next == 2) carry = 19;
+                }
+                else if (tail == 8 && "수줄것거게때뿐".IndexOf(text[i+2]) >= 0 &&
+                    "할될볼갈올줄알살낼들울".IndexOf(text[i]) >= 0) carry = next + 1;
+                else if (next == 11 && (text[i+2] == '없' || text[i+2] == '있') &&
+                    (tail == 4 || tail == 8 || tail == 16 || tail == 17))
+                { carry = Link[tail]; end = "_"; }
+            }
+            else if (tail != 0 && i + 1 < text.Length && Hangul(text[i+1]))
             {
                 int following = text[i+1] - '가', next = following / 588;
                 if (tail == 11 && next != 11 &&
@@ -135,7 +152,7 @@ internal static class Romanization
             char c = "きぎしじちぢにひびぴみり"[k++];
             map[c+"ゃ"] = stem+"a"; map[c+"ゅ"] = stem+"u"; map[c+"ょ"] = stem+"o";
         }
-        foreach (string item in "ふぁfa ふぃfi ふぇfe ふぉfo てぃti でぃdi しぇshe じぇje ちぇche うぃwi うぇwe うぉwo とぅtu どぅdu ゔぁva ゔぃvi ゔぇve ゔぉvo つぁtsa つぃtsi つぇtse つぉtso ふゅfyu てゅtyu でゅdyu ゔゅvyu くぁkwa くぃkwi くぇkwe くぉkwo ぐぁgwa".Split())
+        foreach (string item in "ふぁfa ふぃfi ふぇfe ふぉfo てぃti でぃdi しぇshe じぇje ちぇche うぃwi うぇwe うぉwo とぅtu どぅdu ゔぁva ゔぃvi ゔぇve ゔぉvo つぁtsa つぃtsi つぇtse つぉtso ふゅfyu てゅtyu でゅdyu ゔゅvyu くぁkwa くぃkwi くぇkwe くぉkwo ぐぁgwa ぐぃgwi ぐぇgwe ぐぉgwo いぇye きぇkye ぎぇgye にぇnye ひぇhye びぇbye ぴぇpye みぇmye りぇrye すぃsi ずぃzi くゎkwa ぐゎgwa".Split())
             map[item.Substring(0,2)] = item.Substring(2);
         return map;
     }
@@ -212,6 +229,14 @@ internal static class Romanization
         const string standard = "誰張動蟻飛満風確夢掻飲見進師";
         for (int i = 0; i < variants.Length; i++)
             if (text.IndexOf(variants[i]) >= 0) text = text.Replace(variants[i], standard[i]);
+        // Calendar days after a month have irregular readings (distinct from durations).
+        text = Regex.Replace(text, @"(?<=[0-9一二三四五六七八九十]月)(1[04]|2[04]|[1-9])日(?!間)", m =>
+        {
+            string[] days = { "", "ついたち", "ふつか", "みっか", "よっか", "いつか", "むいか",
+                "なのか", "ようか", "ここのか", "とおか" };
+            int day = int.Parse(m.Groups[1].Value);
+            return day <= 10 ? days[day] : day == 14 ? "じゅうよっか" : day == 20 ? "はつか" : "にじゅうよっか";
+        });
         // Spoken clock hours use yo, shichi and ku, unlike ordinary counting.
         text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十])([01]?\d|2[0-4])時(?!間)", m =>
         {
@@ -418,12 +443,16 @@ internal static class Romanization
             }
             ends[end] = pos;
         };
-        foreach (Match m in Regex.Matches(text, "[가-힣]+|[一-鿿々ぁ-ヺー]+|[A-Za-z0-9]+"))
+        foreach (Match m in Regex.Matches(text, "[가-힣]+(?: [가-힣]+)*|[一-鿿々ぁ-ヺー]+|[A-Za-z0-9]+"))
         {
             if (Hangul(m.Value[0]))
             {
                 int i = m.Index;
-                Korean(m.Value, value => consume(++i, value));
+                Korean(m.Value, value =>
+                {
+                    while (i < text.Length && text[i] == ' ') i++;
+                    consume(++i, value);
+                });
             }
             else if (Regex.IsMatch(m.Value, "^[A-Za-z0-9]")) consume(m.Index+m.Length, m.Value);
             else if (Han(m.Value) || Regex.IsMatch(m.Value, "[はへ]"))

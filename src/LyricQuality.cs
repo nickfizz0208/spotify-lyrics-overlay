@@ -45,7 +45,8 @@ internal sealed partial class SyncedLyrics
             rows[0].Source != Lrclib || rows[0].AutomaticOffset != 0 ||
             rows.Any(x => x.Words != null || x.Source != Lrclib)) return false;
         string album = NormalizeMetadata(track.Album), title = NormalizeMetadata(track.Title);
-        if (title.Length == 0 || !(album == title || album.StartsWith(title + " ", StringComparison.Ordinal))) return false;
+        if (title.Length == 0 || !(album == title || album.StartsWith(title + " ", StringComparison.Ordinal) ||
+            title == album + " radio edit" || title == album + " single edit")) return false;
         var first = rows.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x.Text));
         return first != null && first.Seconds >= 30;
     }
@@ -58,13 +59,29 @@ internal sealed partial class SyncedLyrics
         var b = Anchors(other);
         var pairs = a.Where(p => !double.IsNaN(p.Value) && b.ContainsKey(p.Key) &&
             !double.IsNaN(b[p.Key])).OrderBy(p => p.Value).ToArray();
-        if (pairs.Length < 10 || pairs[0].Value > duration * 0.35 ||
+        // Reject partial overlaps and edits with an unmatched middle section.
+        if (pairs.Length < 10 || pairs.Length < 0.7 * Math.Min(a.Count, b.Count) ||
+            pairs.Zip(pairs.Skip(1), (x,y) => y.Value - x.Value).Any(gap => gap > duration * 0.35) || pairs[0].Value > duration * 0.35 ||
             pairs.Last().Value - pairs[0].Value < duration * 0.50) return 0;
         var delta = pairs.Select(p => p.Value - b[p.Key]).OrderBy(v => v).ToArray();
         double median = delta[delta.Length / 2];
         if (median < 5 || median > 35 || delta.Any(v => Math.Abs(v - median) > 1.25) ||
             delta.Count(v => Math.Abs(v - median) <= 0.65) < delta.Length * 0.9) return 0;
         return median;
+    }
+
+    internal static double RecordingScore(List<Line> rows, double duration)
+    {
+        double score = SourceQuality(rows);
+        if (duration <= 0 || rows == null || rows.Count == 0) return score;
+        if (rows[0].RecordingLength > 0)
+            score -= Math.Min(15, 3 * Math.Abs(duration - rows[0].RecordingLength));
+        var sung = rows.Where(r => !string.IsNullOrWhiteSpace(r.Text)).ToArray();
+        if (sung.Length == 0) return 0;
+        if (sung.Last().Seconds > duration + 2) score -= 25;
+        // Penalize fragments only, not ordinary instrumental introductions.
+        if (duration > 90 && sung.Last().Seconds - sung[0].Seconds < duration * 0.25) score -= 12;
+        return score;
     }
 
     private static List<Line> CheckSingleEdit(List<Line> original, Track track, CatalogBatch batch,
