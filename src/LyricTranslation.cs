@@ -163,6 +163,22 @@ internal sealed partial class SyncedLyrics
                 {
                     result = await Task.Run(() => translate(batch, token, language.Key), token);
                     token.ThrowIfCancellationRequested();
+                    // A collapsed response can still have the right number of lines.
+                    // Recheck distinct sentences once, preserving the original indices.
+                    if (result != null && batch.Length >= 3 && result.Length == batch.Length &&
+                        result.All(x => !string.IsNullOrWhiteSpace(x)) &&
+                        result.Select(x => x.Trim()).Distinct().Count() == 1 &&
+                        batch.Select(x => Compact(x)).Distinct().Count() >= 3 && requests + batch.Length <= 30)
+                    {
+                        for (int j = 0; j < batch.Length; j++)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            requests++;
+                            var one = new[] { batch[j] };
+                            var retry = await Task.Run(() => translate(one, token, language.Key), token);
+                            result[j] = retry != null && retry.Length == 1 ? retry[0] : null;
+                        }
+                    }
                     // Retry a merged stanza once in two independent halves. Each half
                     // owns its original indices, including when only one succeeds.
                     if ((result == null || result.Length != batch.Length) && batch.Length >= 4 && requests <= 28)
@@ -194,7 +210,7 @@ internal sealed partial class SyncedLyrics
                 {
                     string text = (result[j] ?? "").Trim();
                     if (text == batch[j] || !ContainsHan(text)) continue;
-                    foreach (var line in groups[first + j]) line.Chinese = text;
+                    foreach (var line in groups[first + j]) line.Chinese = Traditional(text);
                 }
                 Notify();
             }

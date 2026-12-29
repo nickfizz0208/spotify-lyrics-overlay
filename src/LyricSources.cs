@@ -446,7 +446,7 @@ internal sealed partial class SyncedLyrics
         return variant - 1 < others.Count ? others[variant - 1] : null;
     }
 
-    internal static List<Line> SelectLyrics(int provider, int translation, Func<int, List<Line>> fetch, int[] priority = null)
+    internal static List<Line> SelectLyrics(int provider, int translation, Func<int, List<Line>> fetch, int[] priority = null, double duration = 0)
     {
         if (provider != Automatic) return fetch(provider);
         // Measured on 2026-12-25: Kugou had word timing for every sampled song and the
@@ -464,7 +464,7 @@ internal sealed partial class SyncedLyrics
                 // Chinese lyrics need no translation, so they never wait for another catalog.
                 if (Preferred(rows, translation)) return rows;
                 double coverage = TranslationShare(rows);
-                if (coverage > bestCoverage || (coverage == bestCoverage && SourceQuality(rows) > SourceQuality(original)))
+                if (coverage > bestCoverage || (coverage == bestCoverage && RecordingScore(rows, duration) > RecordingScore(original, duration)))
                 {
                     original = rows;
                     bestCoverage = coverage;
@@ -499,7 +499,7 @@ internal sealed partial class SyncedLyrics
     // AutomaticOrder and QQ fills a free slot only when a fallback is needed.
     internal static List<Line> FastSelection(int translation, CancellationToken token,
         Func<int, CancellationToken, List<Line>> fetch, Action<int, List<Line>> preview,
-        bool readings = false, bool timing = false, int[] priority = null)
+        bool readings = false, bool timing = false, int[] priority = null, double duration = 0)
     {
         using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
@@ -543,7 +543,7 @@ internal sealed partial class SyncedLyrics
                     var job = jobs[id];
                     if (!job.IsCompleted) Task.WaitAny(new Task[] { job }, ct);
                     return job.GetAwaiter().GetResult();
-                }, priority);
+                }, priority, duration);
                 token.ThrowIfCancellationRequested();
                 // First frame already published. Allow a bounded grace period for
                 // matching extras, never a second round of network requests.
@@ -607,7 +607,7 @@ internal sealed partial class SyncedLyrics
                     publish(clean);
             };
             var best = FastSelection(Translation, token, (id, ct) =>
-                batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke, SourceOrder);
+                batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke, SourceOrder, track.Length);
             return StripCredits(best, track);
         }
         // Manual Kugou can publish its validated LRC before the optional KRC.

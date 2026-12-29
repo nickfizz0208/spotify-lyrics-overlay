@@ -358,7 +358,9 @@ internal static partial class OverlayUpdateTests
             { "artists", new object[] { new Dictionary<string,object> { { "name", "Artist" } } } } };
         var queueReply = new Dictionary<string,object> { { "currently_playing", apiSong("Before") },
             { "queue", new object[] { apiSong("Queued"), apiSong("Replacement") } } };
-        var nextSong = SyncedLyrics.SpotifyQueueApi.ParseQueue(queueReply, before);
+        SyncedLyrics.Track secondSong = null;
+        var nextSong = SyncedLyrics.SpotifyQueueApi.ParseQueue(queueReply, before, x => secondSong = x);
+        Assert(secondSong.Title == "Replacement", "read second consecutive Spotify queue item");
         Assert(nextSong != null && nextSong.Title == "Queued" && nextSong.Length == 180 &&
             SyncedLyrics.SpotifyQueueApi.ParseQueue(queueReply, queued) == null, "Spotify API queue matches the current player");
         queueReply["queue"] = new object[] { null, apiSong("Replacement") };
@@ -382,6 +384,33 @@ internal static partial class OverlayUpdateTests
         await preload.WarmQueue(before, replacement);
         await preload.ApplyTrack(replacement);
         Assert(preload.Lines[0].Text == replacement.Title && requests == 2, "queue replacement consumed without new request");
+        await preload.WarmPair(before, queued, replacement);
+        Assert(preload.QueueStatus.Contains("第 2 首就緒"), "second slot ready");
+        await preload.ApplyTrack(queued);
+        Assert(preload.QueueStatus.Contains("第 1 首就緒"), "promote second slot on skip");
+        var reorder = new SyncedLyrics((song, ct) =>
+        {
+            requests++;
+            var result = SyncedLyrics.Parse("[00:00]" + song.Title);
+            result[0].RecordingLength = song.Length;
+            result[0].Source = SyncedLyrics.Lrclib;
+            return result;
+        }, key => null) { Provider = SyncedLyrics.Lrclib };
+        var shuffled = Sample("Shuffled", 0, DateTimeOffset.UtcNow);
+        requests = 0;
+        await reorder.UpdateQueue(before, queued, replacement);
+        await reorder.UpdateQueue(before, Sample("Queued", 0, DateTimeOffset.UtcNow), shuffled);
+        Assert(requests == 3 && reorder.QueueStatus.Contains("第 2 首就緒"), "refresh only the second queue slot after shuffle");
+        await reorder.ApplyTrack(shuffled);
+        Assert(requests == 3 && reorder.Lines[0].Text == shuffled.Title, "double skip uses updated second slot");
+        await reorder.ApplyTrack(Sample(replacement.Title, 0, shuffled.Updated.AddSeconds(1)));
+        Assert(requests == 4 && reorder.Lines[0].Text == replacement.Title, "removed queue item cannot be reused");
+        var edit = Sample("Queued", 0, DateTimeOffset.UtcNow, 210);
+        Assert(!SyncedLyrics.SameQueueRecording(edit, queued), "same name with different duration refreshes queue");
+        await reorder.UpdateQueue(before, queued, replacement);
+        await reorder.UpdateQueue(before, edit, replacement);
+        await reorder.ApplyTrack(edit);
+        Assert(reorder.Lines[0].RecordingLength == 210 && requests == 8, "rebuild queue on recording change");
         var other = Sample("Queued", 0, DateTimeOffset.UtcNow);
         other.Artist = "Different";
         Assert(!SyncedLyrics.SameQueueSong(queued, other), "reject another artist with identical title");
@@ -406,6 +435,10 @@ internal static partial class OverlayUpdateTests
         Assert(SyncedLyrics.PossibleSingleEdit(single, longIntro) &&
             Math.Abs(SyncedLyrics.IntroDifference(longIntro, shortIntro, single.Length) - 15.8) < 0.01,
             "single release with a stable missing introduction across three sections");
+        single.Title = "Example - Radio Edit";
+        single.Album = "Example";
+        Assert(SyncedLyrics.PossibleSingleEdit(single, longIntro), "radio edit of the matching album");
+        Assert(SyncedLyrics.RecordingScore(shortIntro, 240) > SyncedLyrics.RecordingScore(shortIntro, 260), "duration breaks incomplete coverage ties");
         single.Album = "Unrelated album";
         Assert(!SyncedLyrics.PossibleSingleEdit(single, longIntro) &&
             SyncedLyrics.IntroDifference(longIntro, shortIntro, 300) == 0, "do not replace another album or recording");
@@ -463,6 +496,12 @@ internal static partial class OverlayUpdateTests
         foreach (var row in test) row.Source = SyncedLyrics.Kugou;
         await engine.TranslateMissing(test, CancellationToken.None, delegate { return new[] { "只有一行" }; });
         Assert(test.All(x => x.Chinese == null), "a merged translation cannot shift the next cue");
+        var collapsed = SyncedLyrics.Parse("[00:00]Sunny day\n[00:02]Dark night\n[00:04]Blue sky");
+        foreach (var row in collapsed) row.Source = SyncedLyrics.Lrclib;
+        await engine.TranslateMissing(collapsed, CancellationToken.None, (batch, token, language) =>
+            batch.Length > 1 ? new[] { "重複", "重複", "重複" } :
+            new[] { batch[0] == "Sunny day" ? "晴天" : batch[0] == "Blue sky" ? "藍天" : "夜晚" });
+        Assert(collapsed[0].Chinese == "晴天" && collapsed[2].Chinese == "藍天", "retry collapsed duplicate translations");
         var stanza = SyncedLyrics.Parse("[00:00]One\n[00:01]Two\n[00:02]Three\n[00:03]Four\n[00:04]Five");
         foreach (var row in stanza) row.Source = SyncedLyrics.Lrclib;
         int attempts = 0;
@@ -507,6 +546,12 @@ internal static partial class OverlayUpdateTests
         Assert(Romanization.OfflineJapanese("学校へ").Trim() == "gakkou e" &&
             Romanization.OfflineJapanese("わたしは").Trim() == "watashi wa" &&
             Romanization.OfflineJapanese("生まれる 生きる") == "umareru ikiru", "Japanese segmentation and inflection");
+        Assert(Romanization.ConvertLine("五月二十日", true) == "gogatsu hatsuka" &&
+            Romanization.ConvertLine("4月1日", true) == "shigatsu tsuitachi", "calendar readings preserve irregular days");
+        Assert(Romanization.ConvertLine("｜明日香《あすか》", true) == "asuka", "explicit name reading");
+        Assert(Romanization.ReadKana("イェー グェ グウェ") == "yee gwe guwe", "extended kana and long vowel");
+        Assert(Romanization.ConvertLine("밥 먹어 할 수 끝", false) == "bam meogeo hal ssu kkeut", "spaced nasal and tense consonants");
+        Assert(Romanization.ConvertLine("옷, 나", false) == "ot, na", "no sandhi across punctuation");
         Assert(Romanization.ReadKana("ｽｰﾊﾟｰ ケーキ") == "suupaa keeki", "normalize extended vowels");
         Assert(Romanization.ConvertLine("국물 신라 읽고 값이 앉히다", false) == "gungmul silla ilkko gapssi anchida",
             "Korean nasal, liquid, cluster liaison and aspiration");
@@ -619,6 +664,11 @@ internal static partial class OverlayUpdateTests
             JapaneseAnalyzer.Read("空を飛んだ") == "sora o tonda", "IPADIC inflection and particle costs");
         Assert(Romanization.ConvertLine("手紙を書いた Love", true) == "tegami o kaita Love",
             "keep Latin fragments between Japanese phrases");
+        Assert(Romanization.ConvertLine("一人行く", true).Replace(" ", "") == "hitoriiku",
+            "one person before motion verb");
+        Assert(Romanization.Review("青い空", "a o i so ra", "aoi sora") == "aoi sora" &&
+            Romanization.Review("사랑해요", "sa rang hae yo", "saranghaeyo") == "saranghaeyo",
+            "repair syllable spacing only with identical pronunciation");
         Assert(Romanization.Review("今日", "kyō", "kyou") == "kyō" &&
             Romanization.Review("明日は", "wrong cue", "ashita wa") == "ashita wa" &&
             Romanization.Review("未知", "HTTPS://invalid", null) == null, "reading confidence and invalid cache entries");

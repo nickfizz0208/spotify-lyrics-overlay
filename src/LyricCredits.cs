@@ -138,8 +138,14 @@ internal sealed partial class SyncedLyrics
         if (title.Length == 0 || line.Length == 0) return false;
         // Extra text after the names, such as "aespa (에스파)", still marks a header.
         // A line that only repeats the title may be sung, so the artist must be there too.
-        return artist.Length > 0 && (line.StartsWith(title + artist, StringComparison.Ordinal) ||
-            line.StartsWith(artist + title, StringComparison.Ordinal));
+        if (artist.Length == 0) return false;
+        if (line.StartsWith(title + artist, StringComparison.Ordinal) ||
+            line.StartsWith(artist + title, StringComparison.Ordinal)) return true;
+        if (!Regex.IsMatch(text, @"\s[-–—]\s") || !line.Contains(title)) return false;
+        string alias = LocalArtist(ArtistKey(track.Artist));
+        if (string.IsNullOrEmpty(alias)) return false;
+        string localized = Compact(alias);
+        return line == localized + title || line == title + localized;
     }
 
     // A header directly followed by credits, however it is spelled: any

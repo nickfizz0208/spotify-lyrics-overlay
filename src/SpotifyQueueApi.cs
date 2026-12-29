@@ -155,11 +155,14 @@ internal sealed partial class SyncedLyrics
             }
         }
 
-        internal static Track ParseQueue(object response, Track current)
+        internal static Track ParseQueue(object response, Track current, Action<Track> second = null)
         {
             var playing = ParseSong(Field(response, "currently_playing"));
             if (!SameQueueSong(playing, current) || (current.Length > 0 && Math.Abs(playing.Duration - current.Length) > 3)) return null;
-            return ParseSong(Items(response, "queue").FirstOrDefault());
+            var items = Items(response, "queue").Take(2).ToArray();
+            var next = ParseSong(items.FirstOrDefault());
+            if (next != null && items.Length == 2 && second != null) second(ParseSong(items[1]));
+            return next;
         }
 
         private static Track ParseSong(object item)
@@ -174,7 +177,7 @@ internal sealed partial class SyncedLyrics
                 Duration = duration / 1000.0, Player = SpotifyPlayer };
         }
 
-        internal static Track Read(Track current)
+        internal static Track Read(Track current, Action<Track> second)
         {
             int version;
             string bearer;
@@ -199,7 +202,7 @@ internal sealed partial class SyncedLyrics
                     lock (Gate) bearer = access;
                 }
                 var result = RequestJson("https://api.spotify.com/v1/me/player/queue", null, bearer);
-                lock (Gate) return generation == version ? ParseQueue(result, current) : null;
+                lock (Gate) return generation == version ? ParseQueue(result, current, second) : null;
             }
             catch (Exception error)
             {

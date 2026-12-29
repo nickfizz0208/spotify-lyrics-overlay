@@ -33,13 +33,30 @@ internal static class Romanization
         int carry = -1;
         for (int i = 0; i < text.Length; i++)
         {
-            if (!Hangul(text[i])) { result.Append(text[i]); carry = -1; continue; }
+            if (!Hangul(text[i])) { result.Append(text[i]); if (text[i] != ' ') carry = -1; continue; }
             int begin = result.Length;
             int syllable = text[i] - '가', onset = carry < 0 ? syllable / 588 : carry;
             int vowel = syllable / 28 % 21, tail = syllable % 28;
             carry = -1;
             string end = Final[tail];
-            if (tail != 0 && i + 1 < text.Length && Hangul(text[i+1]))
+            // Only join across one ordinary space at a predictable boundary.
+            if (tail != 0 && i + 2 < text.Length && text[i+1] == ' ' && Hangul(text[i+2]))
+            {
+                int next = (text[i+2] - '가') / 588;
+                if (next == 2 || next == 6)
+                {
+                    if (end == "k") end = "ng";
+                    else if (end == "p") end = "m";
+                    else if (end == "t") end = "n";
+                    else if (end == "l" && next == 2) carry = 19;
+                }
+                else if (tail == 8 && "수줄것거게때뿐".IndexOf(text[i+2]) >= 0 &&
+                    "할될볼갈올줄알살낼들울".IndexOf(text[i]) >= 0) carry = next + 1;
+                else if (next == 11 && (text[i+2] == '없' || text[i+2] == '있') &&
+                    (tail == 4 || tail == 8 || tail == 16 || tail == 17))
+                { carry = Link[tail]; end = "_"; }
+            }
+            else if (tail != 0 && i + 1 < text.Length && Hangul(text[i+1]))
             {
                 int following = text[i+1] - '가', next = following / 588;
                 if (tail == 11 && next != 11 &&
@@ -135,7 +152,7 @@ internal static class Romanization
             char c = "きぎしじちぢにひびぴみり"[k++];
             map[c+"ゃ"] = stem+"a"; map[c+"ゅ"] = stem+"u"; map[c+"ょ"] = stem+"o";
         }
-        foreach (string item in "ふぁfa ふぃfi ふぇfe ふぉfo てぃti でぃdi しぇshe じぇje ちぇche うぃwi うぇwe うぉwo とぅtu どぅdu ゔぁva ゔぃvi ゔぇve ゔぉvo つぁtsa つぃtsi つぇtse つぉtso ふゅfyu てゅtyu でゅdyu ゔゅvyu くぁkwa くぃkwi くぇkwe くぉkwo ぐぁgwa".Split())
+        foreach (string item in "ふぁfa ふぃfi ふぇfe ふぉfo てぃti でぃdi しぇshe じぇje ちぇche うぃwi うぇwe うぉwo とぅtu どぅdu ゔぁva ゔぃvi ゔぇve ゔぉvo つぁtsa つぃtsi つぇtse つぉtso ふゅfyu てゅtyu でゅdyu ゔゅvyu くぁkwa くぃkwi くぇkwe くぉkwo ぐぁgwa ぐぃgwi ぐぇgwe ぐぉgwo いぇye きぇkye ぎぇgye にぇnye ひぇhye びぇbye ぴぇpye みぇmye りぇrye すぃsi ずぃzi くゎkwa ぐゎgwa".Split())
             map[item.Substring(0,2)] = item.Substring(2);
         return map;
     }
@@ -204,6 +221,16 @@ internal static class Romanization
 
     private static readonly string[] ClockDigits = { "", "いち", "に", "さん", "よ", "ご", "ろく", "しち", "はち", "く" };
 
+    private const string AloneBeforeVerb = "(?<![十百千万第])一人(?=行[くきっか]|歩[くきい]|眠[るりっ])";
+
+    private static int CalendarNumber(string value)
+    {
+        int number;
+        if (int.TryParse(value, out number)) return number;
+        int tens = value.StartsWith("二十", StringComparison.Ordinal) ? 20 : value[0] == '十' ? 10 : 0;
+        return tens + "十一二三四五六七八九".IndexOf(value[value.Length-1]);
+    }
+
     private static string ResolveJapaneseTerms(string text)
     {
         // Some catalogues simplify Japanese kanji along with Chinese translations.
@@ -212,6 +239,19 @@ internal static class Romanization
         const string standard = "誰張動蟻飛満風確夢掻飲見進師";
         for (int i = 0; i < variants.Length; i++)
             if (text.IndexOf(variants[i]) >= 0) text = text.Replace(variants[i], standard[i]);
+        // In this verb context 一人 means alone, not the head count ichinin.
+        text = Regex.Replace(text, AloneBeforeVerb, "ひとり");
+        // Explicit ruby takes precedence for names and nonstandard sung readings.
+        text = Regex.Replace(text, @"[|｜]?[一-鿿々]{1,12}《([ぁ-ゖァ-ヺー]{1,32})》", "$1");
+        // Protect irregular dates from reanalysis as particles (e.g. hatsuka).
+        text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十])([1-9]|1[012]|十[一二]?|[一二三四五六七八九])月(1[04]|2[04]|[1-9]|十[四]?|二十[四]?|[一二三四五六七八九])日(?!間)", m =>
+        {
+            string[] months = { "", "ichi", "ni", "san", "shi", "go", "roku", "shichi", "hachi", "ku", "juu", "juuichi", "juuni" };
+            string[] days = { "", "tsuitachi", "futsuka", "mikka", "yokka", "itsuka", "muika",
+                "nanoka", "youka", "kokonoka", "tooka" };
+            int month = CalendarNumber(m.Groups[1].Value), day = CalendarNumber(m.Groups[2].Value);
+            return months[month] + "gatsu " + (day <= 10 ? days[day] : day == 14 ? "juuyokka" : day == 20 ? "hatsuka" : "nijuuyokka");
+        });
         // Spoken clock hours use yo, shichi and ku, unlike ordinary counting.
         text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十])([01]?\d|2[0-4])時(?!間)", m =>
         {
@@ -418,12 +458,16 @@ internal static class Romanization
             }
             ends[end] = pos;
         };
-        foreach (Match m in Regex.Matches(text, "[가-힣]+|[一-鿿々ぁ-ヺー]+|[A-Za-z0-9]+"))
+        foreach (Match m in Regex.Matches(text, "[가-힣]+(?: [가-힣]+)*|[一-鿿々ぁ-ヺー]+|[A-Za-z0-9]+"))
         {
             if (Hangul(m.Value[0]))
             {
                 int i = m.Index;
-                Korean(m.Value, value => consume(++i, value));
+                Korean(m.Value, value =>
+                {
+                    while (i < text.Length && text[i] == ' ') i++;
+                    consume(++i, value);
+                });
             }
             else if (Regex.IsMatch(m.Value, "^[A-Za-z0-9]")) consume(m.Index+m.Length, m.Value);
             else if (Han(m.Value) || Regex.IsMatch(m.Value, "[はへ]"))
@@ -487,11 +531,25 @@ internal static class Romanization
         string original = CorrectReading(text, supplied);
         string a = ComparisonKey(original);
         string b = ComparisonKey(local);
-        if (a == b) return original;
+        if (a == b)
+        {
+            // Some catalogs separate every mora. Change only spacing when all
+            // letters agree, retaining macrons and intentional punctuation.
+            if (Regex.IsMatch(original, @"^[A-Za-z ]+$") && Regex.IsMatch(local, @"^[A-Za-z ]+$") &&
+                Regex.IsMatch(text, "[ぁ-ヺ가-힣一-鿿]") && !Regex.IsMatch(text, "[A-Za-z]"))
+            {
+                var parts = original.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                int words = local.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Length;
+                if (parts.Length >= 4 && parts.Length >= 2 * words &&
+                    parts.Count(p => p.Length <= 3) * 4 >= 3 * parts.Length) return local;
+            }
+            return original;
+        }
         // Reject truncated/foreign rows. For ambiguous kanji retain plausible
         // artistic readings unless the surrounding grammar fixes the reading.
         if (a.Length * 2 < b.Length || b.Length * 2 < a.Length || !Han(text) ||
-            Context(text) != text || ConfirmedReading(text, local))
+            Context(text) != text || Regex.IsMatch(text, AloneBeforeVerb) ||
+            ConfirmedReading(text, local))
             return local;
         // Retain an alternative name unless two local analyses agree.
         string independent = OfflineJapanese(text);

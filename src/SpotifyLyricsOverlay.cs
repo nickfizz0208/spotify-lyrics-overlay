@@ -60,6 +60,8 @@ internal sealed partial class Overlay : Form
     private readonly Timer animation = new Timer();
     private readonly LyricsFrame.Layer layer = new LyricsFrame.Layer();
     private int waitingForRefresh;
+    private System.Threading.WaitCallback refreshWork;
+    private object refreshWindow;
     private const int RefreshMessage = 0x8000 + 173;
     private long lastDraw;
 
@@ -74,7 +76,9 @@ internal sealed partial class Overlay : Form
         if (System.Threading.Interlocked.Exchange(ref waitingForRefresh, 1) != 0) return;
         // The compositor wait needs only the window handle. Do not copy the UI
         // execution context on every frame.
-        System.Threading.ThreadPool.UnsafeQueueUserWorkItem(WaitForRefresh, Handle);
+        if (refreshWork == null) refreshWork = WaitForRefresh;
+        if (refreshWindow == null) refreshWindow = Handle;
+        System.Threading.ThreadPool.UnsafeQueueUserWorkItem(refreshWork, refreshWindow);
     }
 
     private void WaitForRefresh(object window)
@@ -95,6 +99,7 @@ internal sealed partial class Overlay : Form
 
     protected override void OnHandleDestroyed(EventArgs e)
     {
+        refreshWindow = null;
         layer.Dispose();
         System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
         base.OnHandleDestroyed(e);
@@ -721,7 +726,12 @@ internal sealed partial class Overlay : Form
         if (message.Msg == RefreshMessage)
         {
             System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
-            if (!IsDisposed && animation.Enabled) DrawFrame();
+            if (!IsDisposed && animation.Enabled)
+            {
+                // The watchdog or a late translation may have just painted this refresh.
+                if (Stopwatch.GetTimestamp() - lastDraw < Stopwatch.Frequency / 1000) FollowRefresh();
+                else DrawFrame();
+            }
             return;
         }
         if (message.Msg == 0x0312) HandleHotkey(Shortcuts.ActionFor(message.WParam.ToInt32()));
@@ -922,7 +932,7 @@ internal sealed partial class Overlay : Form
             // and only present a new surface when the highlight has actually moved.
             // Active transitions already sample the playback clock on compositor ticks.
             if (!animation.Enabled && syncedLyrics.AdvanceHighlight(shownFrame, now)) DrawFrame();
-            if (!((KaraokeMask)shownFrame.Tag).Complete)
+            if (!animation.Enabled && !((KaraokeMask)shownFrame.Tag).Complete)
             {
                 delay = Math.Min(delay, syncedLyrics.HighlightDelay((KaraokeMask)shownFrame.Tag, now, Shortcuts.GameMode));
             }
@@ -973,6 +983,7 @@ internal sealed partial class Overlay : Form
         if (menu.Visible) UpdateTrayStatus();
         if (!Visible || adjusting) return;
         bool newSong = shownTitle != syncedLyrics.Title || shownArtist != syncedLyrics.Artist;
+        if (metrics != null && newSong) metrics.Switch();
         bool changedTrack = newSong || shownSyncedTrack != syncedLyrics.Lines;
         // While a video plays, present the lyrics as hidden so they fade out and back in.
         int line = syncedLyrics.Suppressed ? SyncedLyrics.Hidden : syncedLyrics.LineIndex;
@@ -1113,6 +1124,8 @@ internal sealed partial class Overlay : Form
         pressure = Math.Max(0, Math.Min(16, pressure + (elapsed > Stopwatch.Frequency * 7 / 1000 ? 2 : -1)));
         if (pressure >= 12) minimumFrame = 12;
         else if (pressure <= 3) minimumFrame = 0;
+        if (metrics != null && !retryFrame && visibleFrame != null)
+            metrics.Record(started, elapsed, previousFrame != null, shownSyncedLine >= 0);
         if (FrameSample != null && previousFrame != null)
             FrameSample(started, Stopwatch.GetTimestamp() - started,
                 AppDomain.CurrentDomain.MonitoringTotalAllocatedMemorySize - allocated);
