@@ -90,6 +90,14 @@ internal sealed partial class SyncedLyrics
     }
 
     private bool checkingQueue;
+    private int queueGeneration;
+
+    internal static bool SameQueueRecording(Track a, Track b)
+    {
+        return SameQueueSong(a, b) && (a.Length <= 0 || b.Length <= 0 || Math.Abs(a.Length - b.Length) <= 3) &&
+            (string.IsNullOrWhiteSpace(a.Album) || string.IsNullOrWhiteSpace(b.Album) ||
+             string.Equals(a.Album, b.Album, StringComparison.OrdinalIgnoreCase));
+    }
     private DateTime nextQueueRead, preloadExpiry;
     private string preloadOwner, preloadMode;
     private Track candidate, following;
@@ -111,6 +119,7 @@ internal sealed partial class SyncedLyrics
     private void CancelWarmup()
     {
         if (backup != null) backup.CancelWarmup();
+        queueGeneration++;
         var old = warmup;
         warmup = null;
         if (old != null) old.Cancel();
@@ -129,14 +138,14 @@ internal sealed partial class SyncedLyrics
     private List<Line> TakePreload(Track track, out bool partial)
     {
         partial = false;
-        if (backup != null && SameQueueSong(backup.candidate, track) && preloadMode == QueueMode() &&
-            !SameQueueSong(candidate, track))
+        if (backup != null && SameQueueRecording(backup.candidate, track) && preloadMode == QueueMode() &&
+            !SameQueueRecording(candidate, track))
         {
             var skipped = backup.TakePreload(track, out partial);
             if (skipped != null) DropPreload();
             return skipped;
         }
-        if (candidate == null || preloadOwner == track.Key || !SameQueueSong(candidate, track) || track.Length <= 0) return null;
+        if (candidate == null || preloadOwner == track.Key || !SameQueueRecording(candidate, track) || track.Length <= 0) return null;
         var rows = ChoosePrepared(prepared, firstReady, track.Length, out partial);
         bool valid = DateTime.UtcNow < preloadExpiry && preloadMode == QueueMode();
         var ready = backup;
@@ -172,6 +181,7 @@ internal sealed partial class SyncedLyrics
         nextQueueRead = DateTime.UtcNow.AddSeconds(6);
         try
         {
+            int generation = queueGeneration;
             Track second = null;
             var next = await Task.Run(() =>
             {
@@ -181,27 +191,32 @@ internal sealed partial class SyncedLyrics
                 if (first != null && snapshotIndex + 2 < snapshot.Count) second = snapshot[snapshotIndex + 2];
                 return first;
             });
-            if (stopped || activeTrack != current.Key || lookup != null) return;
-            if (next == null || SameQueueSong(next, current))
-            {
-                DropPreload();
-                nextQueueRead = DateTime.UtcNow.AddSeconds(8);
-                return;
-            }
-            if (preloadOwner == current.Key && SameQueueSong(candidate, next) &&
-                preloadMode == QueueMode() && DateTime.UtcNow < preloadExpiry)
-            {
-                if ((second == null && following == null) || SameQueueSong(following, second)) return;
-                if (backup != null) backup.CancelWarmup();
-                backup = null;
-                following = second;
-                if (warmup == null) await WarmSecond(current, next);
-                return;
-            }
-            await WarmPair(current, next, second);
+            if (generation != queueGeneration || stopped || activeTrack != current.Key || lookup != null) return;
+            await UpdateQueue(current, next, second);
         }
         catch (Exception error) { Debug.WriteLine(error.GetType().Name); }
         finally { checkingQueue = false; }
+    }
+
+    internal async Task UpdateQueue(Track current, Track next, Track second)
+    {
+        if (next == null || SameQueueSong(next, current))
+        {
+            DropPreload();
+            nextQueueRead = DateTime.UtcNow.AddSeconds(8);
+            return;
+        }
+        if (preloadOwner == current.Key && SameQueueRecording(candidate, next) &&
+            preloadMode == QueueMode() && DateTime.UtcNow < preloadExpiry)
+        {
+            if ((second == null && following == null) || SameQueueRecording(following, second)) return;
+            if (backup != null) backup.CancelWarmup();
+            backup = null;
+            following = second;
+            if (warmup == null) await WarmSecond(current, candidate);
+            return;
+        }
+        await WarmPair(current, next, second);
     }
 
     internal async Task WarmPair(Track current, Track next, Track second)

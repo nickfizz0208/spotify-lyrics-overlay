@@ -388,6 +388,29 @@ internal static partial class OverlayUpdateTests
         Assert(preload.QueueStatus.Contains("第 2 首就緒"), "second slot ready");
         await preload.ApplyTrack(queued);
         Assert(preload.QueueStatus.Contains("第 1 首就緒"), "promote second slot on skip");
+        var reorder = new SyncedLyrics((song, ct) =>
+        {
+            requests++;
+            var result = SyncedLyrics.Parse("[00:00]" + song.Title);
+            result[0].RecordingLength = song.Length;
+            result[0].Source = SyncedLyrics.Lrclib;
+            return result;
+        }, key => null) { Provider = SyncedLyrics.Lrclib };
+        var shuffled = Sample("Shuffled", 0, DateTimeOffset.UtcNow);
+        requests = 0;
+        await reorder.UpdateQueue(before, queued, replacement);
+        await reorder.UpdateQueue(before, Sample("Queued", 0, DateTimeOffset.UtcNow), shuffled);
+        Assert(requests == 3 && reorder.QueueStatus.Contains("第 2 首就緒"), "refresh only the second queue slot after shuffle");
+        await reorder.ApplyTrack(shuffled);
+        Assert(requests == 3 && reorder.Lines[0].Text == shuffled.Title, "double skip uses updated second slot");
+        await reorder.ApplyTrack(Sample(replacement.Title, 0, shuffled.Updated.AddSeconds(1)));
+        Assert(requests == 4 && reorder.Lines[0].Text == replacement.Title, "removed queue item cannot be reused");
+        var edit = Sample("Queued", 0, DateTimeOffset.UtcNow, 210);
+        Assert(!SyncedLyrics.SameQueueRecording(edit, queued), "same name with different duration refreshes queue");
+        await reorder.UpdateQueue(before, queued, replacement);
+        await reorder.UpdateQueue(before, edit, replacement);
+        await reorder.ApplyTrack(edit);
+        Assert(reorder.Lines[0].RecordingLength == 210 && requests == 8, "rebuild queue on recording change");
         var other = Sample("Queued", 0, DateTimeOffset.UtcNow);
         other.Artist = "Different";
         Assert(!SyncedLyrics.SameQueueSong(queued, other), "reject another artist with identical title");
