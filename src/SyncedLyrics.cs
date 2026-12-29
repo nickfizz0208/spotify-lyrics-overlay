@@ -114,7 +114,8 @@ internal sealed partial class SyncedLyrics
                 {
                     int sourceId = Lines[Math.Max(0, index)].Source;
                     string source = (sourceId == 0 ? "本機" : Providers[sourceId]) + loadStatus;
-                    if (offset == 0 && EffectiveOffset(Lines) != 0)
+                    if (offset == 0 && Lines[0].AutomaticRate != 0) source += " · 漸進校時";
+                    else if (offset == 0 && EffectiveOffset(Lines) != 0)
                         source += " · 自動校時 " + EffectiveOffset(Lines).ToString("+0.00;-0.00") + " 秒";
                     if (Translation != OriginalOnly && !Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)))
                         return source + (lookup != null && Translation == OnlineTranslation ? " 翻譯中" : " 僅原文");
@@ -140,9 +141,17 @@ internal sealed partial class SyncedLyrics
 
     internal sealed class Line
     {
-        internal double Seconds, AutomaticOffset, RecordingLength;
+        internal double Seconds, AutomaticOffset, AutomaticRate, RecordingLength;
         internal string Text, Chinese, Reading;
-        internal bool ReadingChecked;
+        internal string Display { get { return display ?? Text; } }
+        private string display;
+        internal void PrepareDisplay(bool chinese)
+        {
+            display = chinese ? Traditional(Text) : null;
+            if (Chinese != null) Chinese = TaiwanTranslation(Chinese);
+        }
+        internal bool ReadingChecked, ManualReading;
+        internal string LocalIdentity;
         internal string ReviewedSource;
         internal int[] ReadingEnds;
         internal Word[] Words;
@@ -350,6 +359,7 @@ internal sealed partial class SyncedLyrics
             nextQueueRead = DateTime.MinValue;
         }
         bool cached = TryGetCachedLyrics(track.Key, DateTime.UtcNow, out lyrics);
+        if (activeTrack != track.Key && track.Player == SpotifyPlayer) ObserveSwitch(cached && lyrics != null);
         if (activeTrack != track.Key) loadStatus = lyrics == null ? "" : " · 記憶體";
         // Start local I/O before the synchronous title render on a cold switch.
         bool cold = !cached && activeTrack != track.Key;
@@ -391,7 +401,7 @@ internal sealed partial class SyncedLyrics
             List<Line> lyrics = await Task.Run(() =>
             {
                 var local = readLocal(key) ?? (track.Length > 0 ? readLocal(track.Song + "\n0") : null);
-                if (local != null || !UseDisk) return local;
+                if (local != null || !UseDisk) return UseDisk && local != null ? LocalRevision(track, local) : local;
                 token.ThrowIfCancellationRequested();
                 var saved = query == track ? ReadCorrection(track) : null;
                 if (saved != null) { corrected = true; return saved; }
@@ -400,6 +410,7 @@ internal sealed partial class SyncedLyrics
                 return rows;
             }, token);
             token.ThrowIfCancellationRequested();
+            if ((fromDisk || corrected) && track.Player == SpotifyPlayer) recentHits = Math.Min(observed, recentHits + 1);
             if (storedVariant > 0) RememberVariant(key, storedVariant);
             if (lyrics == null && query == track && VariantFor(key) == 0)
             {
@@ -496,11 +507,11 @@ internal sealed partial class SyncedLyrics
                 {
                     var timed = await words;
                     if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
-                    if (lyrics[0].AutomaticOffset == 0) MatchTiming(lyrics, timed);
+                    if (lyrics[0].AutomaticOffset == 0 && lyrics[0].AutomaticRate == 0) MatchTiming(lyrics, timed);
                     FillExtras(lyrics, timed, Translation != OriginalOnly);
                     // Prefer a fully word-timed version of the same recording over a guess,
                     // unless the user picked this version on purpose.
-                    var better = VariantFor(key) > 0 || lyrics[0].AutomaticOffset != 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, query), Translation != OriginalOnly);
+                    var better = VariantFor(key) > 0 || lyrics[0].AutomaticOffset != 0 || lyrics[0].AutomaticRate != 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, query), Translation != OriginalOnly);
                     if (better != lyrics)
                     {
                         lyrics = better;
@@ -596,6 +607,7 @@ internal sealed partial class SyncedLyrics
             string contents = ReadLrcFile(path);
             List<Line> lyrics = contents == null ? null : Parse(contents);
             if (lyrics == null) return false;
+            lyrics[0].LocalIdentity = Hash(contents);
             string target = LocalPath(key);
             Directory.CreateDirectory(Path.GetDirectoryName(target));
             string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -622,7 +634,10 @@ internal sealed partial class SyncedLyrics
         {
             string path = LocalPath(key);
             string contents = File.Exists(path) ? ReadLrcFile(path) : null;
-            return contents == null ? null : Parse(contents);
+            if (contents == null) return null;
+            var rows = Parse(contents);
+            if (rows != null) rows[0].LocalIdentity = Hash(contents);
+            return rows;
         }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
@@ -669,7 +684,7 @@ internal sealed partial class SyncedLyrics
         }
         if (isPlaying && lyrics != null)
         {
-            double at = track.PositionAt(clock ?? DateTimeOffset.UtcNow) + EffectiveOffset(lyrics);
+            double at = Calibrated(track.PositionAt(clock ?? DateTimeOffset.UtcNow), lyrics);
             nextIndex = DisplayIndex(lyrics, at, track.Length);
             if (!replaceNow && activeTrack == key && Lines != null && Lines != lyrics && index >= 0 &&
                 Lines[index].Source != 0 && lyrics[0].Source != 0 &&
@@ -722,6 +737,11 @@ internal sealed partial class SyncedLyrics
             string content = sample.ToString();
             lyricFont = ChooseFont(content);
             japaneseSong = ContainsKana(content) || JapaneseArtist(artist);
+            if (lyrics != null)
+            {
+                bool chinese = !japaneseSong && !Regex.IsMatch(content, "[가-힣]");
+                foreach (var row in lyrics) row.PrepareDisplay(chinese);
+            }
         }
         Lines = lyrics;
         index = nextIndex;
@@ -1173,36 +1193,54 @@ internal sealed partial class SyncedLyrics
 
     internal Bitmap Render(Size size, float textScale)
     {
+        return RenderForProfile(size, textScale, RowCount, false, false, null, Centered);
+    }
+
+    internal Bitmap RenderForProfile(Size size, float textScale, int count, bool hideTranslation,
+        bool hideReading, string font, bool centered)
+    {
+        bool original = Centered;
+        try
+        {
+            Centered = centered;
+            return RenderVisible(size, textScale, count, hideTranslation, hideReading, font ?? lyricFont);
+        }
+        finally { Centered = original; }
+    }
+
+    private Bitmap RenderVisible(Size size, float textScale, int count, bool hideTranslation, bool hideReading, string family)
+    {
         if (index == Hidden)
         {
             if (Countdown == 0 || !playing || Lines == null) return null;
             return RenderRows(size, new[] { new string('●', 4 - Countdown) + new string('○', Countdown - 1) },
-                textScale * 0.7f, false, lyricFont);
+                textScale * 0.7f, false, family);
         }
-        if (index == Intro) return RenderRows(size, new[] { title, artist }, textScale, true, lyricFont);
+        if (index == Intro) return RenderRows(size, new[] { japaneseSong ? title : Traditional(title), japaneseSong ? artist : Traditional(artist) }, textScale, true, family);
 
         Line line = Lines[index];
-        int center = RowCount / 2;
-        var text = new string[RowCount];
+        int center = count / 2;
+        var text = new string[count];
         for (int i = 0; i < text.Length; i++) text[i] = "";
-        text[center] = line.Text;
+        text[center] = line.Display;
         // Neighbours appear only while each one stays on screen until the next starts,
         // so an instrumental break hides everything beyond it.
         for (int k = 1; k <= center; k++)
         {
             int previous = index - k;
             if (previous < 0 || VisibleUntil(Lines, previous, latestTrack.Length) < Lines[previous + 1].Seconds) break;
-            text[center - k] = Lines[previous].Text;
+            text[center - k] = Lines[previous].Display;
         }
         for (int k = 1; k <= center; k++)
         {
             int next = index + k;
             if (next >= Lines.Count || VisibleUntil(Lines, next - 1, latestTrack.Length) < Lines[next].Seconds) break;
-            text[center + k] = Lines[next].Text;
+            text[center + k] = Lines[next].Display;
         }
         // Without real word timing the sweep is only a guess, so it is optional.
         bool sweep = Karaoke && (line.Words != null || EstimateKaraoke);
-        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, sweep ? line : null, CurrentReading);
+        return RenderRows(size, text, textScale, false, family, hideTranslation ? null : CurrentTranslation,
+            sweep ? line : null, hideReading ? null : CurrentReading);
     }
 
     internal int HighlightDelay(KaraokeMask mask, DateTimeOffset now, bool game)
@@ -1227,7 +1265,7 @@ internal sealed partial class SyncedLyrics
         {
             if (!HasPreviewLine) return "The tide is turning";
             return index + 1 < Lines.Count && VisibleUntil(Lines, index, latestTrack.Length) >= Lines[index + 1].Seconds
-                ? Lines[index + 1].Text : "";
+                ? Lines[index + 1].Display : "";
         }
     }
     internal Bitmap RenderMiniature(Size size, float scale)
@@ -1236,7 +1274,7 @@ internal sealed partial class SyncedLyrics
             return RenderRows(size, new[] { "Morning by the sea" }, scale, false, LatinFont,
                 Translation == OriginalOnly ? null : "海邊的清晨");
         Line line = Lines[index];
-        return RenderRows(size, new[] { line.Text }, scale, false, lyricFont, CurrentTranslation,
+        return RenderRows(size, new[] { line.Display }, scale, false, lyricFont, CurrentTranslation,
             Karaoke && (line.Words != null || EstimateKaraoke) ? line : null, CurrentReading);
     }
 
@@ -1464,7 +1502,7 @@ internal sealed partial class SyncedLyrics
                     if (active != null && !trim && active.Text.Length <= 1024 && bands.Count > 0)
                     {
                         double end = VisibleUntil(Lines, index, latestTrack.Length);
-                        int[] breaks = rows.Length > 1 ? RowBreaks(active.Text, rows) : null;
+                        int[] breaks = rows.Length > 1 ? RowBreaks(active.Display, rows) : null;
                         if (rows.Length == 1 || breaks != null)
                             KaraokeMask.Attach(frame, bands.ToArray(), breaks, active, end, measure, primary,
                                 LyricPosition(latestTrack, DateTimeOffset.UtcNow));

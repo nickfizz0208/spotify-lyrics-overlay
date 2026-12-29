@@ -43,7 +43,7 @@ internal static class LyricsFrame
 
     internal static bool Present(IntPtr window, Size size, Bitmap mask, Bitmap previous = null, float progress = 1,
         int direction = 1, float textScale = 1, bool deeperShadow = false, bool nativeText = false, byte opacity = 255,
-        bool centered = true, int tint = 0xFFFFFF, CaptionStyle style = null, int textOpacity = 100, Layer layer = null)
+        bool centered = true, int tint = 0xFFFFFF, CaptionStyle style = null, int textOpacity = 100, Layer layer = null, int motion = 0, int intensity = 1)
     {
         Rectangle area = mask == null ? Rectangle.Empty : Fit(size, mask, textScale, nativeText, centered);
         Rectangle oldArea = previous == null ? Rectangle.Empty : Fit(size, previous, textScale, nativeText, centered);
@@ -60,14 +60,14 @@ internal static class LyricsFrame
             {
                 attributes.SetWrapMode(WrapMode.TileFlipXY);
                 if (previous != null)
-                    DrawTransition(graphics, size, previous, mask, oldArea, area, progress, direction, nativeText, attributes);
+                    DrawTransition(graphics, size, previous, mask, oldArea, area, progress, direction, nativeText, attributes, IntPtr.Zero, motion, intensity);
                 else if (area.Size == mask.Size) graphics.DrawImageUnscaled(mask, area.Location);
                 else graphics.DrawImage(mask, area, 0, 0, mask.Width, mask.Height, GraphicsUnit.Pixel, attributes);
             }
         }, pixels =>
         {
             if (mask == null) return;
-            if (slide) DrawTransition(null, size, previous, mask, oldArea, area, progress, direction, true, null, pixels);
+            if (slide) DrawTransition(null, size, previous, mask, oldArea, area, progress, direction, true, null, pixels, motion, intensity);
             bool scaledCapture = !nativeText && (area.Size != mask.Size || (previous != null && oldArea.Size != previous.Size));
             Rectangle shadow = previous == null ? area : Rectangle.Union(area, oldArea);
             shadow.Inflate(6, 6);
@@ -380,7 +380,7 @@ internal static class LyricsFrame
         }
     }
 
-    internal static Bitmap Snapshot(Size size, Bitmap before, Bitmap after, float progress, int direction, bool centered)
+    internal static Bitmap Snapshot(Size size, Bitmap before, Bitmap after, float progress, int direction, bool centered, int motion = 0, int intensity = 1)
     {
         var result = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(result))
@@ -390,13 +390,26 @@ internal static class LyricsFrame
             g.PixelOffsetMode = PixelOffsetMode.Half;
             attributes.SetWrapMode(WrapMode.TileFlipXY);
             DrawTransition(g, size, before, after, Fit(size, before, 1, true, centered),
-                Fit(size, after, 1, true, centered), progress, direction, true, attributes);
+                Fit(size, after, 1, true, centered), progress, direction, true, attributes, IntPtr.Zero, motion, intensity);
         }
         return result;
     }
 
+    internal static float MotionPosition(float t, int motion, int intensity)
+    {
+        if (t <= 0 || t >= 1) return t;
+        // Position may overshoot, opacity never does.
+        if (motion == 3)
+        {
+            float q = t - 1, bounce = .75f + .45f * intensity;
+            return 1 + q * q * ((bounce + 1) * q + bounce);
+        }
+        float smooth = t * t * (3 - 2 * t);
+        return motion == 0 ? smooth + (intensity - 1) * .35f * (smooth - t) : smooth;
+    }
+
     internal static void DrawTransition(Graphics graphics, Size size, Bitmap before, Bitmap after, Rectangle from,
-        Rectangle to, float progress, int direction, bool nativeText, ImageAttributes attributes, IntPtr pixels = default(IntPtr))
+        Rectangle to, float progress, int direction, bool nativeText, ImageAttributes attributes, IntPtr pixels = default(IntPtr), int motion = 0, int intensity = 1)
     {
         if (progress <= 0 && from.Size == before.Size) { graphics.DrawImageUnscaled(before, from.Location); return; }
         if (progress >= 1 && to.Size == after.Size) { graphics.DrawImageUnscaled(after, to.Location); return; }
@@ -432,6 +445,8 @@ internal static class LyricsFrame
             graphics.SetClip(clip);
         }
         // The edge lines take turns fading so only the visible positions are occupied.
+        float position = MotionPosition(progress, motion, intensity);
+        float focus = motion == 2 ? (1 + intensity) * p * (1 - p) : 0;
         int count = Math.Min(oldRows.Count, newRows.Count);
         int outgoing = direction > 0 ? 0 : count - 1;
         int incoming = count - 1 - outgoing;
@@ -440,9 +455,9 @@ internal static class LyricsFrame
             float oldAlpha = i == outgoing ? Math.Max(0, 1 - 2 * p) : 1 - p;
             float newAlpha = i == incoming ? Math.Max(0, 2 * p - 1) : p;
             DrawSlot(graphics, before, i, oldRows, from, i - direction, newRows, to,
-                p, oldAlpha, nativeText, attributes, pixels, size, clip);
+                position, oldAlpha, nativeText, attributes, pixels, size, clip, focus);
             DrawSlot(graphics, after, i, newRows, to, i + direction, oldRows, from,
-                1 - p, newAlpha, nativeText, attributes, pixels, size, clip);
+                1 - position, newAlpha, nativeText, attributes, pixels, size, clip, focus);
         }
     }
 
@@ -450,7 +465,7 @@ internal static class LyricsFrame
     // The four channels share weights, so coloured KTV and translation masks
     // retain their alpha. Only touch clipped pixels in this row.
     private static unsafe void BlendSlot(Bitmap frame, int start, int height, IntPtr pixels, Size size,
-        RectangleF clip, float x, float y, float scale, float opacity)
+        RectangleF clip, float x, float y, float scale, float opacity, float softness = 0)
     {
         int width = frame.Width;
         int left = Math.Max(0, (int)Math.Floor(x));
@@ -463,6 +478,7 @@ internal static class LyricsFrame
         try
         {
             int weight = (int)(opacity * 256 + 0.5f);
+            int blur = (int)(softness * 256);
             double step = 1.0 / scale;
             for (int py = top; py < bottom; py++)
             {
@@ -479,6 +495,11 @@ internal static class LyricsFrame
                     if ((a[ix] | a[next] | b[ix] | b[next]) == 0) continue;
                     int fx = u <= 0 || next == ix ? 0 : (int)((u - ix) * 256);
                     uint sample = Mix(Mix(a[ix], a[next], fx), Mix(b[ix], b[next], fx), fy);
+                    if (blur > 0 && ix > 0 && next + 1 < width)
+                    {
+                        uint halo = Mix(Mix(a[ix-1], a[next+1], 128), Mix(b[ix-1], b[next+1], 128), fy);
+                        sample = Mix(sample, halo, blur);
+                    }
                     uint src = Mix(0, sample, weight);
                     uint under = dst[px];
                     if (src != 0) dst[px] = under == 0 ? src : src + Mix(under, 0, (int)(src >> 24) + 1);
@@ -499,7 +520,7 @@ internal static class LyricsFrame
 
     private static void DrawSlot(Graphics graphics, Bitmap frame, int index, Rows rows, Rectangle area,
         int target, Rows other, Rectangle otherArea, float p, float opacity,
-        bool nativeText, ImageAttributes attributes, IntPtr pixels, Size size, RectangleF clip)
+        bool nativeText, ImageAttributes attributes, IntPtr pixels, Size size, RectangleF clip, float focus)
     {
         if (opacity <= 0) return;
         int start = rows.Top(index);
@@ -520,12 +541,18 @@ internal static class LyricsFrame
             scale *= zoom;
         }
         else if (!nativeText) scale += (otherScale * other.Slot / rows.Slot - scale) * p;
+        if (focus > 0)
+        {
+            float zoom = 1 + .085f * focus;
+            x += (rows.Centered ? frame.Width * scale / 2f : 6) * (1 - zoom);
+            scale *= zoom;
+        }
         float y = center + (end - center) * p - rows.Slot * scale / 2;
         // Keep both copies on the same fractional baseline throughout the slide.
         float width = nativeText ? frame.Width * scale : area.Width;
         if (pixels != IntPtr.Zero)
         {
-            BlendSlot(frame, start, height, pixels, size, clip, x, y, scale, opacity);
+            BlendSlot(frame, start, height, pixels, size, clip, x, y, scale, opacity, focus);
             return;
         }
         if (slotCorners == null) slotCorners = new PointF[3];

@@ -165,3 +165,9 @@ LRCLIB 與更新使用 [WindowsHttp.cs](../src/WindowsHttp.cs)。其餘歌詞來
 [ReleaseUpdates.cs](../src/ReleaseUpdates.cs) 的 `OverlayRelease` 先查 GitHub 正式版 API。特定 HTTP 或連線錯誤可改查官方發布頁轉址。使用者確認後，下載並檢查來源、檔案大小、SHA-256、ZIP 內容及 EXE 版本。關閉進度視窗不會終止下載。
 
 [UpdateWorker.cs](../src/UpdateWorker.cs) 在原程式旁準備候選檔與更新程序，驗證適用簽章、寫入 Windows 下載安全標記，再由更新程序重新核對檔案。等待原程序結束後替換 EXE，啟動新版並等待確認。新版在 `Shown` 先呼叫 `ClearDownloadMark` 移除自身標記，再以 `SignalReady` 回報正常。失敗時嘗試回復舊檔及重啟。檔案遭鎖定或中斷時的處理見 [已知限制](KNOWN_ISSUES.md)。
+
+## 歌詞顯示與校正
+
+Line.Text 保留來源文字，顯示與量字共用準備好的繁體文字。一般磁碟快取讀取時再次執行 StripCredits，明確儲存的校正則保留使用者內容。SongTools 在套用前核對播放中的曲目與原歌詞清單。本機修改另存 LocalEdits，以錄音及檔案內容識別，線上版本的手動校正存入 Corrections。
+QueuePreload 依近期切歌、查詢延遲及命中情況調整預載深度，最多三首。時間漂移校正需要多個吻合點，遇到中段跳變時放棄整曲縮放。
+OverlayOptions 同時接受六欄及二十四欄遊戲設定，擴充欄位只在該遊戲作用中套用。更新率由顯示同步與上限共同控制，無法保證固定幀率。

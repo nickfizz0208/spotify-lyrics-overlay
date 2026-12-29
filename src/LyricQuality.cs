@@ -99,6 +99,40 @@ internal sealed partial class SyncedLyrics
         return other;
     }
 
+    // Fit selected timestamp = reference + intercept + rate * reference.
+    // Two independent sources must agree across the whole recording. Never
+    // stretch individual words or infer a slope from repeated refrains.
+    internal static bool FitDrift(List<Line> selected, IEnumerable<List<Line>> alternatives, double duration)
+    {
+        if (duration < 90 || selected == null || selected.Count < 12 ||
+            selected.Any(r => r.Source == 0 || r.Words != null)) return false;
+        var anchors = Anchors(selected);
+        var seen = new HashSet<int> { selected[0].Source };
+        var fits = new List<Tuple<double,double>>();
+        foreach (var other in alternatives)
+        {
+            if (!ValidRecording(other, duration) || other[0].Source == 0 || !seen.Add(other[0].Source)) continue;
+            var pairs = Anchors(other).Where(p => !double.IsNaN(p.Value) && anchors.ContainsKey(p.Key) &&
+                !double.IsNaN(anchors[p.Key])).OrderBy(p => p.Value).ToArray();
+            if (pairs.Length < 12 || pairs.Length < anchors.Count * 0.75 ||
+                pairs[0].Value > duration * .3 || pairs.Last().Value < duration * .75 ||
+                pairs.Last().Value - pairs[0].Value < duration * .6) continue;
+            double x = pairs.Average(p => p.Value), y = pairs.Average(p => anchors[p.Key] - p.Value);
+            double variance = pairs.Sum(p => (p.Value - x) * (p.Value - x));
+            double slope = pairs.Sum(p => (p.Value - x) * (anchors[p.Key] - p.Value - y)) / variance;
+            double start = y - slope * x, end = start + duration * slope;
+            if (Math.Abs(slope) > .01 || Math.Abs(end-start) < .45 || Math.Max(Math.Abs(start), Math.Abs(end)) > 1.5 ||
+                pairs.Any(p => Math.Abs(anchors[p.Key] - p.Value - start - slope * p.Value) > .14)) return false;
+            fits.Add(Tuple.Create(start, end));
+        }
+        if (fits.Count < 2 || fits.Max(f => f.Item1) - fits.Min(f => f.Item1) > .12 ||
+            fits.Max(f => f.Item2) - fits.Min(f => f.Item2) > .12) return false;
+        double intercept = fits.Average(f => f.Item1);
+        double rate = (fits.Average(f => f.Item2) - intercept) / duration;
+        foreach (var row in selected) { row.AutomaticOffset = intercept; row.AutomaticRate = rate; }
+        return true;
+    }
+
     // Positive means show the selected lyrics earlier. A cover, remix, repeated
     // chorus or different cut must not produce a global clock adjustment.
     internal static double ConsensusOffset(List<Line> selected, IEnumerable<List<Line>> alternatives)

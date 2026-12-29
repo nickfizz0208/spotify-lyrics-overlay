@@ -411,6 +411,14 @@ internal static partial class OverlayUpdateTests
         await reorder.UpdateQueue(before, edit, replacement);
         await reorder.ApplyTrack(edit);
         Assert(reorder.Lines[0].RecordingLength == 210 && requests == 8, "rebuild queue on recording change");
+        Assert(SyncedLyrics.QueueDepth(2,0,3,100) == 3 && SyncedLyrics.QueueDepth(3,0,3,5000) == 1 &&
+            SyncedLyrics.QueueDepth(2,5,5,100) == 1 && SyncedLyrics.QueueDepth(0,0,0,0) == 2, "adaptive depth respects latency and cache");
+        var tailSong = Sample("Tail", 0, DateTimeOffset.UtcNow);
+        await reorder.UpdateQueue(before, queued, replacement, tailSong);
+        int preparedCount = requests;
+        Assert(reorder.QueueStatus.Contains("第 3 首就緒"), "three consecutive queue slots prepared");
+        await reorder.ApplyTrack(tailSong);
+        Assert(reorder.Lines[0].Text == "Tail" && requests == preparedCount, "direct third slot handoff");
         var other = Sample("Queued", 0, DateTimeOffset.UtcNow);
         other.Artist = "Different";
         Assert(!SyncedLyrics.SameQueueSong(queued, other), "reject another artist with identical title");
@@ -450,6 +458,21 @@ internal static partial class OverlayUpdateTests
             "quick queue handoff validates duration before final selection");
         Assert(SyncedLyrics.ChoosePrepared(shortIntro, null, 240, out partial) == shortIntro && !partial,
             "prefer completed selection to speculative timing");
+        Func<int,double,List<SyncedLyrics.Line>> clockSeries = (id, rate) => Enumerable.Range(0,16)
+            .Select(n => new SyncedLyrics.Line { Source = id, RecordingLength = 180,
+                Seconds = (10 + 10*n) * (1+rate), Text = "point"+(char)('a'+n) }).ToList();
+        var drift = clockSeries(1,.005);
+        var refA = clockSeries(2,0);
+        var refB = clockSeries(3,0);
+        Assert(!SyncedLyrics.FitDrift(drift, new[] {refA, refA},180) &&
+            SyncedLyrics.FitDrift(drift, new[] {refA,refB},180) &&
+            Math.Abs(new SyncedLyrics().Calibrated(120,drift)-120.6)<.001, "calibrate gradual drift only with two independent clocks");
+        refB[7].Seconds += 3;
+        Assert(!SyncedLyrics.FitDrift(clockSeries(1,.005),new[] {refA,refB},180), "reject a local jump instead of stretching lyrics");
+        Assert(Romanization.ConvertLine("앞일",false) == "amnil" &&
+            Romanization.ConvertLine("Hello사랑해",false) == "Hello saranghae" &&
+            Romanization.ConvertLine("2人",true) == "futari", "counter, nasal insertion and English boundaries");
+        Assert(SyncedLyrics.TaiwanTranslation("视频和出租车") == "影片和計程車", "Taiwan vocabulary in translations");
         var late = sample(1, 0.5);
         var first = sample(2, 0);
         var second = sample(4, 0);
@@ -459,6 +482,17 @@ internal static partial class OverlayUpdateTests
         Assert(SyncedLyrics.ConsensusOffset(late, new[] { first, second }) == 0, "reject drifting clocks");
         first[0].Reading = "anchor";
         Assert(SyncedLyrics.SourceQuality(first) > SyncedLyrics.SourceQuality(late), "reading coverage tie break");
+        var profileValues = new int[24];
+        profileValues[2] = 500;
+        profileValues[3] = 280;
+        profileValues[8] = SyncedLyrics.RowChoices[0];
+        Assert(Overlay.ValidProfile(profileValues), "extended game profile");
+        profileValues[12] = Overlay.Limits.Length;
+        Assert(!Overlay.ValidProfile(profileValues), "reject invalid frame limit");
+        for (int mode = 0; mode < 4; mode++)
+            Assert(LyricsFrame.MotionPosition(0, mode, 2) == 0 && LyricsFrame.MotionPosition(1, mode, 2) == 1,
+                "motion endpoints " + mode);
+        Assert(LyricsFrame.MotionPosition(.8f, 3, 2) > 1, "elastic overshoot");
         Assert(Overlay.ValidProfile(new[] { -200, 10, 500, 280, 1, 1 }) &&
             !Overlay.ValidProfile(new[] { 0, 0, 500, 280, 99, 1 }), "profile bounds and preset validation");
         Assert(Romanization.ConvertLine("何時から何時まで", true) == "nanjikarananjimade" &&

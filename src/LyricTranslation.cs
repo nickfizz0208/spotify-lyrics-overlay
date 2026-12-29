@@ -41,7 +41,7 @@ internal sealed partial class SyncedLyrics
             if (i < 0) continue;
             var row = translated[i];
             if (row.Text != line.Text && ContainsHan(row.Text) && !ContainsKana(row.Text))
-                line.Chinese = Traditional(row.Text);
+                line.Chinese = TaiwanTranslation(row.Text);
         }
     }
 
@@ -67,12 +67,32 @@ internal sealed partial class SyncedLyrics
             result.ToString() : text;
     }
 
-    private static string Traditional(string text)
+    internal static string TaiwanTranslation(string text)
     {
+        if (string.IsNullOrWhiteSpace(text)) return text;
+        return Traditional(text).Replace("互聯網", "網際網路").Replace("視頻", "影片")
+            .Replace("出租車", "計程車").Replace("公交車", "公車").Replace("地鐵站", "捷運站")
+            .Replace("信息技術", "資訊科技").Replace("智能手機", "智慧型手機")
+            .Replace("塑料袋", "塑膠袋").Replace("計算機軟件", "電腦軟體");
+    }
+
+    internal static string Traditional(string text)
+    {
+        if (string.IsNullOrEmpty(text) || !ContainsHan(text)) return text;
         const int ChineseTaiwan = 0x0404, ToTraditional = 0x04000000;
         var result = new StringBuilder(text.Length * 2 + 1);
-        return LCMapString(ChineseTaiwan, ToTraditional, text, -1, result, result.Capacity) > 0 ?
-            result.ToString() : text;
+        if (LCMapString(ChineseTaiwan, ToTraditional, text, -1, result, result.Capacity) <= 0) return text;
+        // Windows maps single characters. Disambiguate common phrases while
+        // preserving UTF-16 positions for KRC/YRC highlighting.
+        string value = result.ToString().Replace("里面", "裡面").Replace("頭發", "頭髮")
+            .Replace("發型", "髮型").Replace("理發", "理髮").Replace("白發", "白髮")
+            .Replace("什么", "什麼").Replace("這么", "這麼").Replace("那么", "那麼")
+            .Replace("怎么", "怎麼").Replace("多么", "多麼").Replace("要么", "要麼")
+            .Replace("干淨", "乾淨").Replace("干杯", "乾杯").Replace("干嘛", "幹嘛")
+            .Replace("復制", "複製").Replace("重復", "重複").Replace("聯系", "聯繫");
+        value = Regex.Replace(value, "(?<=[這那哪心手夢夜家眼水海懷嘴房屋雨風歌城山])里(?![程數長民])", "裡");
+        value = Regex.Replace(value, "(?<=[以之最身背今往日午然從])后|(?<![皇太王])后(?=[來面退悔天方門])", "後");
+        return value.Length == text.Length ? value : text;
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
@@ -127,9 +147,14 @@ internal sealed partial class SyncedLyrics
         int start = index < 0 || index >= rows.Count ? 0 : index;
         var positions = new Dictionary<Line,int>();
         for (int n = 0; n < rows.Count; n++) positions[rows[n]] = n;
-        if (start > 0 && rows[start-1].Source != 0 && rows[start-1].Chinese == null &&
-            rows[start-1].Text.Length + rows[start].Text.Length < 320 &&
-            Language(rows[start-1].Text, japanese) == Language(rows[start].Text, japanese)) start--;
+        // Start at the beginning of the current short sentence when possible.
+        int contextLength = start < rows.Count ? rows[start].Text.Length : 0;
+        int earliest = Math.Max(0, start - 3);
+        while (start > earliest && rows[start-1].Source != 0 && rows[start-1].Chinese == null &&
+            rows[start].Seconds - rows[start-1].Seconds <= 10 && rows[start-1].Text.Length > 0 &&
+            !Regex.IsMatch(rows[start-1].Text, @"[。.!?！？]$") &&
+            rows[start-1].Text.Length + contextLength < 300 &&
+            Language(rows[start-1].Text, japanese) == Language(rows[start].Text, japanese)) contextLength += rows[--start].Text.Length + 1;
         var pending = rows.Skip(start).Concat(rows.Take(start))
             .Where(x => x.Source != 0 && x.Chinese == null && x.Text.Length > 0 && x.Text.Length <= 300)
             .GroupBy(x => PhraseIdentity(x.Text)).Where(group => group.Key.Length > 0 && group.Key.Length <= 300).Take(200)
@@ -210,7 +235,7 @@ internal sealed partial class SyncedLyrics
                 {
                     string text = (result[j] ?? "").Trim();
                     if (text == batch[j] || !ContainsHan(text)) continue;
-                    foreach (var line in groups[first + j]) line.Chinese = Traditional(text);
+                    foreach (var line in groups[first + j]) line.Chinese = TaiwanTranslation(text);
                 }
                 Notify();
             }

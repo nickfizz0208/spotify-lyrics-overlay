@@ -90,6 +90,25 @@ internal sealed partial class SyncedLyrics
     }
 
     private bool checkingQueue;
+    private DateTime lastSwitch;
+    private int quickSkips, recentHits, observed;
+    private double networkMs;
+
+    internal static int QueueDepth(int skips, int hits, int count, double latency)
+    {
+        if (latency > 4500 || (count >= 4 && hits * 5 >= count * 4)) return 1;
+        return skips >= 2 && latency < 2200 ? 3 : 2;
+    }
+
+    private void ObserveSwitch(bool hit)
+    {
+        var now = DateTime.UtcNow;
+        quickSkips = (now - lastSwitch).TotalSeconds < 18 ? Math.Min(3, quickSkips + 1) : 0;
+        lastSwitch = now;
+        if (observed >= 8) { recentHits /= 2; observed /= 2; }
+        observed++;
+        if (hit) recentHits++;
+    }
     private int queueGeneration;
 
     internal static bool SameQueueRecording(Track a, Track b)
@@ -106,7 +125,8 @@ internal sealed partial class SyncedLyrics
     internal string QueueStatus
     {
         get { return candidate == null ? "未預載" : (prepared == null ? (warmup == null ? "待確認" : "準備中") : "第 1 首就緒") +
-            (backup != null && backup.prepared != null ? " · 第 2 首就緒" : ""); }
+            (backup != null && backup.prepared != null ? " · 第 2 首就緒" : "") +
+            (backup != null && backup.backup != null && backup.backup.prepared != null ? " · 第 3 首就緒" : ""); }
     }
     private List<Line> prepared, firstReady;
     private CancellationTokenSource warmup;
@@ -138,7 +158,7 @@ internal sealed partial class SyncedLyrics
     private List<Line> TakePreload(Track track, out bool partial)
     {
         partial = false;
-        if (backup != null && SameQueueRecording(backup.candidate, track) && preloadMode == QueueMode() &&
+        if (backup != null && preloadMode == QueueMode() &&
             !SameQueueRecording(candidate, track))
         {
             var skipped = backup.TakePreload(track, out partial);
@@ -156,6 +176,8 @@ internal sealed partial class SyncedLyrics
             prepared = ready.prepared;
             preloadMode = ready.preloadMode;
             preloadExpiry = ready.preloadExpiry;
+            backup = ready.backup;
+            following = ready.following;
             preloadOwner = track.Key;
         }
         return valid ? rows : null;
@@ -182,23 +204,37 @@ internal sealed partial class SyncedLyrics
         try
         {
             int generation = queueGeneration;
-            Track second = null;
+            Track second = null, third = null;
             var next = await Task.Run(() =>
             {
-                var first = SpotifyQueueApi.Read(current, song => second = song);
+                var first = SpotifyQueueApi.Read(current, song => second = song, song => third = song);
                 if (first != null) return first;
                 first = ReadQueue(current);
                 if (first != null && snapshotIndex + 2 < snapshot.Count) second = snapshot[snapshotIndex + 2];
+                if (first != null && snapshotIndex + 3 < snapshot.Count) third = snapshot[snapshotIndex + 3];
                 return first;
             });
             if (generation != queueGeneration || stopped || activeTrack != current.Key || lookup != null) return;
-            await UpdateQueue(current, next, second);
+            int depth = QueueDepth(quickSkips, recentHits, observed, networkMs);
+            await UpdateQueue(current, next, depth < 2 ? null : second, depth == 3 ? third : null);
         }
         catch (Exception error) { Debug.WriteLine(error.GetType().Name); }
         finally { checkingQueue = false; }
     }
 
-    internal async Task UpdateQueue(Track current, Track next, Track second)
+    internal async Task UpdateQueue(Track current, Track next, Track second, Track third = null)
+    {
+        await UpdatePair(current, next, second);
+        var slot = backup;
+        if (stopped || slot == null || slot.warmup != null || lookup != null ||
+            current.Key != preloadOwner || !SameQueueRecording(candidate, next) ||
+            !SameQueueRecording(slot.candidate, second) || preloadMode != QueueMode()) return;
+        if (third != null && (SameQueueSong(third, current) || SameQueueSong(third, next) ||
+            SameQueueSong(third, second) || networkMs > 4500 || slot.networkMs > 4500)) third = null;
+        await slot.UpdatePair(current, second, third);
+    }
+
+    private async Task UpdatePair(Track current, Track next, Track second)
     {
         if (next == null || SameQueueSong(next, current))
         {
@@ -274,9 +310,16 @@ internal sealed partial class SyncedLyrics
                     firstReady = lines;
             });
             await networkSlots.WaitAsync(token);
+            var watch = Stopwatch.StartNew();
             List<Line> rows;
             try { rows = await Task.Run(() => download == null ? Fetch(next, token, early.Report, batch) : download(next, token), token); }
-            finally { networkSlots.Release(); }
+            finally
+            {
+                networkSlots.Release();
+                if (!token.IsCancellationRequested)
+                    networkMs = networkMs == 0 ? watch.Elapsed.TotalMilliseconds :
+                        networkMs * .6 + watch.Elapsed.TotalMilliseconds * .4;
+            }
             if (rows == null || rows.Count == 0 || rows[0].RecordingLength <= 0 || rows.Any(x => x.Source == 0)) return;
             token.ThrowIfCancellationRequested();
             if (warmup != request || preloadMode != QueueMode()) return;

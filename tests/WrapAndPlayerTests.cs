@@ -289,6 +289,13 @@ internal static partial class OverlayUpdateTests
             "[00:02]Composed by : C/\"hitman\" bang\n[00:03]Produced by : 13\n[00:04](SCORE(13)/Megatone(13))\n" +
             "[00:10](Hey, hey) here we go\n[00:20]作曲 : this is sung\n[01:00]Last line\n[01:05]Mixed by : X\n" +
             "[01:06](Y/Z)\n[01:07]作词：某人\n[01:10]");
+        var taiwan = new SyncedLyrics.Track { Title = "太陽與地球", Artist = "盧廣仲" };
+        var bilingual = SyncedLyrics.Parse("[00:00]太阳与地球 (Sun & Earth) - 卢广仲\n[00:06.18]词 Lyrics：A\n[00:12.37]曲 Compose：B\n[00:18.55]这里的头发\n[00:24.98]以后");
+        var taiwanRows = SyncedLyrics.StripCredits(bilingual, taiwan);
+        Assert(taiwanRows.Count == 2 && taiwanRows[0].Seconds == 18.55, "bilingual title and credit block keeps original first timestamp");
+        taiwanRows[0].PrepareDisplay(true);
+        Assert(taiwanRows[0].Display == "這裡的頭髮" && taiwanRows[0].Text == "这里的头发" &&
+            SyncedLyrics.Traditional("什么 以后 皇后 公里") == "什麼 以後 皇后 公里", "Taiwan text preserves original and timed offsets");
         var localizedHeader = SyncedLyrics.Parse("[00:00]르세라핌 - Perfect Night\n[00:04]First cue");
         Assert(SyncedLyrics.StripCredits(localizedHeader, track).Single().Text == "First cue",
             "localized artist with exact title is a header");
@@ -617,6 +624,28 @@ internal static partial class OverlayUpdateTests
         Assert(back != null && back.Count == 2 && back[0].Text == "Hello world" && back[0].Chinese == "你好世界" &&
             back[0].Source == SyncedLyrics.Kugou && back[0].Words.Length == 2 && back[0].Words[1].Until == 11 &&
             back[0].Words[1].Start == 1.5 && chosen == 2, "saved lyrics keep text, translation, word timing and the chosen version");
+        var duplicateTrack = Sample("Duplicate", 1, now, 120);
+        store.WriteStored(duplicateTrack, new List<SyncedLyrics.Line> { lines[0], lines[0], lines[1] }, 0);
+        Assert(store.ReadStored(duplicateTrack, out chosen).Count == 2, "collapse exact cache duplicates without removing a refrain");
+        var moved = SyncedLyrics.Revise(lines[0], 1.25, "Hello world", "你好", "custom");
+        Assert(moved.Words[1].Start == 1.75 && lines[0].Words[1].Start == 1.5 && moved.ManualReading,
+            "time edits shift word positions without mutating original");
+        Assert(SyncedLyrics.Revise(moved, 2, "replacement", "", "custom").Words == null,
+            "changing the text detaches obsolete timing");
+        var localLines = SyncedLyrics.Parse("[00:01]private");
+        localLines[0].LocalIdentity = "original";
+        var localEdit = new SyncedLyrics((t,c) => { throw new Exception("unexpected lookup"); }, k => localLines)
+            { UseDisk = true, Translation = SyncedLyrics.ExistingTranslation };
+        localEdit.Remember(track.Key, localLines, now.UtcDateTime);
+        localEdit.ApplyTrack(track).GetAwaiter().GetResult();
+        var revised = new List<SyncedLyrics.Line> { SyncedLyrics.Revise(localLines[0], 2, "edited", "修改", "manual") };
+        Assert(localEdit.ApplySelection(track, localLines, revised, true) &&
+            !localEdit.ApplySelection(track, localLines, revised, true), "reject stale edit");
+        var restoredEdit = localEdit.LocalRevision(track, localLines);
+        Assert(restoredEdit[0].ManualReading && restoredEdit[0].Reading == "manual" && restoredEdit[0].Chinese == "修改" &&
+            restoredEdit[0].Source == 0 && restoredEdit[0].Seconds == 2, "offline revision restores all edited fields");
+        localLines[0].LocalIdentity = "new import";
+        Assert(localEdit.LocalRevision(track, localLines) == localLines, "a different LRC takes priority over old edits");
         var pinnedTrack = Sample("Single edit", 46, now, 339.44);
         var pin = new SyncedLyrics((t,c) => null, k => null) { UseDisk = true, Translation = SyncedLyrics.OnlineTranslation };
         var fixedRows = SyncedLyrics.Parse("[00:45.95]First\n[01:15.36]Repeat");

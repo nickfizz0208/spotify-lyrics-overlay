@@ -64,6 +64,7 @@ internal sealed partial class Overlay : Form
     private object refreshWindow;
     private const int RefreshMessage = 0x8000 + 173;
     private long lastDraw;
+    private volatile int animationLimit;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmFlush();
@@ -90,9 +91,15 @@ internal sealed partial class Overlay : Form
             (DwmFlush() != 0 || Stopwatch.GetTimestamp() - start < Stopwatch.Frequency / 1000)))
             System.Threading.Thread.Sleep(8);
         // Count time already spent drawing. A late compositor wake must never skip another refresh.
-        long budget = Stopwatch.Frequency * minimumFrame / 1000;
-        if (budget > 0 && Stopwatch.GetTimestamp() - System.Threading.Interlocked.Read(ref lastDraw) < budget * 2 / 3)
-            DwmFlush();
+        int limit = animationLimit;
+        long budget = Math.Max(Stopwatch.Frequency * minimumFrame / 1500,
+            limit == 0 ? 0 : Stopwatch.Frequency * 94 / (100 * limit));
+        for (int i = 0; budget > 0 && i < 8 &&
+            Stopwatch.GetTimestamp() - System.Threading.Interlocked.Read(ref lastDraw) < budget; i++)
+        {
+            long before = Stopwatch.GetTimestamp();
+            if (DwmFlush() != 0 || Stopwatch.GetTimestamp() - before < Stopwatch.Frequency / 2000) break;
+        }
         if (!PostMessage((IntPtr)window, RefreshMessage, IntPtr.Zero, IntPtr.Zero))
             System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
     }
@@ -427,6 +434,9 @@ internal sealed partial class Overlay : Form
                 EnableStartupOnce();
                 if (key == null) return;
                 Shortcuts.Load(key);
+                Motion = Math.Max(0, Math.Min(3, key.GetValue("Motion") as int? ?? 0));
+                Intensity = Math.Max(0, Math.Min(2, key.GetValue("MotionIntensity") as int? ?? 1));
+                FrameLimit = Math.Max(0, Math.Min(Limits.Length - 1, key.GetValue("MotionLimit") as int? ?? 0));
                 UiTheme.Load(key);
                 var spacing = key.GetValue("LineSpacing") as byte[];
                 if (spacing != null && spacing.Length == 3)
@@ -522,6 +532,9 @@ internal sealed partial class Overlay : Form
             {
                 if (key == null) return;
                 UiTheme.Save(key);
+                key.SetValue("Motion", Motion);
+                key.SetValue("MotionIntensity", Intensity);
+                key.SetValue("MotionLimit", FrameLimit);
                 key.SetValue("LineSpacing", Array.ConvertAll(syncedLyrics.Spacing, x => (byte)x));
                 key.SetValue("Presentation", Array.ConvertAll(syncedLyrics.Presentation, x => (byte)x));
                 key.SetValue("LyricRows", syncedLyrics.RowCount);
@@ -988,8 +1001,8 @@ internal sealed partial class Overlay : Form
         // While a video plays, present the lyrics as hidden so they fade out and back in.
         int line = syncedLyrics.Suppressed ? SyncedLyrics.Hidden : syncedLyrics.LineIndex;
         int dots = syncedLyrics.Suppressed ? 0 : syncedLyrics.Countdown;
-        if (shownDots == dots && !changedTrack && line == shownSyncedLine && shownTranslation == syncedLyrics.CurrentTranslation &&
-            shownReading == syncedLyrics.CurrentReading && shownReadingEnds == syncedLyrics.CurrentReadingEnds &&
+        if (shownDots == dots && !changedTrack && line == shownSyncedLine && shownTranslation == (HideTranslation ? null : syncedLyrics.CurrentTranslation) &&
+            shownReading == (HideReading ? null : syncedLyrics.CurrentReading) && (HideReading || shownReadingEnds == syncedLyrics.CurrentReadingEnds) &&
             shownWords == syncedLyrics.CurrentWords)
         {
             if (retryFrame) DrawFrame();
@@ -1007,11 +1020,13 @@ internal sealed partial class Overlay : Form
         shownArtist = syncedLyrics.Artist;
         shownSyncedTrack = syncedLyrics.Lines;
         shownSyncedLine = line;
-        shownTranslation = syncedLyrics.CurrentTranslation;
-        shownReading = syncedLyrics.CurrentReading;
+        shownTranslation = HideTranslation ? null : syncedLyrics.CurrentTranslation;
+        shownReading = HideReading ? null : syncedLyrics.CurrentReading;
         shownReadingEnds = syncedLyrics.CurrentReadingEnds;
         shownWords = syncedLyrics.CurrentWords;
-        Bitmap frame = line == SyncedLyrics.Hidden && dots == 0 ? null : syncedLyrics.Render(ClientSize, TextScales[activeProfile == null ? textSize : activeProfile[4]]);
+        Bitmap frame = line == SyncedLyrics.Hidden && dots == 0 ? null : syncedLyrics.RenderForProfile(
+            ClientSize, TextScales[activeProfile == null ? textSize : activeProfile[4]], ProfileRows, HideTranslation, HideReading,
+            Styled && activeProfile[22] != 0 ? GameFonts[activeProfile[22]] : null, CurrentCenter);
         if (refreshDuringSlide && frame != null)
         {
             // A late translation or word timing update only changes the destination.
@@ -1035,8 +1050,10 @@ internal sealed partial class Overlay : Form
             }
             else
             {
-                int dissolve = newSong ? (rapid ? 100 : 180) : switchesTitle ? 150 : adjacent && syncedLyrics.Single ? 100 : 0;
-                ReplaceFrame(frame, adjacent && !syncedLyrics.Single ? Math.Sign(difference) : 0, dissolve);
+                bool blend = ProfileRows == 1 || MotionMode == 1;
+                int dissolve = newSong ? (rapid ? 100 : 180) : switchesTitle ? 150 :
+                    adjacent && blend ? (MotionMode == 1 ? 120 + Strength * 45 : 100) : 0;
+                ReplaceFrame(frame, adjacent && !blend ? Math.Sign(difference) : 0, dissolve);
             }
             StartFade(255, changedTrack || switchesTitle ? TrackFadeMilliseconds : FadeInMilliseconds);
             // At t=0 a dissolve would only re-submit the already visible source.
@@ -1059,13 +1076,13 @@ internal sealed partial class Overlay : Form
         {
             float progress = (float)Math.Min(1, slide.Elapsed.TotalMilliseconds / transitionMs);
             var visible = LyricsFrame.Snapshot(ClientSize, previousFrame, shownFrame, progress, slideDirection,
-                syncedLyrics.Centered);
+                CurrentCenter, MotionMode, Strength);
             shownFrame.Dispose();
             shownFrame = visible;
         }
         slide.Reset();
         if (previousFrame != null) previousFrame.Dispose();
-        int speed = syncedLyrics.Presentation[6];
+        int speed = Styled ? activeProfile[21] : syncedLyrics.Presentation[6];
         transitionMs = (int)((dissolve > 0 ? dissolve : 260) * (speed == 0 ? 0.65 : speed == 2 ? 1.4 : 1));
         previousFrame = direction == 0 && dissolve == 0 ? null : shownFrame;
         if (previousFrame == null && shownFrame != null) shownFrame.Dispose();
@@ -1111,6 +1128,7 @@ internal sealed partial class Overlay : Form
         bool animate = fade.IsRunning || previousFrame != null;
         animation.Enabled = animate;
         System.Threading.Interlocked.Exchange(ref lastDraw, started);
+        animationLimit = Limits[Styled ? activeProfile[12] : FrameLimit];
         if (animate && IsHandleCreated) FollowRefresh();
         if (!Visible || (!hasFrame && shownFrame == null)) return;
         float scale = TextScales[activeProfile == null ? textSize : activeProfile[4]];
@@ -1119,7 +1137,8 @@ internal sealed partial class Overlay : Form
             syncedLyrics.AdvanceHighlight(visibleFrame, DateTimeOffset.UtcNow);
         // Only the animation fade applies to the complete composited surface.
         retryFrame = !LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
-            scale, shadowStyle == 1, true, opacity, syncedLyrics.Centered, 0xffffff, CurrentStyle(), TextOpacities[activeProfile == null ? textOpacity : activeProfile[5]], layer);
+            scale, CurrentShadow == 1, true, opacity, CurrentCenter, 0xffffff, Styled ? gameCaption : CurrentStyle(),
+            TextOpacities[activeProfile == null ? textOpacity : activeProfile[5]], layer, MotionMode, Strength);
         long elapsed = Stopwatch.GetTimestamp() - started;
         pressure = Math.Max(0, Math.Min(16, pressure + (elapsed > Stopwatch.Frequency * 7 / 1000 ? 2 : -1)));
         if (pressure >= 12) minimumFrame = 12;

@@ -680,7 +680,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 blocks.Add(Heading("浮窗", "調整快捷鍵　" + overlay.Shortcuts.Describe(ShortcutMap.Edit)));
                 blocks.Add(LockCard());
                 var window = new Card();
-                window.AddRow(new Row("遊戲專屬設定", "依執行檔名稱切換位置、尺寸、字級與文字透明度", new ButtonPair(
+                window.AddRow(new Row("遊戲專屬設定", "依遊戲切換位置、字型、背景、動畫與更新率", new ButtonPair(
                     new FlatButton("儲存", false, delegate { overlay.ManageProfile(this, false); }),
                     new FlatButton("移除", false, delegate { overlay.ManageProfile(this, true); }))));
                 window.AddRow(new Row("顯示浮窗", overlay.Shortcuts.Describe(1), new ToggleSwitch(overlay.Visible, on =>
@@ -746,7 +746,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
         bool lockResult = "鎖定字幕編輯".Contains(query) || "遊戲模式".Contains(query);
-        bool themeResult = SpacingLabels.Any(x => x.Contains(query)) || DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
+        bool themeResult = MotionLabels.Any(x => x.Contains(query)) || SpacingLabels.Any(x => x.Contains(query)) || DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
         bool shortcutResult = "快捷鍵".Contains(query);
         var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !themeResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
         if (found.Count > 0) blocks.Add(SettingsCard(found));
@@ -864,8 +864,49 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private static readonly string[] DisplayNames = { "拼音大小", "拼音顏色", "拼音不透明度",
         "譯文大小", "譯文顏色", "譯文不透明度", "切換動畫", "間奏倒數", "拼音同步高亮" };
 
+    private static readonly string[] MotionLabels = { "換行動畫", "動畫強度", "更新率上限" };
+
     private void AddPresentation(Card card, string query)
     {
+        for (int i = 0; i < 2; i++)
+        {
+            bool mode = i == 0;
+            if (!MotionLabels[i].Contains(query)) continue;
+            var names = mode ? new[] { "平滑", "淡化", "聚焦", "彈性" } : new[] { "輕", "標準", "強" };
+            card.AddRow(new Row(MotionLabels[i], null, new Segmented(names, mode ? overlay.Motion : overlay.Intensity, choice =>
+            {
+                if (choice == (mode ? overlay.Motion : overlay.Intensity)) return choice;
+                RememberAppearance();
+                if (mode) overlay.Motion = choice;
+                else overlay.Intensity = choice;
+                overlay.RefreshPresentation();
+                return choice;
+            })));
+        }
+        if (MotionLabels[2].Contains(query))
+        {
+            var rates = Overlay.Limits.Select(n => n == 0 ? "跟隨螢幕" : n + " FPS").ToArray();
+            card.AddRow(new Row(MotionLabels[2], "點選切換浮窗更新率", new FlatButton(rates[overlay.FrameLimit], false, delegate
+            {
+                var menu = new ContextMenuStrip();
+                for (int i = 0; i < rates.Length; i++)
+                {
+                    int index = i;
+                    var item = new ToolStripMenuItem(rates[i]) { Checked = i == overlay.FrameLimit };
+                    item.Click += delegate
+                    {
+                        if (overlay.FrameLimit == index) return;
+                        RememberAppearance();
+                        overlay.FrameLimit = index;
+                        overlay.RefreshPresentation();
+                        ShowCategory(0);
+                    };
+                    menu.Items.Add(item);
+                }
+                menu.Closed += delegate { BeginInvoke(new Action(menu.Dispose)); };
+                menu.Show(Cursor.Position);
+            })));
+        }
         string[] sizes = { "65%", "78%", "92%" };
         string[] colors = { "跟隨原文", "淺藍", "暖黃", "淡粉" };
         string[] alpha = { "87%", "69%", "50%" };
@@ -930,6 +971,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     {
         var selected = menu.Appearance.Items.SelectMany(item => item.DropDownItems.OfType<ToolStripMenuItem>())
             .Where(choice => choice.Checked).ToArray();
+        int motion = overlay.Motion, strength = overlay.Intensity, cap = overlay.FrameLimit;
         var spacing = (int[])lyrics.Spacing.Clone();
         var presentation = (int[])lyrics.Presentation.Clone();
         var text = overlay.CustomText;
@@ -938,6 +980,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         int theme = UiTheme.Rgb, opacity = UiTheme.Opacity, blurLevel = UiTheme.Blur;
         return delegate
         {
+            overlay.Motion = motion;
+            overlay.Intensity = strength;
+            overlay.FrameLimit = cap;
             spacing.CopyTo(lyrics.Spacing, 0);
             presentation.CopyTo(lyrics.Presentation, 0);
             UiTheme.Rgb = theme;
@@ -1133,6 +1178,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string detail = lyrics.HasTrack ? lyrics.Status + (lyrics.HasLyrics ? " · " + lyrics.Lines.Count(l => l.Text.Length > 0) +
             " 句，" + lyrics.Lines.Count(l => l.Words != null) + " 句逐字，" + lyrics.Lines.Count(l => l.Chinese != null) + " 句譯文" : "") : "播放歌曲後可以調整這首歌";
         card.AddRow(new Row(title, detail, new FlatButton("換一個歌詞版本", false, delegate { overlay.NextLyricVersion(); ShowCategory(1); })));
+        card.AddRow(new Row("歌詞工具", "比較來源，或調整時間、原文、翻譯和拼音", new ButtonPair(
+            new FlatButton("比較版本", false, delegate { lyrics.CompareVersions(this); ShowCategory(1); }),
+            new FlatButton("逐句校正", false, delegate { lyrics.EditCues(this); ShowCategory(1); }))));
         var songKey = lyrics.TrackKey;
         var visibleLines = lyrics.Lines;
         card.AddRow(new Row("保留這版歌詞", "只存在本機，清除快取後仍保留", new FlatButton("永久保留", false, delegate
