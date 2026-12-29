@@ -61,7 +61,7 @@ internal sealed class DesktopUpdates : IDisposable
     // Shown once by the new version after a verified one-click update.
     internal void AnnounceUpdate()
     {
-        Notice("更新完成", "已更新到 v" + OverlayRelease.CurrentVersion + "，字幕位置、設定和匯入的歌詞都保留著。");
+        Notice("更新完成", "已更新到 v" + OverlayRelease.DisplayVersion + "，字幕位置、設定和匯入的歌詞都保留著。");
     }
 
     internal async void Start(bool rolledBack)
@@ -386,7 +386,7 @@ internal sealed class UpdateDialog : Form
 
     internal UpdateDialog(OverlayRelease release, bool checkOnly = false)
     {
-        string current = "v" + OverlayRelease.CurrentVersion;
+        string current = "v" + OverlayRelease.DisplayVersion;
         Text = checkOnly ? "檢查更新" : release == null ? "關於 Spotify 歌詞浮窗" : "Spotify 歌詞浮窗 · 軟體更新";
         Font = new Font("Microsoft JhengHei UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;

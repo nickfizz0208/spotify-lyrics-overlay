@@ -1,5 +1,6 @@
 [CmdletBinding()]
 param(
+    [switch]$Preview,
     [switch]$BlurLab,
     [switch]$Test,
     [switch]$Package,
@@ -157,6 +158,25 @@ using System.Reflection;
         if (-not $Test) {
             & $compiler $options /target:exe /out:dist\OverlayUpdateTests.exe $references $testRefs $sources $icon /main:OverlayUpdateTests $testSources
             if ($LASTEXITCODE) { throw "Update test compilation failed: $LASTEXITCODE." }
+        }
+    }
+
+    if ($Preview -or $env:GITHUB_EVENT_NAME -eq 'pull_request') {
+        $previewInfo = 'dist\PreviewInfo.cs'
+        $previewExe = 'dist\preview\SpotifyLyricsOverlay.exe'
+        New-Item -ItemType Directory -Force -Path 'dist\preview' | Out-Null
+        (Get-Content -Raw -LiteralPath $assemblyInfo).Replace('AssemblyInformationalVersion("' + $version + '")',
+            'AssemblyInformationalVersion("' + $version + '-preview")') |
+            Set-Content -LiteralPath $previewInfo -Encoding UTF8
+        $previewSources = $sources | Where-Object { $_ -ne $assemblyInfo }
+        & $compiler $options /target:winexe "/out:$previewExe" $references $icon $previewSources $previewInfo
+        if ($LASTEXITCODE) { throw "Preview compilation failed: $LASTEXITCODE." }
+        if ((Get-Item $previewExe).VersionInfo.ProductVersion -cne "$version-preview") { throw 'Missing preview identity.' }
+        if ($Test) {
+            & $compiler $options /target:exe /out:dist\PreviewFixture.exe $references $fixture $previewInfo
+            if ($LASTEXITCODE) { throw 'Preview fixture compilation failed.' }
+            & $testExe --check-preview $previewExe $exe dist\PreviewFixture.exe
+            if ($LASTEXITCODE) { throw 'Preview upgrade validation failed.' }
         }
     }
 

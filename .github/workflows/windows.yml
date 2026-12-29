@@ -56,7 +56,15 @@ jobs:
         if: steps.notes.outputs.publish_version != ''
         shell: powershell
         run: .\dist\OverlayUpdateTests.exe --check-network
+      - name: 測試版單層下載
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: SpotifyLyricsOverlay-preview-win-x64
+          path: dist/preview/SpotifyLyricsOverlay.exe
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name != 'pull_request'
         with:
           name: windows-release-files
           path: |

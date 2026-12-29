@@ -715,7 +715,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             default:
                 blocks.Add(Heading("關於與更新", "版本資訊、檢查更新和使用說明。"));
                 var about = new Card();
-                about.AddRow(new Row("Spotify 歌詞浮窗", "目前版本 v" + OverlayRelease.CurrentVersion,
+                about.AddRow(new Row("Spotify 歌詞浮窗", "目前版本 v" + OverlayRelease.DisplayVersion,
                     new FlatButton(menu.UpdateAction.Text.StartsWith("立即更新") ? menu.UpdateAction.Text.Trim() : "檢查更新", true,
                         delegate { menu.UpdateAction.PerformClick(); })));
                 about.AddRow(new Row("發布頁", "所有版本與更新內容", new FlatButton("開啟 GitHub", false, delegate

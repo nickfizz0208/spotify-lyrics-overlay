@@ -272,7 +272,7 @@ internal static class UpdateWorker
         int pid;
         if (args.Length != 5 || !ValidId(args[1]) || !int.TryParse(args[2], out pid) || pid <= 0) return 1;
         Version version = OverlayRelease.ParseVersion(args[3]);
-        if (version == null || version <= OverlayRelease.CurrentVersion || args[4].Length != 64) return 1;
+        if (!OverlayRelease.CanUpgrade(version, OverlayRelease.CurrentVersion, OverlayRelease.IsPreview) || args[4].Length != 64) return 1;
 
         string stage = Path.GetDirectoryName(Executable);
         string targetDirectory = Path.GetDirectoryName(stage);
@@ -293,7 +293,7 @@ internal static class UpdateWorker
                     if (!string.Equals(Path.GetDirectoryName(target), targetDirectory, StringComparison.OrdinalIgnoreCase))
                         return 1;
                     EnsureRegular(target);
-                    OverlayRelease.VerifyExecutable(target, OverlayRelease.CurrentVersion);
+                    OverlayRelease.VerifyExecutable(target, OverlayRelease.CurrentVersion, OverlayRelease.IsPreview);
                     OverlayRelease.VerifyDigest(OverlayRelease.HashFile(Executable), OverlayRelease.HashFile(target));
 
                     string candidate = Path.Combine(stage, NewName);

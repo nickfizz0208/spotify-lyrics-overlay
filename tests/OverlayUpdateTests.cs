@@ -1790,6 +1790,22 @@ zh|王心凌|月光|245".Split('\n');
         if (args.Length == 1 && args[0] == "--measure-languages") return MeasureLiveCatalog(false, true);
         if (args.Length == 1 && args[0] == "--measure-auto") return MeasureLiveCatalog(false);
         if (args.Length == 1 && args[0] == "--check-catalog") return CheckLiveCatalog();
+        if (args.Length == 4 && args[0] == "--check-preview")
+        {
+            var version = OverlayRelease.CurrentVersion;
+            OverlayRelease.VerifyExecutable(args[1], version, true);
+            Reject<InvalidDataException>(() => OverlayRelease.VerifyExecutable(args[1], version), "never install preview as stable");
+            var type = System.Reflection.Assembly.LoadFile(Path.GetFullPath(args[1])).GetType("OverlayRelease", true);
+            var parse = type.GetMethod("ParseReleaseRedirect", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            string path = "/" + OverlayRelease.Repository + "/releases/tag/v";
+            Assert(parse.Invoke(null, new object[] { path + version, version }) != null &&
+                parse.Invoke(null, new object[] { path + "0.0.0", version }) == null &&
+                OverlayRelease.ParseReleaseRedirect(path + version, version) == null, "only preview accepts same-version stable update");
+            string temp = Path.Combine(Path.GetTempPath(), "overlay-preview-" + Guid.NewGuid().ToString("N"));
+            try { CheckProcessTransaction(temp, Path.GetFullPath(args[3]), Path.GetFullPath(args[2]), true); }
+            finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
+            return 0;
+        }
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-lyrics")
         {

@@ -46,14 +46,32 @@ internal sealed class OverlayRelease
         return version;
     }
 
-    internal static Version CurrentVersion
+    private const string PreviewSuffix = "-preview";
+    private static string BuildLabel
     {
         get
         {
             var info = (AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(
                 typeof(OverlayRelease).Assembly, typeof(AssemblyInformationalVersionAttribute));
-            return info == null ? null : ParseVersion(info.InformationalVersion);
+            return info == null ? "" : info.InformationalVersion;
         }
+    }
+
+    internal static bool IsPreview { get { return BuildLabel.EndsWith(PreviewSuffix, StringComparison.Ordinal); } }
+    internal static Version CurrentVersion
+    {
+        get
+        {
+            string label = BuildLabel;
+            return ParseVersion(IsPreview ? label.Substring(0, label.Length - PreviewSuffix.Length) : label);
+        }
+    }
+
+    internal static string DisplayVersion { get { return CurrentVersion + (IsPreview ? " 測試版" : ""); } }
+
+    internal static bool CanUpgrade(Version latest, Version current, bool preview)
+    {
+        return latest != null && current != null && (latest > current || (preview && latest == current));
     }
 
     internal static OverlayRelease Check()
@@ -116,7 +134,7 @@ internal sealed class OverlayRelease
 
         Version latest = ParseVersion(target.AbsolutePath.Substring(prefix.Length));
         if (latest == null) throw new InvalidDataException("GitHub 發布頁的版本格式不符。");
-        if (current == null || latest <= current) return null;
+        if (!CanUpgrade(latest, current, IsPreview)) return null;
         return new OverlayRelease(latest, "詳細更新內容請見 GitHub 發布頁。", null, null, 0, 0);
     }
 
@@ -128,7 +146,7 @@ internal sealed class OverlayRelease
             return null;
         string tag = Value(data, "tag_name") as string;
         Version latest = tag != null && tag.StartsWith("v", StringComparison.Ordinal) ? ParseVersion(tag.Substring(1)) : null;
-        if (latest == null || current == null || latest <= current) return null;
+        if (!CanUpgrade(latest, current, IsPreview)) return null;
 
         var assets = Value(data, "assets") as object[];
         var zip = FindAsset(assets, tag, ArchiveName, ArchiveLimit);
@@ -287,11 +305,11 @@ internal sealed class OverlayRelease
         }
     }
 
-    internal static void VerifyExecutable(string path, Version version)
+    internal static void VerifyExecutable(string path, Version version, bool installedPreview = false)
     {
         FileVersionInfo details = FileVersionInfo.GetVersionInfo(path);
         var wanted = new Version(version.Major, version.Minor, version.Build, 0);
-        if (ParseVersion(details.ProductVersion) != version ||
+        if (details.ProductVersion != version + (installedPreview ? PreviewSuffix : "") ||
             new Version(details.FileMajorPart, details.FileMinorPart, details.FileBuildPart, details.FilePrivatePart) != wanted ||
             AssemblyName.GetAssemblyName(path).Version != wanted)
             throw new InvalidDataException("下載檔案內的版本與 GitHub 發布版本不符。");
