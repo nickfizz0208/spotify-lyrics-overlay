@@ -664,6 +664,11 @@ internal static partial class OverlayUpdateTests
             JapaneseAnalyzer.Read("空を飛んだ") == "sora o tonda", "IPADIC inflection and particle costs");
         Assert(Romanization.ConvertLine("手紙を書いた Love", true) == "tegami o kaita Love",
             "keep Latin fragments between Japanese phrases");
+        Assert(Romanization.ConvertLine("一人行く", true).Replace(" ", "") == "hitoriiku",
+            "one person before motion verb");
+        Assert(Romanization.Review("青い空", "a o i so ra", "aoi sora") == "aoi sora" &&
+            Romanization.Review("사랑해요", "sa rang hae yo", "saranghaeyo") == "saranghaeyo",
+            "repair syllable spacing only with identical pronunciation");
         Assert(Romanization.Review("今日", "kyō", "kyou") == "kyō" &&
             Romanization.Review("明日は", "wrong cue", "ashita wa") == "ashita wa" &&
             Romanization.Review("未知", "HTTPS://invalid", null) == null, "reading confidence and invalid cache entries");

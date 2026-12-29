@@ -289,6 +289,9 @@ internal static partial class OverlayUpdateTests
             "[00:02]Composed by : C/\"hitman\" bang\n[00:03]Produced by : 13\n[00:04](SCORE(13)/Megatone(13))\n" +
             "[00:10](Hey, hey) here we go\n[00:20]作曲 : this is sung\n[01:00]Last line\n[01:05]Mixed by : X\n" +
             "[01:06](Y/Z)\n[01:07]作词：某人\n[01:10]");
+        var localizedHeader = SyncedLyrics.Parse("[00:00]르세라핌 - Perfect Night\n[00:04]First cue");
+        Assert(SyncedLyrics.StripCredits(localizedHeader, track).Single().Text == "First cue",
+            "localized artist with exact title is a header");
         var cleaned = SyncedLyrics.StripCredits(credits, track);
         Assert(cleaned[0].Text == "(Hey, hey) here we go" && cleaned.Any(x => x.Text == "作曲 : this is sung") &&
             cleaned[cleaned.Count - 2].Text == "Last line" && cleaned.Last().Text == "",

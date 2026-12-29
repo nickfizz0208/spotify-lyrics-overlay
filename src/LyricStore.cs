@@ -269,7 +269,12 @@ internal sealed partial class SyncedLyrics
     {
         variant = 0;
         lock (skipDisk) if (skipDisk.Contains(track.Key)) return null;
-        return ReadLyricsFile(CachePath(track), false, out variant);
+        var rows = ReadLyricsFile(CachePath(track), false, out variant);
+        // Older caches may include a localized artist/title header. Never
+        // reprocess user corrections or imported files.
+        if (rows != null && rows.Count > 1 && IsTitleHeader(rows[0].Text, track))
+            rows = StripCredits(rows, track);
+        return rows;
     }
 
     // An explicitly saved correction is local data. It is never pruned, refreshed

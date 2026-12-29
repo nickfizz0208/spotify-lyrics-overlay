@@ -221,6 +221,8 @@ internal static class Romanization
 
     private static readonly string[] ClockDigits = { "", "いち", "に", "さん", "よ", "ご", "ろく", "しち", "はち", "く" };
 
+    private const string AloneBeforeVerb = "(?<![十百千万第])一人(?=行[くきっか]|歩[くきい]|眠[るりっ])";
+
     private static int CalendarNumber(string value)
     {
         int number;
@@ -237,6 +239,8 @@ internal static class Romanization
         const string standard = "誰張動蟻飛満風確夢掻飲見進師";
         for (int i = 0; i < variants.Length; i++)
             if (text.IndexOf(variants[i]) >= 0) text = text.Replace(variants[i], standard[i]);
+        // In this verb context 一人 means alone, not the head count ichinin.
+        text = Regex.Replace(text, AloneBeforeVerb, "ひとり");
         // Explicit ruby takes precedence for names and nonstandard sung readings.
         text = Regex.Replace(text, @"[|｜]?[一-鿿々]{1,12}《([ぁ-ゖァ-ヺー]{1,32})》", "$1");
         // Protect irregular dates from reanalysis as particles (e.g. hatsuka).
@@ -527,11 +531,25 @@ internal static class Romanization
         string original = CorrectReading(text, supplied);
         string a = ComparisonKey(original);
         string b = ComparisonKey(local);
-        if (a == b) return original;
+        if (a == b)
+        {
+            // Some catalogs separate every mora. Change only spacing when all
+            // letters agree, retaining macrons and intentional punctuation.
+            if (Regex.IsMatch(original, @"^[A-Za-z ]+$") && Regex.IsMatch(local, @"^[A-Za-z ]+$") &&
+                Regex.IsMatch(text, "[ぁ-ヺ가-힣一-鿿]") && !Regex.IsMatch(text, "[A-Za-z]"))
+            {
+                var parts = original.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                int words = local.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Length;
+                if (parts.Length >= 4 && parts.Length >= 2 * words &&
+                    parts.Count(p => p.Length <= 3) * 4 >= 3 * parts.Length) return local;
+            }
+            return original;
+        }
         // Reject truncated/foreign rows. For ambiguous kanji retain plausible
         // artistic readings unless the surrounding grammar fixes the reading.
         if (a.Length * 2 < b.Length || b.Length * 2 < a.Length || !Han(text) ||
-            Context(text) != text || ConfirmedReading(text, local))
+            Context(text) != text || Regex.IsMatch(text, AloneBeforeVerb) ||
+            ConfirmedReading(text, local))
             return local;
         // Retain an alternative name unless two local analyses agree.
         string independent = OfflineJapanese(text);
