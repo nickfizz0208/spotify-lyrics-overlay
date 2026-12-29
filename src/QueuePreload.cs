@@ -92,7 +92,14 @@ internal sealed partial class SyncedLyrics
     private bool checkingQueue;
     private DateTime nextQueueRead, preloadExpiry;
     private string preloadOwner, preloadMode;
-    private Track candidate;
+    private Track candidate, following;
+    private SyncedLyrics backup;
+
+    internal string QueueStatus
+    {
+        get { return candidate == null ? "未預載" : (prepared == null ? (warmup == null ? "待確認" : "準備中") : "第 1 首就緒") +
+            (backup != null && backup.prepared != null ? " · 第 2 首就緒" : ""); }
+    }
     private List<Line> prepared, firstReady;
     private CancellationTokenSource warmup;
 
@@ -103,6 +110,7 @@ internal sealed partial class SyncedLyrics
 
     private void CancelWarmup()
     {
+        if (backup != null) backup.CancelWarmup();
         var old = warmup;
         warmup = null;
         if (old != null) old.Cancel();
@@ -111,7 +119,8 @@ internal sealed partial class SyncedLyrics
     private void DropPreload()
     {
         CancelWarmup();
-        candidate = null;
+        candidate = following = null;
+        backup = null;
         prepared = firstReady = null;
         preloadOwner = null;
         nextQueueRead = DateTime.MinValue;
@@ -120,10 +129,26 @@ internal sealed partial class SyncedLyrics
     private List<Line> TakePreload(Track track, out bool partial)
     {
         partial = false;
+        if (backup != null && SameQueueSong(backup.candidate, track) && preloadMode == QueueMode() &&
+            !SameQueueSong(candidate, track))
+        {
+            var skipped = backup.TakePreload(track, out partial);
+            if (skipped != null) DropPreload();
+            return skipped;
+        }
         if (candidate == null || preloadOwner == track.Key || !SameQueueSong(candidate, track) || track.Length <= 0) return null;
         var rows = ChoosePrepared(prepared, firstReady, track.Length, out partial);
         bool valid = DateTime.UtcNow < preloadExpiry && preloadMode == QueueMode();
+        var ready = backup;
         DropPreload();
+        if (valid && ready != null && ready.prepared != null && ready.preloadExpiry > DateTime.UtcNow)
+        {
+            candidate = ready.candidate;
+            prepared = ready.prepared;
+            preloadMode = ready.preloadMode;
+            preloadExpiry = ready.preloadExpiry;
+            preloadOwner = track.Key;
+        }
         return valid ? rows : null;
     }
 
@@ -147,7 +172,15 @@ internal sealed partial class SyncedLyrics
         nextQueueRead = DateTime.UtcNow.AddSeconds(6);
         try
         {
-            var next = await Task.Run(() => SpotifyQueueApi.Read(current) ?? ReadQueue(current));
+            Track second = null;
+            var next = await Task.Run(() =>
+            {
+                var first = SpotifyQueueApi.Read(current, song => second = song);
+                if (first != null) return first;
+                first = ReadQueue(current);
+                if (first != null && snapshotIndex + 2 < snapshot.Count) second = snapshot[snapshotIndex + 2];
+                return first;
+            });
             if (stopped || activeTrack != current.Key || lookup != null) return;
             if (next == null || SameQueueSong(next, current))
             {
@@ -156,16 +189,39 @@ internal sealed partial class SyncedLyrics
                 return;
             }
             if (preloadOwner == current.Key && SameQueueSong(candidate, next) &&
-                preloadMode == QueueMode() && DateTime.UtcNow < preloadExpiry) return;
-            StartWarmup(current, next);
+                preloadMode == QueueMode() && DateTime.UtcNow < preloadExpiry)
+            {
+                if ((second == null && following == null) || SameQueueSong(following, second)) return;
+                if (backup != null) backup.CancelWarmup();
+                backup = null;
+                following = second;
+                if (warmup == null) await WarmSecond(current, next);
+                return;
+            }
+            await WarmPair(current, next, second);
         }
         catch (Exception error) { Debug.WriteLine(error.GetType().Name); }
         finally { checkingQueue = false; }
     }
 
-    private async void StartWarmup(Track current, Track next)
+    internal async Task WarmPair(Track current, Track next, Track second)
     {
-        await WarmQueue(current, next);
+        var first = WarmQueue(current, next);
+        following = second;
+        await first;
+        await WarmSecond(current, next);
+    }
+
+    private async Task WarmSecond(Track current, Track next)
+    {
+        // Sequential, one speculative request group at a time. Keep each slot's
+        // cancellation, early preview and translation callbacks independent.
+        if (stopped || candidate != next || preloadOwner != current.Key || following == null ||
+            backup != null || SameQueueSong(next, following) || SameQueueSong(current, following) ||
+            preloadMode != QueueMode() || lookup != null || DateTime.UtcNow < BlockedUntil(Provider)) return;
+        backup = new SyncedLyrics(download, readLocal) { Provider = Provider, Translation = Translation,
+            Romanize = Romanize, Karaoke = Karaoke, SourceOrder = SourceOrder, UseDisk = UseDisk };
+        await backup.WarmQueue(current, following);
     }
 
     internal async Task WarmQueue(Track current, Track next)

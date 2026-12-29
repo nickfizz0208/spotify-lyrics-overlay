@@ -358,7 +358,9 @@ internal static partial class OverlayUpdateTests
             { "artists", new object[] { new Dictionary<string,object> { { "name", "Artist" } } } } };
         var queueReply = new Dictionary<string,object> { { "currently_playing", apiSong("Before") },
             { "queue", new object[] { apiSong("Queued"), apiSong("Replacement") } } };
-        var nextSong = SyncedLyrics.SpotifyQueueApi.ParseQueue(queueReply, before);
+        SyncedLyrics.Track secondSong = null;
+        var nextSong = SyncedLyrics.SpotifyQueueApi.ParseQueue(queueReply, before, x => secondSong = x);
+        Assert(secondSong.Title == "Replacement", "read second consecutive Spotify queue item");
         Assert(nextSong != null && nextSong.Title == "Queued" && nextSong.Length == 180 &&
             SyncedLyrics.SpotifyQueueApi.ParseQueue(queueReply, queued) == null, "Spotify API queue matches the current player");
         queueReply["queue"] = new object[] { null, apiSong("Replacement") };
@@ -382,6 +384,10 @@ internal static partial class OverlayUpdateTests
         await preload.WarmQueue(before, replacement);
         await preload.ApplyTrack(replacement);
         Assert(preload.Lines[0].Text == replacement.Title && requests == 2, "queue replacement consumed without new request");
+        await preload.WarmPair(before, queued, replacement);
+        Assert(preload.QueueStatus.Contains("第 2 首就緒"), "second slot ready");
+        await preload.ApplyTrack(queued);
+        Assert(preload.QueueStatus.Contains("第 1 首就緒"), "promote second slot on skip");
         var other = Sample("Queued", 0, DateTimeOffset.UtcNow);
         other.Artist = "Different";
         Assert(!SyncedLyrics.SameQueueSong(queued, other), "reject another artist with identical title");
