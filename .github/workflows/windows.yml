@@ -63,6 +63,21 @@ jobs:
           name: SpotifyLyricsOverlay-preview-win-x64
           path: dist/preview/SpotifyLyricsOverlay.exe
           if-no-files-found: error
+      - name: 下載測試版驗證解壓後的檔案
+        if: github.event_name == 'pull_request'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: SpotifyLyricsOverlay-preview-win-x64
+          path: dist/preview-check
+      - name: 核對單一 EXE 與 SHA-256
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -Force dist/preview-check)
+          if ($files.Count -ne 1 -or $files[0].Name -cne 'SpotifyLyricsOverlay.exe' -or
+              (Get-FileHash $files[0].FullName).Hash -ne (Get-FileHash dist/preview/SpotifyLyricsOverlay.exe).Hash) {
+            throw 'Expected exactly one matching preview executable.'
+          }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: github.event_name != 'pull_request'
         with:

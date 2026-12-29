@@ -186,9 +186,17 @@ internal static class UpdateWorker
         catch (UnauthorizedAccessException) { return false; }
     }
 
+    // Values 0..100 describe transfer progress. Installation starts after validation.
+    internal const int Installing = 101;
+    internal const int Restarting = 102;
+
     internal static void Begin(OverlayRelease release, Action<int> progress)
     {
-        Begin(release.Version, folder => release.Prepare(folder, progress), Start);
+        Begin(release.Version, folder => release.Prepare(folder, progress), (helper, args) =>
+        {
+            if (progress != null) progress(Installing);
+            return Start(helper, args);
+        });
     }
 
     internal static void Begin(Version version, Func<string, string> prepare, Func<string, string, Process> launch)

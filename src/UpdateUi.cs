@@ -132,7 +132,7 @@ internal sealed class DesktopUpdates : IDisposable
                 if (release == null)
                 {
                     SetPending(null);
-                    checkDialog.ShowCheckResult("目前已是最新正式版本。");
+                    checkDialog.ShowCheckResult(OverlayRelease.IsPreview ? "目前沒有可升級的正式版本。" : "目前已是最新正式版本。");
                 }
                 else
                 {
@@ -219,8 +219,6 @@ internal sealed class DesktopUpdates : IDisposable
             menu.UpdateAction.ToolTipText = "查看更新進度";
             try
             {
-                Notice("Spotify 歌詞浮窗 更新", "正在下載版本 " + release.Version +
-                    "。準備完成後，歌詞浮窗將自動重新啟動。");
                 var latest = await Task.Run(findRelease);
                 if (disposed) return;
                 if (latest == null || latest.Version < release.Version)
@@ -233,14 +231,27 @@ internal sealed class DesktopUpdates : IDisposable
                     ShowDialog(latest);
                     return;
                 }
+                Notice("Spotify 歌詞浮窗 更新", "正在下載版本 " + release.Version +
+                    "。準備完成後，歌詞浮窗將自動重新啟動。");
+                window.SetProgress(0);
+                menu.UpdateAction.Text = UpdateDialog.ProgressText(0);
                 var progress = new Progress<int>(delegate(int percent)
                 {
                     if (!applying || disposed) return;
                     window.SetProgress(percent);
-                    menu.UpdateAction.Text = percent < 100 ? "下載中  " + percent + "%" : "正在驗證更新…";
+                    menu.UpdateAction.Text = UpdateDialog.ProgressText(percent);
                 });
                 await Task.Run(delegate { install(latest, ((IProgress<int>)progress).Report); });
                 if (disposed) return;
+                // The worker now waits for our exit. Notification failure must not strand it.
+                try
+                {
+                    window.SetProgress(UpdateWorker.Restarting);
+                    menu.UpdateAction.Text = UpdateDialog.ProgressText(UpdateWorker.Restarting);
+                    Notice("Spotify 歌詞浮窗 更新", "正在安裝 " + latest.Tag + "，浮窗即將重新啟動。");
+                }
+                catch (Win32Exception) { }
+                catch (InvalidOperationException) { }
                 applying = false;
                 window.Finish();
                 exit();
@@ -510,14 +521,21 @@ internal sealed class UpdateDialog : Form
         apply.Enabled = later.Enabled = skip.Enabled = false;
         progress.Value = 0;
         progress.Visible = true;
-        status.Text = "正在準備下載…";
+        status.Text = "正在確認最新版本…";
+    }
+
+    internal static string ProgressText(int stage)
+    {
+        if (stage == UpdateWorker.Restarting) return "即將重新啟動…";
+        if (stage == UpdateWorker.Installing) return "正在準備安裝…";
+        return stage == 100 ? "正在驗證更新…" : "下載中  " + stage + "%";
     }
 
     internal void SetProgress(int percent)
     {
         if (!busy || IsDisposed) return;
-        progress.Value = percent;
-        status.Text = percent < 100 ? "下載中  " + percent + "%" : "正在驗證套件並準備重新啟動…";
+        progress.Value = Math.Min(percent, 100);
+        status.Text = ProgressText(percent);
     }
 
     internal void ShowFailure(string message)

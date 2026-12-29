@@ -940,7 +940,12 @@ internal static partial class OverlayUpdateTests
             using (var updates = new DesktopUpdates(tray, menu, () => exits++, () => release,
                 (version, progress) =>
                 {
-                    Interlocked.Increment(ref attempts);
+                    if (Interlocked.Increment(ref attempts) == 2)
+                    {
+                        progress(100);
+                        progress(UpdateWorker.Installing);
+                        return;
+                    }
                     progress(42);
                     if (!finish.Wait(5000)) throw new TimeoutException();
                     throw new IOException("test failure");
@@ -952,6 +957,7 @@ internal static partial class OverlayUpdateTests
                 try
                 {
                     install.PerformClick();
+                    for (int i = 0; i < 100 && notice.Length == 0; i++) await Task.Delay(20);
                     Assert(!dialog.Visible && updates.IsApplying && !menu.Quit.Enabled &&
                         notice.Contains("正在下載版本 65534.0.0") && notice.Contains("自動重新啟動"),
                         "confirmation hides the dialog and requests a native download notification");
@@ -968,6 +974,13 @@ internal static partial class OverlayUpdateTests
                 Assert(dialog.Visible && ContainsText(dialog, "test failure") && install.Text == "重新嘗試" && install.Enabled &&
                     menu.Quit.Enabled && menu.UpdateAction.Text.Contains(release.Tag) && exits == 0,
                     "show a failed background update and restore retry and exit controls");
+                var stages = new List<string>();
+                menu.UpdateAction.TextChanged += delegate { stages.Add(menu.UpdateAction.Text); };
+                install.PerformClick();
+                for (int i = 0; i < 100 && exits == 0; i++) await Task.Delay(20);
+                Assert(attempts == 2 && exits == 1 && stages.Contains("正在驗證更新…") &&
+                    stages.Contains("正在準備安裝…") && stages.Last() == "即將重新啟動…" &&
+                    notice.Contains("即將重新啟動"), "retry through verification, installation and restart");
             }
         });
     }
