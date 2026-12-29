@@ -142,6 +142,13 @@ internal sealed partial class SyncedLyrics
     {
         internal double Seconds, AutomaticOffset, RecordingLength;
         internal string Text, Chinese, Reading;
+        internal string Display { get { return display ?? Text; } }
+        private string display;
+        internal void PrepareDisplay(bool chinese)
+        {
+            display = chinese ? Traditional(Text) : null;
+            if (Chinese != null) Chinese = Traditional(Chinese);
+        }
         internal bool ReadingChecked;
         internal string ReviewedSource;
         internal int[] ReadingEnds;
@@ -722,6 +729,11 @@ internal sealed partial class SyncedLyrics
             string content = sample.ToString();
             lyricFont = ChooseFont(content);
             japaneseSong = ContainsKana(content) || JapaneseArtist(artist);
+            if (lyrics != null)
+            {
+                bool chinese = !japaneseSong && !Regex.IsMatch(content, "[가-힣]");
+                foreach (var row in lyrics) row.PrepareDisplay(chinese);
+            }
         }
         Lines = lyrics;
         index = nextIndex;
@@ -1179,26 +1191,26 @@ internal sealed partial class SyncedLyrics
             return RenderRows(size, new[] { new string('●', 4 - Countdown) + new string('○', Countdown - 1) },
                 textScale * 0.7f, false, lyricFont);
         }
-        if (index == Intro) return RenderRows(size, new[] { title, artist }, textScale, true, lyricFont);
+        if (index == Intro) return RenderRows(size, new[] { japaneseSong ? title : Traditional(title), japaneseSong ? artist : Traditional(artist) }, textScale, true, lyricFont);
 
         Line line = Lines[index];
         int center = RowCount / 2;
         var text = new string[RowCount];
         for (int i = 0; i < text.Length; i++) text[i] = "";
-        text[center] = line.Text;
+        text[center] = line.Display;
         // Neighbours appear only while each one stays on screen until the next starts,
         // so an instrumental break hides everything beyond it.
         for (int k = 1; k <= center; k++)
         {
             int previous = index - k;
             if (previous < 0 || VisibleUntil(Lines, previous, latestTrack.Length) < Lines[previous + 1].Seconds) break;
-            text[center - k] = Lines[previous].Text;
+            text[center - k] = Lines[previous].Display;
         }
         for (int k = 1; k <= center; k++)
         {
             int next = index + k;
             if (next >= Lines.Count || VisibleUntil(Lines, next - 1, latestTrack.Length) < Lines[next].Seconds) break;
-            text[center + k] = Lines[next].Text;
+            text[center + k] = Lines[next].Display;
         }
         // Without real word timing the sweep is only a guess, so it is optional.
         bool sweep = Karaoke && (line.Words != null || EstimateKaraoke);
@@ -1227,7 +1239,7 @@ internal sealed partial class SyncedLyrics
         {
             if (!HasPreviewLine) return "The tide is turning";
             return index + 1 < Lines.Count && VisibleUntil(Lines, index, latestTrack.Length) >= Lines[index + 1].Seconds
-                ? Lines[index + 1].Text : "";
+                ? Lines[index + 1].Display : "";
         }
     }
     internal Bitmap RenderMiniature(Size size, float scale)
@@ -1236,7 +1248,7 @@ internal sealed partial class SyncedLyrics
             return RenderRows(size, new[] { "Morning by the sea" }, scale, false, LatinFont,
                 Translation == OriginalOnly ? null : "海邊的清晨");
         Line line = Lines[index];
-        return RenderRows(size, new[] { line.Text }, scale, false, lyricFont, CurrentTranslation,
+        return RenderRows(size, new[] { line.Display }, scale, false, lyricFont, CurrentTranslation,
             Karaoke && (line.Words != null || EstimateKaraoke) ? line : null, CurrentReading);
     }
 
@@ -1464,7 +1476,7 @@ internal sealed partial class SyncedLyrics
                     if (active != null && !trim && active.Text.Length <= 1024 && bands.Count > 0)
                     {
                         double end = VisibleUntil(Lines, index, latestTrack.Length);
-                        int[] breaks = rows.Length > 1 ? RowBreaks(active.Text, rows) : null;
+                        int[] breaks = rows.Length > 1 ? RowBreaks(active.Display, rows) : null;
                         if (rows.Length == 1 || breaks != null)
                             KaraokeMask.Attach(frame, bands.ToArray(), breaks, active, end, measure, primary,
                                 LyricPosition(latestTrack, DateTimeOffset.UtcNow));

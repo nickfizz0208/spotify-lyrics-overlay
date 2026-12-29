@@ -79,7 +79,7 @@ internal sealed class KaraokeMask
             var final = line.Words[line.Words.Length - 1];
             end = final.End > final.Start ? final.End : final.Start + 1;
         }
-        float[] starts = RowStarts(line.Text, breaks, areas.Length, measure, font);
+        float[] starts = RowStarts(line.Display, breaks, areas.Length, measure, font);
         if (starts == null) return;
         var parts = line.Words ?? Estimate(line, end);
         var mask = new KaraokeMask(areas, starts, line, end, MeasureStops(line, end, measure, font, parts), parts);
@@ -216,14 +216,14 @@ internal sealed class KaraokeMask
         var stops = new float[parts.Length];
         using (var format = Typographic())
         {
-            float width = g.MeasureString(line.Text, font, PointF.Empty, format).Width;
+            float width = g.MeasureString(line.Display, font, PointF.Empty, format).Width;
             if (width <= 0) return null;
             for (int i = 0; i + 1 < parts.Length; i++)
             {
                 int length = parts[i].Until;
                 if (length <= 0 || length >= line.Text.Length || char.IsHighSurrogate(line.Text[length - 1]))
                     return null;
-                float x = g.MeasureString(line.Text.Substring(0, length), font, PointF.Empty, format).Width;
+                float x = g.MeasureString(line.Display.Substring(0, length), font, PointF.Empty, format).Width;
                 stops[i] = Math.Min(1, x / width);
                 if (i > 0 && stops[i] < stops[i - 1]) return null;
             }

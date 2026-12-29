@@ -67,12 +67,23 @@ internal sealed partial class SyncedLyrics
             result.ToString() : text;
     }
 
-    private static string Traditional(string text)
+    internal static string Traditional(string text)
     {
+        if (string.IsNullOrEmpty(text) || !ContainsHan(text)) return text;
         const int ChineseTaiwan = 0x0404, ToTraditional = 0x04000000;
         var result = new StringBuilder(text.Length * 2 + 1);
-        return LCMapString(ChineseTaiwan, ToTraditional, text, -1, result, result.Capacity) > 0 ?
-            result.ToString() : text;
+        if (LCMapString(ChineseTaiwan, ToTraditional, text, -1, result, result.Capacity) <= 0) return text;
+        // Windows maps single characters. Disambiguate common phrases while
+        // preserving UTF-16 positions for KRC/YRC highlighting.
+        string value = result.ToString().Replace("里面", "裡面").Replace("頭發", "頭髮")
+            .Replace("發型", "髮型").Replace("理發", "理髮").Replace("白發", "白髮")
+            .Replace("什么", "什麼").Replace("這么", "這麼").Replace("那么", "那麼")
+            .Replace("怎么", "怎麼").Replace("多么", "多麼").Replace("要么", "要麼")
+            .Replace("干淨", "乾淨").Replace("干杯", "乾杯").Replace("干嘛", "幹嘛")
+            .Replace("復制", "複製").Replace("重復", "重複").Replace("聯系", "聯繫");
+        value = Regex.Replace(value, "(?<=[這那哪心手夢夜家眼水海懷嘴房屋雨風歌城山])里(?![程數長民])", "裡");
+        value = Regex.Replace(value, "(?<=[以之最身背今往日午然從])后|(?<![皇太王])后(?=[來面退悔天方門])", "後");
+        return value.Length == text.Length ? value : text;
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]

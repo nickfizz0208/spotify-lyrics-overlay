@@ -8,7 +8,9 @@ using System.Text.RegularExpressions;
 internal sealed partial class SyncedLyrics
 {
     private static readonly Regex CreditLabel = new Regex(
-        @"^\s*[\(（\[]?\s*(?:作词|作詞|作曲|编曲|編曲|词|詞|曲|翻译|翻譯|原唱|演唱|歌手|制作人|製作人|制作|製作|" +
+        @"^\s*[\(（\[]?\s*(?:(?:作?[词詞]|作?曲|[編编]曲|[製制]作人?|混音|母[帶带]|[錄录]音|和[聲声])\s*[/|·-]?\s*" +
+        @"(?:lyrics?|words|lyricist|music|compose[dr]?|composers?|composition|arrange[dr]?|arrangement|produced?|producer|mixing|mastering|recording|backing vocals?)(?:\s+by)?|" +
+        @"作词|作詞|作曲|编曲|編曲|词|詞|曲|翻译|翻譯|原唱|演唱|歌手|制作人|製作人|制作|製作|" +
         @"监制|監製|混音|混音师|混音師|母带|母帶|录音|錄音|和声|和聲|吉他|贝斯|貝斯|鼓|键盘|鍵盤|弦乐|弦樂|" +
         @"出品|发行|發行|企划|企劃|统筹|統籌|OP|SP|ISRC|작사|작곡|편곡|프로듀서|" +
         @"lyrics?(?:\s+by)?|lyricist|composed\s+by|composers?|composition|arranged\s+by|arrangers?|arrangement|" +
@@ -141,7 +143,11 @@ internal sealed partial class SyncedLyrics
         if (artist.Length == 0) return false;
         if (line.StartsWith(title + artist, StringComparison.Ordinal) ||
             line.StartsWith(artist + title, StringComparison.Ordinal)) return true;
-        if (!Regex.IsMatch(text, @"\s[-–—]\s") || !line.Contains(title)) return false;
+        if (!Regex.IsMatch(text, @"\s[-–—]\s")) return false;
+        string plain = Compact(Simplified(Regex.Replace(text, @"[（(][A-Za-z0-9 &.,!?:-]{1,80}[）)]", "")));
+        string song = Compact(Simplified(track.Title)), singer = Compact(Simplified(track.Artist));
+        if (plain == song + singer || plain == singer + song) return true;
+        if (!line.Contains(title)) return false;
         string alias = LocalArtist(ArtistKey(track.Artist));
         if (string.IsNullOrEmpty(alias)) return false;
         string localized = Compact(alias);

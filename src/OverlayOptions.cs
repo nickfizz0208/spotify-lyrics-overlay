@@ -45,12 +45,12 @@ internal sealed partial class SyncedLyrics
             var save = new Button { Left = 385, Top = 102, Width = 90, Height = 32, Text = "儲存" };
             var reset = new Button { Left = 15, Top = 102, Width = 110, Height = 32, Text = "還原自動拼音" };
             dialog.Controls.AddRange(new Control[] { list, input, save, reset });
-            list.Items.AddRange(rows.Select(x => x.Text).ToArray());
+            list.Items.AddRange(rows.Select(x => x.Display).ToArray());
             list.SelectedIndexChanged += delegate {
                 var row = rows[list.SelectedIndex];
                 input.Text = song == activeTrack ? SavedReading(row.Text) ?? Romanization.CorrectReading(row.Text, row.Reading) : "";
             };
-            list.SelectedIndex = HasPreviewLine ? Math.Max(0, list.Items.IndexOf(Lines[index].Text)) : 0;
+            list.SelectedIndex = HasPreviewLine ? Math.Max(0, list.Items.IndexOf(Lines[index].Display)) : 0;
             EventHandler apply = delegate(object sender, EventArgs e) {
                 if (song != activeTrack) { MessageBox.Show(dialog, "歌曲已切換，請重新開啟。"); return; }
                 string name = CorrectionKey(rows[list.SelectedIndex].Text);

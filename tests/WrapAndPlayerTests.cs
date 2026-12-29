@@ -289,6 +289,13 @@ internal static partial class OverlayUpdateTests
             "[00:02]Composed by : C/\"hitman\" bang\n[00:03]Produced by : 13\n[00:04](SCORE(13)/Megatone(13))\n" +
             "[00:10](Hey, hey) here we go\n[00:20]作曲 : this is sung\n[01:00]Last line\n[01:05]Mixed by : X\n" +
             "[01:06](Y/Z)\n[01:07]作词：某人\n[01:10]");
+        var taiwan = new SyncedLyrics.Track { Title = "太陽與地球", Artist = "盧廣仲" };
+        var bilingual = SyncedLyrics.Parse("[00:00]太阳与地球 (Sun & Earth) - 卢广仲\n[00:06.18]词 Lyrics：A\n[00:12.37]曲 Compose：B\n[00:18.55]这里的头发\n[00:24.98]以后");
+        var taiwanRows = SyncedLyrics.StripCredits(bilingual, taiwan);
+        Assert(taiwanRows.Count == 2 && taiwanRows[0].Seconds == 18.55, "bilingual title and credit block keeps original first timestamp");
+        taiwanRows[0].PrepareDisplay(true);
+        Assert(taiwanRows[0].Display == "這裡的頭髮" && taiwanRows[0].Text == "这里的头发" &&
+            SyncedLyrics.Traditional("什么 以后 皇后 公里") == "什麼 以後 皇后 公里", "Taiwan text preserves original and timed offsets");
         var localizedHeader = SyncedLyrics.Parse("[00:00]르세라핌 - Perfect Night\n[00:04]First cue");
         Assert(SyncedLyrics.StripCredits(localizedHeader, track).Single().Text == "First cue",
             "localized artist with exact title is a header");

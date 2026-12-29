@@ -271,9 +271,8 @@ internal sealed partial class SyncedLyrics
         lock (skipDisk) if (skipDisk.Contains(track.Key)) return null;
         var rows = ReadLyricsFile(CachePath(track), false, out variant);
         // Older caches may include a localized artist/title header. Never
-        // reprocess user corrections or imported files.
-        if (rows != null && rows.Count > 1 && IsTitleHeader(rows[0].Text, track))
-            rows = StripCredits(rows, track);
+        // modify the cache file or the original import.
+        if (rows != null && rows.Count > 1) rows = StripCredits(rows, track);
         return rows;
     }
 
