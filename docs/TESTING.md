@@ -148,7 +148,7 @@ Windows 一般測試的 Slide 使用 480 × 220 浮窗來回切換相鄰兩句�
 
 ## CI 與發布後驗證
 
-[windows.yml](../.github/workflows/windows.yml) 的一般 `main` 推送執行建置、測試及打包，PR 另編譯公開更新測試工具。一般 CI 也會核對目前版本是否有對應的更新日誌。下載 `windows-release-files` 後，區分外層 CI 產物與內層正式格式 ZIP，核對內層 ZIP 的 SHA-256 及單一 EXE 結構。
+[windows.yml](../.github/workflows/windows.yml) 的一般 `main` 推送執行建置、測試及打包，PR 另編譯公開更新測試工具。一般 CI 也會核對目前版本是否有對應的更新日誌。PR 的 `SpotifyLyricsOverlay-preview-win-x64` 只含一個測試 EXE。CI 下載後會核對單層內容與 SHA-256，並用同版測試程序驗證升級。正式建置下載 `windows-release-files` 後，區分外層 CI 產物與內層正式格式 ZIP，核對內層 ZIP 的 SHA-256 及單一 EXE 結構。
 
 只有在需要驗證已公開版本、且具備適當授權及隔離環境時，才使用下列流程。`VERSION` 必須對應 GitHub 最新正式版。
 

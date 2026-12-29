@@ -19,7 +19,8 @@ internal sealed class DesktopUpdates : IDisposable
     private readonly Action<string, string> notify;
     private readonly Func<bool> isFullscreen;
     private readonly string trayText;
-    private readonly Timer poll = new Timer { Interval = 6 * 60 * 60 * 1000 };
+    internal const int PollInterval = 60 * 60 * 1000;
+    private readonly Timer poll = new Timer { Interval = PollInterval };
     private readonly Timer quiet = new Timer { Interval = 30000 };
     private readonly ToolStripMenuItem auto = new ToolStripMenuItem("自動檢查更新");
     private readonly ToolStripMenuItem startup = new ToolStripMenuItem("開機自動啟動");
@@ -61,7 +62,7 @@ internal sealed class DesktopUpdates : IDisposable
     // Shown once by the new version after a verified one-click update.
     internal void AnnounceUpdate()
     {
-        Notice("更新完成", "已更新到 v" + OverlayRelease.CurrentVersion + "，字幕位置、設定和匯入的歌詞都保留著。");
+        Notice("更新完成", "已更新到 v" + OverlayRelease.DisplayVersion + "，字幕位置、設定和匯入的歌詞都保留著。");
     }
 
     internal async void Start(bool rolledBack)
@@ -111,7 +112,10 @@ internal sealed class DesktopUpdates : IDisposable
         if (manual)
         {
             if (checkDialog == null || checkDialog.IsDisposed)
+            {
                 checkDialog = new UpdateDialog(null, true);
+                checkDialog.UpdateRequested += async delegate { await Check(true); };
+            }
             checkDialog.ShowChecking();
             if (!checkDialog.Visible) checkDialog.Show();
             checkDialog.Activate();
@@ -128,7 +132,7 @@ internal sealed class DesktopUpdates : IDisposable
                 if (release == null)
                 {
                     SetPending(null);
-                    checkDialog.ShowCheckResult("目前已是最新正式版本。");
+                    checkDialog.ShowCheckResult(OverlayRelease.IsPreview ? "目前沒有可升級的正式版本。" : "目前已是最新正式版本。");
                 }
                 else
                 {
@@ -145,7 +149,7 @@ internal sealed class DesktopUpdates : IDisposable
         }
         catch (Exception ex)
         {
-            if (!disposed && HasManualCheck) checkDialog.ShowCheckResult(Explain(ex));
+            if (!disposed && HasManualCheck) checkDialog.ShowCheckResult(Explain(ex), true);
         }
         finally { checking = false; }
     }
@@ -211,20 +215,43 @@ internal sealed class DesktopUpdates : IDisposable
             menu.Quit.Enabled = auto.Enabled = false;
             window.SetBusy();
             window.Hide();
-            menu.UpdateAction.Text = "正在準備下載…";
+            menu.UpdateAction.Text = "正在確認最新版本…";
             menu.UpdateAction.ToolTipText = "查看更新進度";
             try
             {
+                var latest = await Task.Run(findRelease);
+                if (disposed) return;
+                if (latest == null || latest.Version < release.Version)
+                    throw new IOException("無法確認原先的更新版本，請稍後重新檢查。");
+                if (latest.Version > release.Version)
+                {
+                    applying = false;
+                    menu.Quit.Enabled = auto.Enabled = true;
+                    window.Finish();
+                    ShowDialog(latest);
+                    return;
+                }
                 Notice("Spotify 歌詞浮窗 更新", "正在下載版本 " + release.Version +
                     "。準備完成後，歌詞浮窗將自動重新啟動。");
+                window.SetProgress(0);
+                menu.UpdateAction.Text = UpdateDialog.ProgressText(0);
                 var progress = new Progress<int>(delegate(int percent)
                 {
                     if (!applying || disposed) return;
                     window.SetProgress(percent);
-                    menu.UpdateAction.Text = percent < 100 ? "下載中  " + percent + "%" : "正在驗證更新…";
+                    menu.UpdateAction.Text = UpdateDialog.ProgressText(percent);
                 });
-                await Task.Run(delegate { install(release, ((IProgress<int>)progress).Report); });
+                await Task.Run(delegate { install(latest, ((IProgress<int>)progress).Report); });
                 if (disposed) return;
+                // The worker now waits for our exit. Notification failure must not strand it.
+                try
+                {
+                    window.SetProgress(UpdateWorker.Restarting);
+                    menu.UpdateAction.Text = UpdateDialog.ProgressText(UpdateWorker.Restarting);
+                    Notice("Spotify 歌詞浮窗 更新", "正在安裝 " + latest.Tag + "，浮窗即將重新啟動。");
+                }
+                catch (Win32Exception) { }
+                catch (InvalidOperationException) { }
                 applying = false;
                 window.Finish();
                 exit();
@@ -386,7 +413,7 @@ internal sealed class UpdateDialog : Form
 
     internal UpdateDialog(OverlayRelease release, bool checkOnly = false)
     {
-        string current = "v" + OverlayRelease.CurrentVersion;
+        string current = "v" + OverlayRelease.DisplayVersion;
         Text = checkOnly ? "檢查更新" : release == null ? "關於 Spotify 歌詞浮窗" : "Spotify 歌詞浮窗 · 軟體更新";
         Font = new Font("Microsoft JhengHei UI", 10);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -418,7 +445,13 @@ internal sealed class UpdateDialog : Form
             var close = MakeButton("關閉", false, 100);
             close.Anchor = AnchorStyles.Right;
             close.Click += delegate { Close(); };
-            grid.Controls.Add(close, 0, 4);
+            apply = MakeButton("重新檢查", true, 120);
+            apply.Name = "RetryCheck";
+            apply.Visible = false;
+            apply.Click += delegate { if (UpdateRequested != null) UpdateRequested(); };
+            var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
+            buttons.Controls.AddRange(new Control[] { close, apply });
+            grid.Controls.Add(buttons, 0, 4);
             grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
             CancelButton = close;
             return;
@@ -469,12 +502,14 @@ internal sealed class UpdateDialog : Form
     internal void ShowChecking()
     {
         WaitingForCheck = true;
+        apply.Visible = false;
         progress.Visible = true;
         status.Text = "正在檢查更新…";
     }
 
-    internal void ShowCheckResult(string message)
+    internal void ShowCheckResult(string message, bool retry = false)
     {
+        apply.Visible = retry;
         WaitingForCheck = false;
         progress.Visible = false;
         status.Text = message;
@@ -486,14 +521,21 @@ internal sealed class UpdateDialog : Form
         apply.Enabled = later.Enabled = skip.Enabled = false;
         progress.Value = 0;
         progress.Visible = true;
-        status.Text = "正在準備下載…";
+        status.Text = "正在確認最新版本…";
+    }
+
+    internal static string ProgressText(int stage)
+    {
+        if (stage == UpdateWorker.Restarting) return "即將重新啟動…";
+        if (stage == UpdateWorker.Installing) return "正在準備安裝…";
+        return stage == 100 ? "正在驗證更新…" : "下載中  " + stage + "%";
     }
 
     internal void SetProgress(int percent)
     {
         if (!busy || IsDisposed) return;
-        progress.Value = percent;
-        status.Text = percent < 100 ? "下載中  " + percent + "%" : "正在驗證套件並準備重新啟動…";
+        progress.Value = Math.Min(percent, 100);
+        status.Text = ProgressText(percent);
     }
 
     internal void ShowFailure(string message)
@@ -501,6 +543,7 @@ internal sealed class UpdateDialog : Form
         busy = false;
         progress.Visible = false;
         status.Text = message;
+        apply.Text = "重新嘗試";
         apply.Enabled = later.Enabled = skip.Enabled = true;
     }
 

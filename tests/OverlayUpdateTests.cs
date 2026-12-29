@@ -62,6 +62,14 @@ internal static partial class OverlayUpdateTests
             () => latest) == latest, "use the release page when the API times out");
         Assert(OverlayRelease.Check(delegate { throw new RequestStatusException((HttpStatusCode)429, "30"); },
             () => latest) == latest, "fall back after GitHub API rate limiting");
+        int calls = 0;
+        Assert(DesktopUpdates.PollInterval == 3600000, "hourly update interval");
+        Assert(OverlayRelease.Check(delegate
+        {
+            if (++calls == 1) throw new WebException("offline", WebExceptionStatus.Timeout);
+            return latest;
+        }, delegate { throw new WebException("offline", WebExceptionStatus.ConnectFailure); }) == latest &&
+            calls == 2, "one delayed retry after transient API and fallback failures");
         Reject<ArgumentException>(() => new WindowsHttpResponse(new Uri("http://github.com/"), "test", "*/*", 1000),
             "reject plaintext HTTP before opening a Windows connection");
         Reject<WebException>(() => OverlayRelease.Check(
@@ -932,7 +940,12 @@ internal static partial class OverlayUpdateTests
             using (var updates = new DesktopUpdates(tray, menu, () => exits++, () => release,
                 (version, progress) =>
                 {
-                    Interlocked.Increment(ref attempts);
+                    if (Interlocked.Increment(ref attempts) == 2)
+                    {
+                        progress(100);
+                        progress(UpdateWorker.Installing);
+                        return;
+                    }
                     progress(42);
                     if (!finish.Wait(5000)) throw new TimeoutException();
                     throw new IOException("test failure");
@@ -944,6 +957,7 @@ internal static partial class OverlayUpdateTests
                 try
                 {
                     install.PerformClick();
+                    for (int i = 0; i < 100 && notice.Length == 0; i++) await Task.Delay(20);
                     Assert(!dialog.Visible && updates.IsApplying && !menu.Quit.Enabled &&
                         notice.Contains("正在下載版本 65534.0.0") && notice.Contains("自動重新啟動"),
                         "confirmation hides the dialog and requests a native download notification");
@@ -957,9 +971,16 @@ internal static partial class OverlayUpdateTests
                 }
                 finally { finish.Set(); }
                 for (int i = 0; i < 100 && updates.IsApplying; i++) await Task.Delay(20);
-                Assert(dialog.Visible && ContainsText(dialog, "test failure") && install.Enabled &&
+                Assert(dialog.Visible && ContainsText(dialog, "test failure") && install.Text == "重新嘗試" && install.Enabled &&
                     menu.Quit.Enabled && menu.UpdateAction.Text.Contains(release.Tag) && exits == 0,
                     "show a failed background update and restore retry and exit controls");
+                var stages = new List<string>();
+                menu.UpdateAction.TextChanged += delegate { stages.Add(menu.UpdateAction.Text); };
+                install.PerformClick();
+                for (int i = 0; i < 100 && exits == 0; i++) await Task.Delay(20);
+                Assert(attempts == 2 && exits == 1 && stages.Contains("正在驗證更新…") &&
+                    stages.Contains("正在準備安裝…") && stages.Last() == "即將重新啟動…" &&
+                    notice.Contains("即將重新啟動"), "retry through verification, installation and restart");
             }
         });
     }
@@ -1692,7 +1713,8 @@ zh|王心凌|月光|245".Split('\n');
                         Assert(lookups == 2 && ContainsText(status, "目前無法連線到 GitHub") && !status.WaitingForCheck,
                             "show connection failure in the check window");
 
-                        await updates.Check(true);
+                        status.Controls.Find("RetryCheck", true).OfType<Button>().Single().PerformClick();
+                        for (int i = 0; i < 100 && !status.IsDisposed; i++) await Task.Delay(20);
                         var available = Application.OpenForms.OfType<UpdateDialog>().Single();
                         Assert(lookups == 3 && status.IsDisposed && ContainsText(available, "立即更新"),
                             "open the existing install dialog when a release is found");
@@ -1736,8 +1758,13 @@ zh|王心凌|月光|245".Split('\n');
                     entry.PerformClick();
                     var dialog = Application.OpenForms.OfType<UpdateDialog>().Single();
                     Assert(ContainsText(dialog, tag), "open the detected version directly from the tray entry");
-                    dialog.Close();
-                    Assert(entry.Available && entry.Text.Contains(tag), "keep the update entry after closing the dialog");
+                    release = OverlayRelease.ParseRelease(ApiResult("v65534.0.1", false, false), OverlayRelease.CurrentVersion);
+                    dialog.Controls.Find("InstallUpdate", true).OfType<Button>().Single().PerformClick();
+                    for (int i = 0; i < 100 && updates.IsApplying; i++) await Task.Delay(20);
+                    Assert(dialog.IsDisposed && ContainsText(Application.OpenForms.OfType<UpdateDialog>().Single(), release.Tag),
+                        "reconfirm a newer release instead of installing stale pending version");
+                    Application.OpenForms.OfType<UpdateDialog>().Single().Close();
+                    Assert(entry.Available && entry.Text.Contains(release.Tag), "keep the update entry after closing the dialog");
                 }
             }
         });
@@ -1790,6 +1817,22 @@ zh|王心凌|月光|245".Split('\n');
         if (args.Length == 1 && args[0] == "--measure-languages") return MeasureLiveCatalog(false, true);
         if (args.Length == 1 && args[0] == "--measure-auto") return MeasureLiveCatalog(false);
         if (args.Length == 1 && args[0] == "--check-catalog") return CheckLiveCatalog();
+        if (args.Length == 4 && args[0] == "--check-preview")
+        {
+            var version = OverlayRelease.CurrentVersion;
+            OverlayRelease.VerifyExecutable(args[1], version, true);
+            Reject<InvalidDataException>(() => OverlayRelease.VerifyExecutable(args[1], version), "never install preview as stable");
+            var type = System.Reflection.Assembly.LoadFile(Path.GetFullPath(args[1])).GetType("OverlayRelease", true);
+            var parse = type.GetMethod("ParseReleaseRedirect", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            string path = "/" + OverlayRelease.Repository + "/releases/tag/v";
+            Assert(parse.Invoke(null, new object[] { path + version, version }) != null &&
+                parse.Invoke(null, new object[] { path + "0.0.0", version }) == null &&
+                OverlayRelease.ParseReleaseRedirect(path + version, version) == null, "only preview accepts same-version stable update");
+            string temp = Path.Combine(Path.GetTempPath(), "overlay-preview-" + Guid.NewGuid().ToString("N"));
+            try { CheckProcessTransaction(temp, Path.GetFullPath(args[3]), Path.GetFullPath(args[2]), true); }
+            finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
+            return 0;
+        }
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-lyrics")
         {

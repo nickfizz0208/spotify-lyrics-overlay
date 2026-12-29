@@ -20,7 +20,7 @@ internal sealed class TrayMenu : ContextMenuStrip
     internal readonly ToolStripMenuItem Settings = new ToolStripMenuItem("設定") { Tag = "\uE713" };
     internal readonly ToolStripMenuItem UpdateAction = new ToolStripMenuItem("檢查更新") { Tag = "\uE896" };
     internal readonly ToolStripMenuItem ToggleOverlay = new ToolStripMenuItem("隱藏浮窗") { Tag = "\uE7B3" };
-    internal readonly ToolStripMenuItem Quit = new ToolStripMenuItem("結束（v" + OverlayRelease.CurrentVersion + "）") { Tag = "\uE7E8" };
+    internal readonly ToolStripMenuItem Quit = new ToolStripMenuItem("結束（v" + OverlayRelease.DisplayVersion + "）") { Tag = "\uE7E8" };
     internal readonly ToolStripMenuItem SettingsModel = new ToolStripMenuItem("設定");
     internal readonly ToolStripMenuItem OverlayControls = new ToolStripMenuItem("浮窗控制");
     internal readonly SettingsSection Appearance, Lyrics, Players, General;
