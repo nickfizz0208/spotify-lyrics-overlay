@@ -323,7 +323,7 @@ internal sealed partial class SyncedLyrics
         if (track != null && track.Player == SpotifyPlayer && track.Position < 2 &&
             (track.Song == mixedSong || (latestTrack != null && track.Song == latestTrack.Song &&
             latestTrack.Length > 0 && Math.Abs(track.Length - latestTrack.Length) > 3)) &&
-            candidate != null && ValidRecording(prepared, track.Length))
+            candidate != null && (ValidRecording(prepared, track.Length) || ValidRecording(firstReady, track.Length)))
         {
             if (mixedUntil == DateTimeOffset.MinValue) mixedUntil = DateTimeOffset.UtcNow.AddMilliseconds(750);
             if (DateTimeOffset.UtcNow < mixedUntil)
@@ -386,13 +386,15 @@ internal sealed partial class SyncedLyrics
         try
         {
             // Imported LRCs remain available offline and during a server cooldown.
-            bool fromDisk = false;
+            bool fromDisk = false, corrected = false;
             int storedVariant = 0;
             List<Line> lyrics = await Task.Run(() =>
             {
                 var local = readLocal(key) ?? (track.Length > 0 ? readLocal(track.Song + "\n0") : null);
                 if (local != null || !UseDisk) return local;
                 token.ThrowIfCancellationRequested();
+                var saved = query == track ? ReadCorrection(track) : null;
+                if (saved != null) { corrected = true; return saved; }
                 var rows = ReadStored(track, out storedVariant);
                 fromDisk = rows != null;
                 return rows;
@@ -401,8 +403,19 @@ internal sealed partial class SyncedLyrics
             if (storedVariant > 0) RememberVariant(key, storedVariant);
             if (lyrics == null && query == track && VariantFor(key) == 0)
             {
-                lyrics = TakePreload(track);
-                if (lyrics != null) loadStatus = " · 預載 " + timer.ElapsedMilliseconds + " ms";
+                bool partial;
+                lyrics = TakePreload(track, out partial);
+                if (lyrics != null)
+                {
+                    loadStatus = " · 預載 " + timer.ElapsedMilliseconds + " ms";
+                    if (partial)
+                    {
+                        // Keep the early result visible, but do not promote it to disk.
+                        Remember(key, lyrics, DateTime.UtcNow);
+                        SetTrack(latestTrack, lyrics);
+                        lyrics = null;
+                    }
+                }
             }
             if (lyrics == null)
             {
@@ -421,7 +434,7 @@ internal sealed partial class SyncedLyrics
                     bool accepting = true;
                     IProgress<List<Line>> preview = new Progress<List<Line>>(rows =>
                     {
-                        if (!accepting || lookup != request || latestTrack == null || latestTrack.Key != key) return;
+                        if (!accepting || lookup != request || latestTrack == null || latestTrack.Key != key || HasLyrics) return;
                         if (rows == null) return;
                         loadStatus = " · 首筆 " + timer.ElapsedMilliseconds + " ms";
                         Remember(key, rows, DateTime.UtcNow);
@@ -439,14 +452,30 @@ internal sealed partial class SyncedLyrics
 
             // Requests for A can finish after A -> B -> A, or after an import.
             if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
+            if (lyrics == null && HasLyrics) return;
             if (lyrics != null && loadStatus.Length == 0)
-                loadStatus = (fromDisk ? " · 快取 " : " · 首筆 ") + timer.ElapsedMilliseconds + " ms";
+                loadStatus = (corrected ? " · 本機校正 " : fromDisk ? " · 快取 " : " · 首筆 ") + timer.ElapsedMilliseconds + " ms";
             if (lyrics != null && Translation != OriginalOnly) FillRepeated(lyrics);
             Remember(key, lyrics, DateTime.UtcNow, instrumental);
             SetTrack(latestTrack, lyrics);
             // Publish originals immediately. An import or track switch invalidates this request.
-            if (lyrics == null || lyrics[0].Source == 0) return;
-            if (!fromDisk && Provider == Automatic)
+            if (corrected || lyrics == null || lyrics[0].Source == 0) return;
+            bool replacedIntro = false;
+            if (Provider == Automatic && download == null && offset == 0 && VariantFor(key) == 0 &&
+                query == track && SourceOrder.SequenceEqual(AutomaticOrder) && PossibleSingleEdit(track, lyrics))
+            {
+                var revised = await Task.Run(() => CheckSingleEdit(lyrics, track, batch, token, Translation != OriginalOnly), token);
+                if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
+                if (revised != lyrics && offset == 0)
+                {
+                    replacedIntro = true;
+                    lyrics = revised;
+                    loadStatus = " · 已核對單曲版";
+                    Remember(key, lyrics, DateTime.UtcNow);
+                    SetTrack(latestTrack, lyrics, replaceNow: true);
+                }
+            }
+            if (!fromDisk && !replacedIntro && Provider == Automatic)
             {
                 // Lyrics without word timing borrow it from NetEase (unless the
                 // translation search already visited it) or Kugou's KRC. Keep
@@ -486,7 +515,7 @@ internal sealed partial class SyncedLyrics
             int missing = lyrics.Count(x => x.Chinese == null);
             if (Translation == OnlineTranslation && missing > 0 && (download == null || !fromDisk))
                 await TranslateMissing(lyrics, token, TranslateBatch);
-            if (fromDisk && missing == lyrics.Count(x => x.Chinese == null)) return;
+            if (fromDisk && !replacedIntro && missing == lyrics.Count(x => x.Chinese == null)) return;
             if (UseDisk && lookup == request && latestTrack != null && latestTrack.Key == key)
             {
                 var finished = lyrics;
@@ -618,7 +647,7 @@ internal sealed partial class SyncedLyrics
         }
     }
 
-    private void SetTrack(Track track, List<Line> lyrics, Track pendingTitle = null, DateTimeOffset? clock = null, bool deferNotify = false)
+    private void SetTrack(Track track, List<Line> lyrics, Track pendingTitle = null, DateTimeOffset? clock = null, bool deferNotify = false, bool replaceNow = false)
     {
         if (track == null || !track.Playing || activeTrack != track.Key) Countdown = 0;
         if (track == null) latestTrack = null;
@@ -642,7 +671,7 @@ internal sealed partial class SyncedLyrics
         {
             double at = track.PositionAt(clock ?? DateTimeOffset.UtcNow) + EffectiveOffset(lyrics);
             nextIndex = DisplayIndex(lyrics, at, track.Length);
-            if (activeTrack == key && Lines != null && Lines != lyrics && index >= 0 &&
+            if (!replaceNow && activeTrack == key && Lines != null && Lines != lyrics && index >= 0 &&
                 Lines[index].Source != 0 && lyrics[0].Source != 0 &&
                 DisplayIndex(Lines, at, track.Length) == index &&
                 (nextIndex < 0 || lyrics[nextIndex].Text != Lines[index].Text ||

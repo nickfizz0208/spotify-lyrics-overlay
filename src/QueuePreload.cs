@@ -93,7 +93,7 @@ internal sealed partial class SyncedLyrics
     private DateTime nextQueueRead, preloadExpiry;
     private string preloadOwner, preloadMode;
     private Track candidate;
-    private List<Line> prepared;
+    private List<Line> prepared, firstReady;
     private CancellationTokenSource warmup;
 
     private string QueueMode()
@@ -112,19 +112,25 @@ internal sealed partial class SyncedLyrics
     {
         CancelWarmup();
         candidate = null;
-        prepared = null;
+        prepared = firstReady = null;
         preloadOwner = null;
         nextQueueRead = DateTime.MinValue;
     }
 
-    private List<Line> TakePreload(Track track)
+    private List<Line> TakePreload(Track track, out bool partial)
     {
+        partial = false;
         if (candidate == null || preloadOwner == track.Key || !SameQueueSong(candidate, track) || track.Length <= 0) return null;
-        var rows = prepared;
-        bool valid = DateTime.UtcNow < preloadExpiry &&
-            preloadMode == QueueMode() && ValidRecording(rows, track.Length);
+        var rows = ChoosePrepared(prepared, firstReady, track.Length, out partial);
+        bool valid = DateTime.UtcNow < preloadExpiry && preloadMode == QueueMode();
         DropPreload();
         return valid ? rows : null;
+    }
+
+    internal static List<Line> ChoosePrepared(List<Line> final, List<Line> early, double duration, out bool partial)
+    {
+        partial = !ValidRecording(final, duration) && ValidRecording(early, duration);
+        return partial ? early : ValidRecording(final, duration) ? final : null;
     }
 
     internal static bool ValidRecording(List<Line> rows, double duration)
@@ -182,15 +188,23 @@ internal sealed partial class SyncedLyrics
                 {
                     int variant;
                     return readLocal(next.Key) != null || readLocal(next.Song + "\n0") != null ||
-                        ReadStored(next, out variant) != null;
+                        ReadCorrection(next) != null || ReadStored(next, out variant) != null;
                 }, token);
                 if (available || warmup != request || token.IsCancellationRequested) return;
             }
             if (DateTime.UtcNow < BlockedUntil(Provider)) return;
             var batch = new CatalogBatch((id, ct, show, skip) => FromSource(id, next, ct, skip, show));
+            // UI ownership is shared with ApplyTrack. Never let a late preview
+            // overwrite a newer queue entry or the fully selected recording.
+            IProgress<List<Line>> early = new Progress<List<Line>>(lines =>
+            {
+                if (warmup == request && !token.IsCancellationRequested && prepared == null &&
+                    lines != null && lines.Count > 0 && lines[0].RecordingLength > 0 && preloadMode == QueueMode())
+                    firstReady = lines;
+            });
             await networkSlots.WaitAsync(token);
             List<Line> rows;
-            try { rows = await Task.Run(() => download == null ? Fetch(next, token, delegate { }, batch) : download(next, token), token); }
+            try { rows = await Task.Run(() => download == null ? Fetch(next, token, early.Report, batch) : download(next, token), token); }
             finally { networkSlots.Release(); }
             if (rows == null || rows.Count == 0 || rows[0].RecordingLength <= 0 || rows.Any(x => x.Source == 0)) return;
             token.ThrowIfCancellationRequested();

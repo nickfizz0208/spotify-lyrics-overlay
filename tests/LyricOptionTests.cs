@@ -397,6 +397,26 @@ internal static partial class OverlayUpdateTests
         Assert(localFirst.Lines[0].Text == "Imported", "import takes priority over prepared online lyrics");
         Func<int,double,List<SyncedLyrics.Line>> sample = (source, shift) => Enumerable.Range(0, 8)
             .Select(i => new SyncedLyrics.Line { Source = source, Text = "anchor" + (char)('a'+i), Seconds = 5*i + shift }).ToList();
+        var single = Sample("Example", 0, DateTimeOffset.UtcNow, 240);
+        single.Album = "Example (Single Edit)";
+        var longIntro = Enumerable.Range(0, 16).Select(n => new SyncedLyrics.Line {
+            Text = "phrase" + (char)('a'+n), Seconds = 40 + 11*n, Source = SyncedLyrics.Lrclib }).ToList();
+        var shortIntro = longIntro.Select(line => new SyncedLyrics.Line { Text = line.Text,
+            Source = SyncedLyrics.QQMusic, RecordingLength = 240, Seconds = line.Seconds - 15.8 }).ToList();
+        Assert(SyncedLyrics.PossibleSingleEdit(single, longIntro) &&
+            Math.Abs(SyncedLyrics.IntroDifference(longIntro, shortIntro, single.Length) - 15.8) < 0.01,
+            "single release with a stable missing introduction across three sections");
+        single.Album = "Unrelated album";
+        Assert(!SyncedLyrics.PossibleSingleEdit(single, longIntro) &&
+            SyncedLyrics.IntroDifference(longIntro, shortIntro, 300) == 0, "do not replace another album or recording");
+        shortIntro[9].Seconds += 8;
+        Assert(SyncedLyrics.IntroDifference(longIntro, shortIntro, 240) == 0, "reject a cut inside a verse");
+        bool partial;
+        Assert(SyncedLyrics.ChoosePrepared(null, shortIntro, 240, out partial) == shortIntro && partial &&
+            SyncedLyrics.ChoosePrepared(null, shortIntro, 246, out partial) == null,
+            "quick queue handoff validates duration before final selection");
+        Assert(SyncedLyrics.ChoosePrepared(shortIntro, null, 240, out partial) == shortIntro && !partial,
+            "prefer completed selection to speculative timing");
         var late = sample(1, 0.5);
         var first = sample(2, 0);
         var second = sample(4, 0);
@@ -443,6 +463,16 @@ internal static partial class OverlayUpdateTests
         foreach (var row in test) row.Source = SyncedLyrics.Kugou;
         await engine.TranslateMissing(test, CancellationToken.None, delegate { return new[] { "只有一行" }; });
         Assert(test.All(x => x.Chinese == null), "a merged translation cannot shift the next cue");
+        var stanza = SyncedLyrics.Parse("[00:00]One\n[00:01]Two\n[00:02]Three\n[00:03]Four\n[00:04]Five");
+        foreach (var row in stanza) row.Source = SyncedLyrics.Lrclib;
+        int attempts = 0;
+        await engine.TranslateMissing(stanza, CancellationToken.None, (batch, token, language) =>
+        {
+            attempts++;
+            return batch.Length == 3 ? new[] { "三", "四", "五" } : null;
+        });
+        Assert(attempts == 3 && stanza[0].Chinese == null && stanza[1].Chinese == null &&
+            stanza[2].Chinese == "三" && stanza[4].Chinese == "五", "split merged stanza once without shifting cue indices");
         await engine.TranslateMissing(test, CancellationToken.None, delegate { throw new WebException(); });
         Assert(test[0].Text == "Hello" && test[0].Chinese == null, "translation failure leaves the original visible");
         using (var cancel = new CancellationTokenSource())

@@ -610,6 +610,27 @@ internal static partial class OverlayUpdateTests
         Assert(back != null && back.Count == 2 && back[0].Text == "Hello world" && back[0].Chinese == "你好世界" &&
             back[0].Source == SyncedLyrics.Kugou && back[0].Words.Length == 2 && back[0].Words[1].Until == 11 &&
             back[0].Words[1].Start == 1.5 && chosen == 2, "saved lyrics keep text, translation, word timing and the chosen version");
+        var pinnedTrack = Sample("Single edit", 46, now, 339.44);
+        var pin = new SyncedLyrics((t,c) => null, k => null) { UseDisk = true, Translation = SyncedLyrics.OnlineTranslation };
+        var fixedRows = SyncedLyrics.Parse("[00:45.95]First\n[01:15.36]Repeat");
+        foreach (var row in fixedRows) row.Source = SyncedLyrics.Lrclib;
+        fixedRows[0].Chinese = "第一句";
+        pin.Remember(pinnedTrack.Key, fixedRows, now.UtcDateTime);
+        pin.ApplyTrack(pinnedTrack).GetAwaiter().GetResult();
+        Assert(!pin.KeepCorrection("stale", fixedRows) && !pin.KeepCorrection(pinnedTrack.Key, lines) &&
+            pin.KeepCorrection(pinnedTrack.Key, fixedRows), "pin only the displayed track and version");
+        var clean = new SyncedLyrics((t,c) => { throw new Exception("pinned lyrics must remain offline"); }, k => null)
+            { UseDisk = true, Translation = SyncedLyrics.OnlineTranslation };
+        Task.Run(() => clean.ApplyTrack(Sample("Single edit", 46, now, 339.44))).GetAwaiter().GetResult();
+        Assert(clean.ReadStored(pinnedTrack, out chosen) == null && clean.LineIndex == 0 &&
+            clean.Lines.Count == 2 && clean.Lines[0].Seconds == 45.95 && clean.Lines[0].Chinese == "第一句",
+            "restart with empty cache uses the local correction and has no phantom intro");
+        Assert(clean.ReadCorrection(Sample("Single edit", 46, now, 547.73)) == null,
+            "long album recording does not reuse a pinned single");
+        clean.Translation = SyncedLyrics.ExistingTranslation;
+        Assert(clean.ReadCorrection(pinnedTrack)[0].Chinese == null, "changing translation preference hides saved online translations");
+        clean.Provider = SyncedLyrics.NetEase;
+        Assert(clean.ReadCorrection(pinnedTrack) == null, "manual source change bypasses another source's pin");
         store.Provider = SyncedLyrics.NetEase;
         Assert(store.ReadStored(track, out chosen) == null, "a different source setting has its own copy");
         store.Provider = SyncedLyrics.Automatic;

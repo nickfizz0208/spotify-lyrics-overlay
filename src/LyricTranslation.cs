@@ -162,6 +162,24 @@ internal sealed partial class SyncedLyrics
                 try
                 {
                     result = await Task.Run(() => translate(batch, token, language.Key), token);
+                    token.ThrowIfCancellationRequested();
+                    // Retry a merged stanza once in two independent halves. Each half
+                    // owns its original indices, including when only one succeeds.
+                    if ((result == null || result.Length != batch.Length) && batch.Length >= 4 && requests <= 28)
+                    {
+                        result = new string[batch.Length];
+                        int mid = batch.Length / 2;
+                        for (int half = 0; half < 2; half++)
+                        {
+                            int begin = half * mid;
+                            int count = half == 0 ? mid : batch.Length - mid;
+                            var part = batch.Skip(begin).Take(count).ToArray();
+                            token.ThrowIfCancellationRequested();
+                            requests++;
+                            var retry = await Task.Run(() => translate(part, token, language.Key), token);
+                            if (retry != null && retry.Length == count) Array.Copy(retry, 0, result, begin, count);
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {

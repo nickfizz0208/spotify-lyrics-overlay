@@ -248,6 +248,7 @@ internal sealed partial class SyncedLyrics
     private sealed class StoredLyrics
     {
         public int Format, Variant;
+        public int? SavedTranslation;
         public double Auto;
         public long Fetched;
         public List<StoredLine> Lines;
@@ -267,7 +268,30 @@ internal sealed partial class SyncedLyrics
     {
         variant = 0;
         lock (skipDisk) if (skipDisk.Contains(track.Key)) return null;
-        string path = CachePath(track);
+        return ReadLyricsFile(CachePath(track), false, out variant);
+    }
+
+    // An explicitly saved correction is local data. It is never pruned, refreshed
+    // from a provider, or reused for another album or recording length.
+    internal static string CorrectionPath(Track track)
+    {
+        return Path.Combine(StoreRoot, "Corrections", Hash(track.Key) + ".lyrics.gz");
+    }
+
+    internal List<Line> ReadCorrection(Track track)
+    {
+        if (!UseDisk || track == null || track.Length <= 0 || VariantFor(track.Key) != 0) return null;
+        lock (skipDisk) if (skipDisk.Contains(track.Key)) return null;
+        int variant;
+        var rows = ReadLyricsFile(CorrectionPath(track), true, out variant);
+        if (rows == null || variant != 0 || rows.Last().Seconds > track.Length + 3 ||
+            (Provider != Automatic && Provider != rows[0].Source)) return null;
+        return rows;
+    }
+
+    private List<Line> ReadLyricsFile(string path, bool correction, out int variant)
+    {
+        variant = 0;
         try
         {
             if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return null;
@@ -290,7 +314,7 @@ internal sealed partial class SyncedLyrics
             }
             if (stored == null || stored.Format != CacheFormat || stored.Lines == null || stored.Lines.Count == 0) return null;
             variant = Math.Max(0, stored.Variant);
-            if (DateTime.UtcNow - new DateTime(stored.Fetched, DateTimeKind.Utc) > CacheLifetime) return null;
+            if (!correction && DateTime.UtcNow - new DateTime(stored.Fetched, DateTimeKind.Utc) > CacheLifetime) return null;
             var lines = new List<Line>();
             foreach (var row in stored.Lines)
             {
@@ -315,11 +339,16 @@ internal sealed partial class SyncedLyrics
                     }
                     if (last != line.Text.Length) return null;
                 }
+                if (correction)
+                {
+                    if (Translation == OriginalOnly || (Translation == ExistingTranslation &&
+                        stored.SavedTranslation != ExistingTranslation)) line.Chinese = null;
+                }
                 if (variant == 0 && Provider == Automatic && Math.Abs(stored.Auto) <= 1.5) line.AutomaticOffset = stored.Auto;
                 lines.Add(line);
             }
             // Most recently used files survive the size limit.
-            File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+            if (!correction) File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
             return lines;
         }
         catch (IOException) { return null; }
@@ -340,13 +369,30 @@ internal sealed partial class SyncedLyrics
     internal void WriteStored(Track track, List<Line> lines, int variant, DateTime fetched)
     {
         if (lines == null || lines.Count == 0 || lines[0].Source == 0) return;
-        string path = CachePath(track);
+        WriteLyricsFile(track, lines, variant, fetched, false);
+    }
+
+    internal bool KeepCorrection(string key, List<Line> expected)
+    {
+        if (!UseDisk || key == null || latestTrack == null || latestTrack.Key != key || activeTrack != key ||
+            latestTrack.Length <= 0 || lookup != null || Lines != expected || Lines == null || Lines.Count == 0 ||
+            Lines.Any(x => x.Source == 0) || QueryFor(latestTrack) != latestTrack) return false;
+        if (!WriteLyricsFile(latestTrack, Lines, 0, DateTime.UtcNow, true)) return false;
+        RememberVariant(key, 0);
+        loadStatus = " · 本機校正";
+        return true;
+    }
+
+    private bool WriteLyricsFile(Track track, List<Line> lines, int variant, DateTime fetched, bool correction)
+    {
+        string path = correction ? CorrectionPath(track) : CachePath(track);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             var stored = new StoredLyrics
             {
                 Format = CacheFormat, Variant = variant, Fetched = fetched.Ticks,
+                SavedTranslation = correction ? (int?)Translation : null,
                 Auto = variant == 0 && Provider == Automatic ? lines[0].AutomaticOffset : 0,
                 Lines = lines.Select(line => new StoredLine
                 {
@@ -362,14 +408,20 @@ internal sealed partial class SyncedLyrics
                 byte[] bytes = Encoding.UTF8.GetBytes(json);
                 zip.Write(bytes, 0, bytes.Length);
             }
+            if (correction && new FileInfo(temporary).Length > 1024 * 1024)
+            {
+                File.Delete(temporary);
+                return false;
+            }
             if (File.Exists(path)) File.Replace(temporary, path, null);
             else File.Move(temporary, path);
             lock (skipDisk) skipDisk.Remove(track.Key);
-            PruneStored(Path.GetDirectoryName(path));
+            if (!correction) PruneStored(Path.GetDirectoryName(path));
+            return true;
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-        catch (InvalidOperationException) { }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (InvalidOperationException) { return false; }
     }
 
     internal static void MaintainCache(string root)
