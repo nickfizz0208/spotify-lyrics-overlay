@@ -260,6 +260,7 @@ internal sealed partial class SyncedLyrics
         public double S;
         public string T, C, R;
         public int O;
+        public bool Manual;
         public double[] W;
     }
 
@@ -291,10 +292,10 @@ internal sealed partial class SyncedLyrics
         var rows = ReadLyricsFile(CorrectionPath(track), true, out variant);
         if (rows == null || variant != 0 || rows.Last().Seconds > track.Length + 3 ||
             (Provider != Automatic && Provider != rows[0].Source)) return null;
-        return rows;
+        return rows.Any(x => x.ManualReading) ? rows : StripCredits(rows, track);
     }
 
-    private List<Line> ReadLyricsFile(string path, bool correction, out int variant, Action<string> identity = null)
+    private List<Line> ReadLyricsFile(string path, bool correction, out int variant, Action<string> identity = null, bool local = false)
     {
         variant = 0;
         try
@@ -324,10 +325,15 @@ internal sealed partial class SyncedLyrics
             var lines = new List<Line>();
             foreach (var row in stored.Lines)
             {
-                if (row == null || row.T == null || row.O < 1 || row.O > Kugou ||
+                if (row == null || row.T == null || (local ? row.O != 0 : row.O < 1 || row.O > Kugou) ||
                     double.IsNaN(row.S) || double.IsInfinity(row.S) ||
                     (lines.Count > 0 && row.S < lines[lines.Count - 1].Seconds)) return null;
                 var line = new Line { Seconds = row.S, Text = row.T, Chinese = row.C, Reading = row.R, Source = row.O };
+                if (correction && row.Manual && row.R != null)
+                {
+                    line.ManualReading = line.ReadingChecked = true;
+                    line.ReviewedSource = row.R;
+                }
                 if (row.W != null && row.W.Length > 0 && row.W.Length % 3 == 0)
                 {
                     line.Words = new Word[row.W.Length / 3];
@@ -389,9 +395,10 @@ internal sealed partial class SyncedLyrics
         return true;
     }
 
-    private bool WriteLyricsFile(Track track, List<Line> lines, int variant, DateTime fetched, bool correction)
+    private bool WriteLyricsFile(Track track, List<Line> lines, int variant, DateTime fetched, bool correction, string localIdentity = null)
     {
-        string path = correction ? CorrectionPath(track) : CachePath(track);
+        string path = localIdentity != null ? LocalRevisionPath(track, localIdentity) :
+            correction ? CorrectionPath(track) : CachePath(track);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -403,7 +410,8 @@ internal sealed partial class SyncedLyrics
                 Auto = variant == 0 && Provider == Automatic ? lines[0].AutomaticOffset : 0,
                 Lines = lines.Select(line => new StoredLine
                 {
-                    S = line.Seconds, T = line.Text, C = line.Chinese, R = line.ReadingChecked ? null : line.Reading, O = line.Source,
+                    S = line.Seconds, T = line.Text, C = line.Chinese, R = line.ReadingChecked && !line.ManualReading ? null : line.Reading,
+                    Manual = correction && line.ManualReading, O = line.Source,
                     W = line.Words == null ? null : line.Words.SelectMany(w => new[] { w.Start, w.End, w.Until }).ToArray(),
                 }).ToList(),
             };

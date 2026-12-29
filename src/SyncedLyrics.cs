@@ -149,7 +149,8 @@ internal sealed partial class SyncedLyrics
             display = chinese ? Traditional(Text) : null;
             if (Chinese != null) Chinese = Traditional(Chinese);
         }
-        internal bool ReadingChecked;
+        internal bool ReadingChecked, ManualReading;
+        internal string LocalIdentity;
         internal string ReviewedSource;
         internal int[] ReadingEnds;
         internal Word[] Words;
@@ -398,7 +399,7 @@ internal sealed partial class SyncedLyrics
             List<Line> lyrics = await Task.Run(() =>
             {
                 var local = readLocal(key) ?? (track.Length > 0 ? readLocal(track.Song + "\n0") : null);
-                if (local != null || !UseDisk) return local;
+                if (local != null || !UseDisk) return UseDisk && local != null ? LocalRevision(track, local) : local;
                 token.ThrowIfCancellationRequested();
                 var saved = query == track ? ReadCorrection(track) : null;
                 if (saved != null) { corrected = true; return saved; }
@@ -603,6 +604,7 @@ internal sealed partial class SyncedLyrics
             string contents = ReadLrcFile(path);
             List<Line> lyrics = contents == null ? null : Parse(contents);
             if (lyrics == null) return false;
+            lyrics[0].LocalIdentity = Hash(contents);
             string target = LocalPath(key);
             Directory.CreateDirectory(Path.GetDirectoryName(target));
             string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -629,7 +631,10 @@ internal sealed partial class SyncedLyrics
         {
             string path = LocalPath(key);
             string contents = File.Exists(path) ? ReadLrcFile(path) : null;
-            return contents == null ? null : Parse(contents);
+            if (contents == null) return null;
+            var rows = Parse(contents);
+            if (rows != null) rows[0].LocalIdentity = Hash(contents);
+            return rows;
         }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }

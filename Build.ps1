@@ -60,6 +60,7 @@ using System.Reflection;
         'src\CaptionStyle.cs'
         'src\LyricQuality.cs'
         'src\PlaybackTools.cs'
+        'src\SongTools.cs'
         'src\QueuePreload.cs'
         'src\SpotifyQueueApi.cs'
         'src\OverlayOptions.cs'

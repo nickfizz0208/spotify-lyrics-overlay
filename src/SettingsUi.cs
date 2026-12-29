@@ -1133,6 +1133,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string detail = lyrics.HasTrack ? lyrics.Status + (lyrics.HasLyrics ? " · " + lyrics.Lines.Count(l => l.Text.Length > 0) +
             " 句，" + lyrics.Lines.Count(l => l.Words != null) + " 句逐字，" + lyrics.Lines.Count(l => l.Chinese != null) + " 句譯文" : "") : "播放歌曲後可以調整這首歌";
         card.AddRow(new Row(title, detail, new FlatButton("換一個歌詞版本", false, delegate { overlay.NextLyricVersion(); ShowCategory(1); })));
+        card.AddRow(new Row("歌詞工具", "比較來源，或調整時間、原文、翻譯和拼音", new ButtonPair(
+            new FlatButton("比較版本", false, delegate { lyrics.CompareVersions(this); ShowCategory(1); }),
+            new FlatButton("逐句校正", false, delegate { lyrics.EditCues(this); ShowCategory(1); }))));
         var songKey = lyrics.TrackKey;
         var visibleLines = lyrics.Lines;
         card.AddRow(new Row("保留這版歌詞", "只存在本機，清除快取後仍保留", new FlatButton("永久保留", false, delegate

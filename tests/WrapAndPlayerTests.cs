@@ -624,6 +624,25 @@ internal static partial class OverlayUpdateTests
         Assert(back != null && back.Count == 2 && back[0].Text == "Hello world" && back[0].Chinese == "你好世界" &&
             back[0].Source == SyncedLyrics.Kugou && back[0].Words.Length == 2 && back[0].Words[1].Until == 11 &&
             back[0].Words[1].Start == 1.5 && chosen == 2, "saved lyrics keep text, translation, word timing and the chosen version");
+        var moved = SyncedLyrics.Revise(lines[0], 1.25, "Hello world", "你好", "custom");
+        Assert(moved.Words[1].Start == 1.75 && lines[0].Words[1].Start == 1.5 && moved.ManualReading,
+            "time edits shift word positions without mutating original");
+        Assert(SyncedLyrics.Revise(moved, 2, "replacement", "", "custom").Words == null,
+            "changing the text detaches obsolete timing");
+        var localLines = SyncedLyrics.Parse("[00:01]private");
+        localLines[0].LocalIdentity = "original";
+        var localEdit = new SyncedLyrics((t,c) => { throw new Exception("unexpected lookup"); }, k => localLines)
+            { UseDisk = true, Translation = SyncedLyrics.ExistingTranslation };
+        localEdit.Remember(track.Key, localLines, now.UtcDateTime);
+        localEdit.ApplyTrack(track).GetAwaiter().GetResult();
+        var revised = new List<SyncedLyrics.Line> { SyncedLyrics.Revise(localLines[0], 2, "edited", "修改", "manual") };
+        Assert(localEdit.ApplySelection(track, localLines, revised, true) &&
+            !localEdit.ApplySelection(track, localLines, revised, true), "reject stale edit");
+        var restoredEdit = localEdit.LocalRevision(track, localLines);
+        Assert(restoredEdit[0].ManualReading && restoredEdit[0].Reading == "manual" && restoredEdit[0].Chinese == "修改" &&
+            restoredEdit[0].Source == 0 && restoredEdit[0].Seconds == 2, "offline revision restores all edited fields");
+        localLines[0].LocalIdentity = "new import";
+        Assert(localEdit.LocalRevision(track, localLines) == localLines, "a different LRC takes priority over old edits");
         var pinnedTrack = Sample("Single edit", 46, now, 339.44);
         var pin = new SyncedLyrics((t,c) => null, k => null) { UseDisk = true, Translation = SyncedLyrics.OnlineTranslation };
         var fixedRows = SyncedLyrics.Parse("[00:45.95]First\n[01:15.36]Repeat");
