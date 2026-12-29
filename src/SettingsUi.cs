@@ -1129,6 +1129,16 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string detail = lyrics.HasTrack ? lyrics.Status + (lyrics.HasLyrics ? " · " + lyrics.Lines.Count(l => l.Text.Length > 0) +
             " 句，" + lyrics.Lines.Count(l => l.Words != null) + " 句逐字，" + lyrics.Lines.Count(l => l.Chinese != null) + " 句譯文" : "") : "播放歌曲後可以調整這首歌";
         card.AddRow(new Row(title, detail, new FlatButton("換一個歌詞版本", false, delegate { overlay.NextLyricVersion(); ShowCategory(1); })));
+        var songKey = lyrics.TrackKey;
+        var visibleLines = lyrics.Lines;
+        card.AddRow(new Row("保留這版歌詞", "只存在本機，清除快取後仍保留", new FlatButton("永久保留", false, delegate
+        {
+            if (MessageBox.Show(this, "保留目前版本並取代這首歌原有的本機校正？", "保留這版歌詞",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (!lyrics.KeepCorrection(songKey, visibleLines))
+                MessageBox.Show(this, "請等線上歌詞載入完成，再重新開啟目前歌曲設定。匯入的 LRC 本來就會保留。");
+            ShowCategory(1);
+        })));
         card.AddRow(new Row("拼音校正", "只儲存在本機，同曲相同歌詞共用", new FlatButton("編輯拼音", false,
             delegate { lyrics.EditReading(this, overlay.RefreshPresentation); })));
         card.AddRow(new Row("歌詞時間", "±0.1 秒　Shift 0.05 秒　Ctrl 0.5 秒", new OffsetControl(lyrics, overlay)));

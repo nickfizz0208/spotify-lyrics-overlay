@@ -188,7 +188,7 @@ internal sealed partial class SyncedLyrics
                 {
                     int variant;
                     return readLocal(next.Key) != null || readLocal(next.Song + "\n0") != null ||
-                        ReadStored(next, out variant) != null;
+                        ReadCorrection(next) != null || ReadStored(next, out variant) != null;
                 }, token);
                 if (available || warmup != request || token.IsCancellationRequested) return;
             }

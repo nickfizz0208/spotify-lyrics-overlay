@@ -386,13 +386,15 @@ internal sealed partial class SyncedLyrics
         try
         {
             // Imported LRCs remain available offline and during a server cooldown.
-            bool fromDisk = false;
+            bool fromDisk = false, corrected = false;
             int storedVariant = 0;
             List<Line> lyrics = await Task.Run(() =>
             {
                 var local = readLocal(key) ?? (track.Length > 0 ? readLocal(track.Song + "\n0") : null);
                 if (local != null || !UseDisk) return local;
                 token.ThrowIfCancellationRequested();
+                var saved = query == track ? ReadCorrection(track) : null;
+                if (saved != null) { corrected = true; return saved; }
                 var rows = ReadStored(track, out storedVariant);
                 fromDisk = rows != null;
                 return rows;
@@ -452,12 +454,12 @@ internal sealed partial class SyncedLyrics
             if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
             if (lyrics == null && HasLyrics) return;
             if (lyrics != null && loadStatus.Length == 0)
-                loadStatus = (fromDisk ? " · 快取 " : " · 首筆 ") + timer.ElapsedMilliseconds + " ms";
+                loadStatus = (corrected ? " · 本機校正 " : fromDisk ? " · 快取 " : " · 首筆 ") + timer.ElapsedMilliseconds + " ms";
             if (lyrics != null && Translation != OriginalOnly) FillRepeated(lyrics);
             Remember(key, lyrics, DateTime.UtcNow, instrumental);
             SetTrack(latestTrack, lyrics);
             // Publish originals immediately. An import or track switch invalidates this request.
-            if (lyrics == null || lyrics[0].Source == 0) return;
+            if (corrected || lyrics == null || lyrics[0].Source == 0) return;
             bool replacedIntro = false;
             if (Provider == Automatic && download == null && offset == 0 && VariantFor(key) == 0 &&
                 query == track && SourceOrder.SequenceEqual(AutomaticOrder) && PossibleSingleEdit(track, lyrics))
