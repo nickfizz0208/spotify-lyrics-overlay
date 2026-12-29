@@ -430,6 +430,10 @@ internal static partial class OverlayUpdateTests
 
     private static async Task MeasureSlide(Overlay overlay, SyncedLyrics source)
     {
+        var meter = new Overlay.PlaybackMetrics();
+        meter.Record(1, 100, true, false);
+        meter.Record(1 + System.Diagnostics.Stopwatch.Frequency / 100, 100, true, false);
+        Assert(meter.Report().Contains("100") && meter.FirstLine < 0, "measure adjacent frames only");
         AppDomain.MonitoringIsEnabled = true;
         var intervals = new System.Collections.Generic.List<double>(256);
         var draws = new System.Collections.Generic.List<double>(256);
@@ -619,6 +623,11 @@ internal static partial class OverlayUpdateTests
         pin.ApplyTrack(pinnedTrack).GetAwaiter().GetResult();
         Assert(!pin.KeepCorrection("stale", fixedRows) && !pin.KeepCorrection(pinnedTrack.Key, lines) &&
             pin.KeepCorrection(pinnedTrack.Key, fixedRows), "pin only the displayed track and version");
+        var backupFolder = System.IO.Path.Combine(SyncedLyrics.StoreRoot, "Backup");
+        Assert(pin.CopyPins(backupFolder, false) == 1 && pin.CopyPins(backupFolder, false) == 0, "backup corrections without overwriting");
+        System.IO.File.Delete(SyncedLyrics.CorrectionPath(pinnedTrack));
+        System.IO.File.WriteAllText(System.IO.Path.Combine(backupFolder, new string('A',64) + ".lyrics.gz"), "broken");
+        Assert(pin.CopyPins(backupFolder, true) == 1 && pin.CopyPins(backupFolder, true) == 0, "restore only valid corrections");
         var clean = new SyncedLyrics((t,c) => { throw new Exception("pinned lyrics must remain offline"); }, k => null)
             { UseDisk = true, Translation = SyncedLyrics.OnlineTranslation };
         Task.Run(() => clean.ApplyTrack(Sample("Single edit", 46, now, 339.44))).GetAwaiter().GetResult();

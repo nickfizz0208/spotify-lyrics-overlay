@@ -696,6 +696,10 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             case 4:
                 blocks.Add(Heading("一般", "啟動與更新。"));
                 blocks.Add(SettingsCard(menu.General.Items));
+                var diagnostics = new Card();
+                diagnostics.AddRow(new Row("效能診斷", "關閉視窗即停止量測，不寫入紀錄", new FlatButton("開始量測", false,
+                    delegate { overlay.ShowMetrics(this); })));
+                blocks.Add(diagnostics);
                 break;
             case 5:
                 blocks.Add(Heading("快捷鍵", "點選右側按鍵即可更改或停用。鎖定只限制字幕編輯。"));
@@ -1139,6 +1143,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 MessageBox.Show(this, "請等線上歌詞載入完成，再重新開啟目前歌曲設定。匯入的 LRC 本來就會保留。");
             ShowCategory(1);
         })));
+        card.AddRow(new Row("已保留的歌詞", "查看、取消保留或備份校正檔", new FlatButton("管理校正", false,
+            delegate { lyrics.ManageCorrections(this); })));
         card.AddRow(new Row("拼音校正", "只儲存在本機，同曲相同歌詞共用", new FlatButton("編輯拼音", false,
             delegate { lyrics.EditReading(this, overlay.RefreshPresentation); })));
         card.AddRow(new Row("歌詞時間", "±0.1 秒　Shift 0.05 秒　Ctrl 0.5 秒", new OffsetControl(lyrics, overlay)));

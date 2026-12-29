@@ -248,6 +248,7 @@ internal sealed partial class SyncedLyrics
     private sealed class StoredLyrics
     {
         public int Format, Variant;
+        public string Recording;
         public int? SavedTranslation;
         public double Auto;
         public long Fetched;
@@ -289,7 +290,7 @@ internal sealed partial class SyncedLyrics
         return rows;
     }
 
-    private List<Line> ReadLyricsFile(string path, bool correction, out int variant)
+    private List<Line> ReadLyricsFile(string path, bool correction, out int variant, Action<string> identity = null)
     {
         variant = 0;
         try
@@ -313,6 +314,7 @@ internal sealed partial class SyncedLyrics
                     .Deserialize<StoredLyrics>(json.ToString());
             }
             if (stored == null || stored.Format != CacheFormat || stored.Lines == null || stored.Lines.Count == 0) return null;
+            if (identity != null) identity(stored.Recording);
             variant = Math.Max(0, stored.Variant);
             if (!correction && DateTime.UtcNow - new DateTime(stored.Fetched, DateTimeKind.Utc) > CacheLifetime) return null;
             var lines = new List<Line>();
@@ -392,6 +394,7 @@ internal sealed partial class SyncedLyrics
             var stored = new StoredLyrics
             {
                 Format = CacheFormat, Variant = variant, Fetched = fetched.Ticks,
+                Recording = correction ? track.Key : null,
                 SavedTranslation = correction ? (int?)Translation : null,
                 Auto = variant == 0 && Provider == Automatic ? lines[0].AutomaticOffset : 0,
                 Lines = lines.Select(line => new StoredLine
