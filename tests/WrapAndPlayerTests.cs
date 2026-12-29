@@ -624,6 +624,9 @@ internal static partial class OverlayUpdateTests
         Assert(back != null && back.Count == 2 && back[0].Text == "Hello world" && back[0].Chinese == "你好世界" &&
             back[0].Source == SyncedLyrics.Kugou && back[0].Words.Length == 2 && back[0].Words[1].Until == 11 &&
             back[0].Words[1].Start == 1.5 && chosen == 2, "saved lyrics keep text, translation, word timing and the chosen version");
+        var duplicateTrack = Sample("Duplicate", 1, now, 120);
+        store.WriteStored(duplicateTrack, new List<SyncedLyrics.Line> { lines[0], lines[0], lines[1] }, 0);
+        Assert(store.ReadStored(duplicateTrack, out chosen).Count == 2, "collapse exact cache duplicates without removing a refrain");
         var moved = SyncedLyrics.Revise(lines[0], 1.25, "Hello world", "你好", "custom");
         Assert(moved.Words[1].Start == 1.75 && lines[0].Words[1].Start == 1.5 && moved.ManualReading,
             "time edits shift word positions without mutating original");

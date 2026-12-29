@@ -574,6 +574,8 @@ internal sealed partial class SyncedLyrics
                     }
                 if (correction != 0 && !selected.Any(x => x.Words != null))
                     foreach (var row in selected) row.AutomaticOffset = correction;
+                else if (correction == 0 && !custom && completed.Length >= 3)
+                    FitDrift(selected, completed.Select(id => jobs[id].Result), duration);
                 return selected;
             }
             finally

@@ -114,7 +114,8 @@ internal sealed partial class SyncedLyrics
                 {
                     int sourceId = Lines[Math.Max(0, index)].Source;
                     string source = (sourceId == 0 ? "本機" : Providers[sourceId]) + loadStatus;
-                    if (offset == 0 && EffectiveOffset(Lines) != 0)
+                    if (offset == 0 && Lines[0].AutomaticRate != 0) source += " · 漸進校時";
+                    else if (offset == 0 && EffectiveOffset(Lines) != 0)
                         source += " · 自動校時 " + EffectiveOffset(Lines).ToString("+0.00;-0.00") + " 秒";
                     if (Translation != OriginalOnly && !Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)))
                         return source + (lookup != null && Translation == OnlineTranslation ? " 翻譯中" : " 僅原文");
@@ -140,14 +141,14 @@ internal sealed partial class SyncedLyrics
 
     internal sealed class Line
     {
-        internal double Seconds, AutomaticOffset, RecordingLength;
+        internal double Seconds, AutomaticOffset, AutomaticRate, RecordingLength;
         internal string Text, Chinese, Reading;
         internal string Display { get { return display ?? Text; } }
         private string display;
         internal void PrepareDisplay(bool chinese)
         {
             display = chinese ? Traditional(Text) : null;
-            if (Chinese != null) Chinese = Traditional(Chinese);
+            if (Chinese != null) Chinese = TaiwanTranslation(Chinese);
         }
         internal bool ReadingChecked, ManualReading;
         internal string LocalIdentity;
@@ -358,6 +359,7 @@ internal sealed partial class SyncedLyrics
             nextQueueRead = DateTime.MinValue;
         }
         bool cached = TryGetCachedLyrics(track.Key, DateTime.UtcNow, out lyrics);
+        if (activeTrack != track.Key && track.Player == SpotifyPlayer) ObserveSwitch(cached && lyrics != null);
         if (activeTrack != track.Key) loadStatus = lyrics == null ? "" : " · 記憶體";
         // Start local I/O before the synchronous title render on a cold switch.
         bool cold = !cached && activeTrack != track.Key;
@@ -408,6 +410,7 @@ internal sealed partial class SyncedLyrics
                 return rows;
             }, token);
             token.ThrowIfCancellationRequested();
+            if ((fromDisk || corrected) && track.Player == SpotifyPlayer) recentHits = Math.Min(observed, recentHits + 1);
             if (storedVariant > 0) RememberVariant(key, storedVariant);
             if (lyrics == null && query == track && VariantFor(key) == 0)
             {
@@ -504,11 +507,11 @@ internal sealed partial class SyncedLyrics
                 {
                     var timed = await words;
                     if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
-                    if (lyrics[0].AutomaticOffset == 0) MatchTiming(lyrics, timed);
+                    if (lyrics[0].AutomaticOffset == 0 && lyrics[0].AutomaticRate == 0) MatchTiming(lyrics, timed);
                     FillExtras(lyrics, timed, Translation != OriginalOnly);
                     // Prefer a fully word-timed version of the same recording over a guess,
                     // unless the user picked this version on purpose.
-                    var better = VariantFor(key) > 0 || lyrics[0].AutomaticOffset != 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, query), Translation != OriginalOnly);
+                    var better = VariantFor(key) > 0 || lyrics[0].AutomaticOffset != 0 || lyrics[0].AutomaticRate != 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, query), Translation != OriginalOnly);
                     if (better != lyrics)
                     {
                         lyrics = better;
@@ -681,7 +684,7 @@ internal sealed partial class SyncedLyrics
         }
         if (isPlaying && lyrics != null)
         {
-            double at = track.PositionAt(clock ?? DateTimeOffset.UtcNow) + EffectiveOffset(lyrics);
+            double at = Calibrated(track.PositionAt(clock ?? DateTimeOffset.UtcNow), lyrics);
             nextIndex = DisplayIndex(lyrics, at, track.Length);
             if (!replaceNow && activeTrack == key && Lines != null && Lines != lyrics && index >= 0 &&
                 Lines[index].Source != 0 && lyrics[0].Source != 0 &&

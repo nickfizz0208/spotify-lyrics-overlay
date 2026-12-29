@@ -63,7 +63,7 @@ internal static class Romanization
                     (text[i] == '밟' || text[i] == '넓' && "죽둥적".IndexOf(text[i+1]) >= 0)) end = "p";
                 // Insert ㄴ only at known compound boundaries, never before ordinary vowel suffixes.
                 if (next == 11 && ((text[i+1] == '역' && text[i] == '울' && i > 0 && text[i-1] == '서') ||
-                    (text[i+1] == '일' && "막뒷".IndexOf(text[i]) >= 0) ||
+                    (text[i+1] == '일' && "막뒷앞옆".IndexOf(text[i]) >= 0) ||
                     (text[i+1] == '잎' && "꽃깻풀솔".IndexOf(text[i]) >= 0) ||
                     (text[i] == '색' && text.IndexOf("연필", i+1, StringComparison.Ordinal) == i+1) ||
                     (text[i] == '솜' && text.IndexOf("이불", i+1, StringComparison.Ordinal) == i+1) ||
@@ -72,6 +72,7 @@ internal static class Romanization
                     carry = end == "l" ? 19 : 2;
                     if (end == "k") end = "ng";
                     else if (end == "t") end = "n";
+                    else if (end == "p") end = "m";
                 }
                 else if (next == 11)
                 {
@@ -252,6 +253,9 @@ internal static class Romanization
             int month = CalendarNumber(m.Groups[1].Value), day = CalendarNumber(m.Groups[2].Value);
             return months[month] + "gatsu " + (day <= 10 ? days[day] : day == 14 ? "juuyokka" : day == 20 ? "hatsuka" : "nijuuyokka");
         });
+        // Distinguish the counter for people from ordinary numbers.
+        text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十第])([12])人(?!前|称|月)", m =>
+            m.Value[0] == '1' ? "ひとり" : "ふたり");
         // Spoken clock hours use yo, shichi and ku, unlike ordinary counting.
         text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十])([01]?\d|2[0-4])時(?!間)", m =>
         {
@@ -565,6 +569,9 @@ internal static class Romanization
         bool korean = input.Any(Hangul);
         bool kana = Regex.IsMatch(input, @"[ぁ-ヺ]");
         if (!korean && !kana && !(japanese && Han(input))) return null;
+        // A Latin fragment is a hard word boundary even in unspaced mixed cues.
+        if ((korean || kana || japanese) && Regex.IsMatch(input, "[A-Za-z]"))
+            input = Regex.Replace(input, @"(?<=[A-Za-z])(?=[가-힣ぁ-ヺ一-鿿])|(?<=[가-힣ぁ-ヺ一-鿿])(?=[A-Za-z])", " ");
         string result = korean ? Korean(input) : input;
         if (kana || japanese && Han(input))
         {

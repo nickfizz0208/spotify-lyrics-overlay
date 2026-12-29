@@ -155,13 +155,18 @@ internal sealed partial class SyncedLyrics
             }
         }
 
-        internal static Track ParseQueue(object response, Track current, Action<Track> second = null)
+        internal static Track ParseQueue(object response, Track current, Action<Track> second = null, Action<Track> third = null)
         {
             var playing = ParseSong(Field(response, "currently_playing"));
             if (!SameQueueSong(playing, current) || (current.Length > 0 && Math.Abs(playing.Duration - current.Length) > 3)) return null;
-            var items = Items(response, "queue").Take(2).ToArray();
+            var items = Items(response, "queue").Take(3).ToArray();
             var next = ParseSong(items.FirstOrDefault());
-            if (next != null && items.Length == 2 && second != null) second(ParseSong(items[1]));
+            if (next != null && items.Length >= 2 && second != null)
+            {
+                var item = ParseSong(items[1]);
+                second(item);
+                if (item != null && items.Length == 3 && third != null) third(ParseSong(items[2]));
+            }
             return next;
         }
 
@@ -177,7 +182,7 @@ internal sealed partial class SyncedLyrics
                 Duration = duration / 1000.0, Player = SpotifyPlayer };
         }
 
-        internal static Track Read(Track current, Action<Track> second)
+        internal static Track Read(Track current, Action<Track> second, Action<Track> third = null)
         {
             int version;
             string bearer;
@@ -202,7 +207,7 @@ internal sealed partial class SyncedLyrics
                     lock (Gate) bearer = access;
                 }
                 var result = RequestJson("https://api.spotify.com/v1/me/player/queue", null, bearer);
-                lock (Gate) return generation == version ? ParseQueue(result, current, second) : null;
+                lock (Gate) return generation == version ? ParseQueue(result, current, second, third) : null;
             }
             catch (Exception error)
             {

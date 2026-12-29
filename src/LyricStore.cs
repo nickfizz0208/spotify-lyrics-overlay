@@ -108,7 +108,15 @@ internal sealed partial class SyncedLyrics
     // Lyric decisions use the shifted position; the playback clock itself does not.
     private double LyricPosition(Track track, DateTimeOffset now)
     {
-        return track.PositionAt(now) + EffectiveOffset(Lines);
+        return Calibrated(track.PositionAt(now), Lines);
+    }
+
+    internal double Calibrated(double seconds, List<Line> rows)
+    {
+        double delta = EffectiveOffset(rows);
+        if (offset == 0 && Provider == Automatic && rows != null && rows.Count > 0 && rows[0].Source != 0)
+            delta = Math.Max(-1.5, Math.Min(1.5, delta + seconds * rows[0].AutomaticRate));
+        return seconds + delta;
     }
 
     internal double EffectiveOffset(List<Line> rows)
@@ -250,7 +258,7 @@ internal sealed partial class SyncedLyrics
         public int Format, Variant;
         public string Recording;
         public int? SavedTranslation;
-        public double Auto;
+        public double Auto, Rate;
         public long Fetched;
         public List<StoredLine> Lines;
     }
@@ -273,6 +281,7 @@ internal sealed partial class SyncedLyrics
         var rows = ReadLyricsFile(CachePath(track), false, out variant);
         // Older caches may include a localized artist/title header. Never
         // modify the cache file or the original import.
+        if (rows != null && track.Length > 0 && rows.Last().Seconds > track.Length + 3) return null;
         if (rows != null && rows.Count > 1) rows = StripCredits(rows, track);
         return rows;
     }
@@ -356,8 +365,26 @@ internal sealed partial class SyncedLyrics
                     if (Translation == OriginalOnly || (Translation == ExistingTranslation &&
                         stored.SavedTranslation != ExistingTranslation)) line.Chinese = null;
                 }
-                if (variant == 0 && Provider == Automatic && Math.Abs(stored.Auto) <= 1.5) line.AutomaticOffset = stored.Auto;
+                if (variant == 0 && Provider == Automatic && Math.Abs(stored.Auto) <= 1.5)
+                {
+                    line.AutomaticOffset = stored.Auto;
+                    if (Math.Abs(stored.Rate) <= .01) line.AutomaticRate = stored.Rate;
+                }
                 lines.Add(line);
+            }
+            if (!correction)
+            {
+                if (!lines.Any(r => !string.IsNullOrWhiteSpace(r.Text)) || lines.Count > 8000 ||
+                    lines.Any(r => r.Source != lines[0].Source || r.Text.Length > 16384)) return null;
+                for (int i = lines.Count - 1; i > 0; i--)
+                    if (lines[i].Seconds == lines[i-1].Seconds && lines[i].Text == lines[i-1].Text)
+                    {
+                        var kept = lines[i-1];
+                        kept.Words = kept.Words ?? lines[i].Words;
+                        kept.Chinese = kept.Chinese ?? lines[i].Chinese;
+                        kept.Reading = kept.Reading ?? lines[i].Reading;
+                        lines.RemoveAt(i);
+                    }
             }
             // Most recently used files survive the size limit.
             if (!correction) File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
@@ -407,6 +434,7 @@ internal sealed partial class SyncedLyrics
                 Format = CacheFormat, Variant = variant, Fetched = fetched.Ticks,
                 Recording = correction ? track.Key : null,
                 SavedTranslation = correction ? (int?)Translation : null,
+                Rate = variant == 0 && Provider == Automatic ? lines[0].AutomaticRate : 0,
                 Auto = variant == 0 && Provider == Automatic ? lines[0].AutomaticOffset : 0,
                 Lines = lines.Select(line => new StoredLine
                 {
