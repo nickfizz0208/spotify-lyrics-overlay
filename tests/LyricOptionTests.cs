@@ -482,6 +482,17 @@ internal static partial class OverlayUpdateTests
         Assert(SyncedLyrics.ConsensusOffset(late, new[] { first, second }) == 0, "reject drifting clocks");
         first[0].Reading = "anchor";
         Assert(SyncedLyrics.SourceQuality(first) > SyncedLyrics.SourceQuality(late), "reading coverage tie break");
+        var profileValues = new int[24];
+        profileValues[2] = 500;
+        profileValues[3] = 280;
+        profileValues[8] = SyncedLyrics.RowChoices[0];
+        Assert(Overlay.ValidProfile(profileValues), "extended game profile");
+        profileValues[12] = Overlay.Limits.Length;
+        Assert(!Overlay.ValidProfile(profileValues), "reject invalid frame limit");
+        for (int mode = 0; mode < 4; mode++)
+            Assert(LyricsFrame.MotionPosition(0, mode, 2) == 0 && LyricsFrame.MotionPosition(1, mode, 2) == 1,
+                "motion endpoints " + mode);
+        Assert(LyricsFrame.MotionPosition(.8f, 3, 2) > 1, "elastic overshoot");
         Assert(Overlay.ValidProfile(new[] { -200, 10, 500, 280, 1, 1 }) &&
             !Overlay.ValidProfile(new[] { 0, 0, 500, 280, 99, 1 }), "profile bounds and preset validation");
         Assert(Romanization.ConvertLine("何時から何時まで", true) == "nanjikarananjimade" &&

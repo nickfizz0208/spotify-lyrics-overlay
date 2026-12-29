@@ -1193,17 +1193,34 @@ internal sealed partial class SyncedLyrics
 
     internal Bitmap Render(Size size, float textScale)
     {
+        return RenderForProfile(size, textScale, RowCount, false, false, null, Centered);
+    }
+
+    internal Bitmap RenderForProfile(Size size, float textScale, int count, bool hideTranslation,
+        bool hideReading, string font, bool centered)
+    {
+        bool original = Centered;
+        try
+        {
+            Centered = centered;
+            return RenderVisible(size, textScale, count, hideTranslation, hideReading, font ?? lyricFont);
+        }
+        finally { Centered = original; }
+    }
+
+    private Bitmap RenderVisible(Size size, float textScale, int count, bool hideTranslation, bool hideReading, string family)
+    {
         if (index == Hidden)
         {
             if (Countdown == 0 || !playing || Lines == null) return null;
             return RenderRows(size, new[] { new string('●', 4 - Countdown) + new string('○', Countdown - 1) },
-                textScale * 0.7f, false, lyricFont);
+                textScale * 0.7f, false, family);
         }
-        if (index == Intro) return RenderRows(size, new[] { japaneseSong ? title : Traditional(title), japaneseSong ? artist : Traditional(artist) }, textScale, true, lyricFont);
+        if (index == Intro) return RenderRows(size, new[] { japaneseSong ? title : Traditional(title), japaneseSong ? artist : Traditional(artist) }, textScale, true, family);
 
         Line line = Lines[index];
-        int center = RowCount / 2;
-        var text = new string[RowCount];
+        int center = count / 2;
+        var text = new string[count];
         for (int i = 0; i < text.Length; i++) text[i] = "";
         text[center] = line.Display;
         // Neighbours appear only while each one stays on screen until the next starts,
@@ -1222,7 +1239,8 @@ internal sealed partial class SyncedLyrics
         }
         // Without real word timing the sweep is only a guess, so it is optional.
         bool sweep = Karaoke && (line.Words != null || EstimateKaraoke);
-        return RenderRows(size, text, textScale, false, lyricFont, CurrentTranslation, sweep ? line : null, CurrentReading);
+        return RenderRows(size, text, textScale, false, family, hideTranslation ? null : CurrentTranslation,
+            sweep ? line : null, hideReading ? null : CurrentReading);
     }
 
     internal int HighlightDelay(KaraokeMask mask, DateTimeOffset now, bool game)

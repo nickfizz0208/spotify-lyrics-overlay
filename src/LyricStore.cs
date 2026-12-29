@@ -301,7 +301,8 @@ internal sealed partial class SyncedLyrics
         var rows = ReadLyricsFile(CorrectionPath(track), true, out variant);
         if (rows == null || variant != 0 || rows.Last().Seconds > track.Length + 3 ||
             (Provider != Automatic && Provider != rows[0].Source)) return null;
-        return rows.Any(x => x.ManualReading) ? rows : StripCredits(rows, track);
+        // Explicit edits, including deliberate title lines, take precedence over provider cleanup.
+        return rows;
     }
 
     private List<Line> ReadLyricsFile(string path, bool correction, out int variant, Action<string> identity = null, bool local = false)
@@ -375,7 +376,7 @@ internal sealed partial class SyncedLyrics
             if (!correction)
             {
                 if (!lines.Any(r => !string.IsNullOrWhiteSpace(r.Text)) || lines.Count > 8000 ||
-                    lines.Any(r => r.Source != lines[0].Source || r.Text.Length > 16384)) return null;
+                    lines.Any(r => (Provider != Automatic && r.Source != lines[0].Source) || r.Text.Length > 16384)) return null;
                 for (int i = lines.Count - 1; i > 0; i--)
                     if (lines[i].Seconds == lines[i-1].Seconds && lines[i].Text == lines[i-1].Text)
                     {
