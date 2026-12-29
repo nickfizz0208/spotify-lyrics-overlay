@@ -86,12 +86,26 @@ internal sealed class OverlayRelease
         {
             var response = ex as RequestStatusException;
             int status = response == null ? 0 : (int)response.StatusCode;
-            bool usableFallback = status == 403 || status == 429 || status >= 500 ||
+            bool usableFallback = status == 404 || status == 408 || status == 403 || status == 429 || status >= 500 ||
                 ex.Status == WebExceptionStatus.NameResolutionFailure ||
                 ex.Status == WebExceptionStatus.ConnectFailure || ex.Status == WebExceptionStatus.ConnectionClosed ||
+                ex.Status == WebExceptionStatus.ReceiveFailure || ex.Status == WebExceptionStatus.SendFailure ||
                 ex.Status == WebExceptionStatus.Timeout;
             if (!usableFallback) throw;
-            return releasePage();
+            try { return releasePage(); }
+            catch (WebException fallback)
+            {
+                // Retry once after a transient outage, never bypass rate limits or TLS failures.
+                var http = fallback as RequestStatusException;
+                if (status == 403 || status == 429 || (response != null && !string.IsNullOrEmpty(response.RetryAfter)) ||
+                    (http != null && !string.IsNullOrEmpty(http.RetryAfter))) throw;
+                if (http != null ? (int)http.StatusCode < 500 :
+                    fallback.Status != WebExceptionStatus.Timeout && fallback.Status != WebExceptionStatus.ConnectFailure &&
+                    fallback.Status != WebExceptionStatus.ConnectionClosed && fallback.Status != WebExceptionStatus.NameResolutionFailure &&
+                    fallback.Status != WebExceptionStatus.ReceiveFailure && fallback.Status != WebExceptionStatus.SendFailure) throw;
+                System.Threading.Thread.Sleep(750);
+                return api();
+            }
         }
     }
 
@@ -99,12 +113,7 @@ internal sealed class OverlayRelease
     {
         using (var data = new MemoryStream())
         {
-            try { Download(new Uri(LatestApi), data, 512 * 1024, 0, null); }
-            catch (RequestStatusException ex)
-            {
-                if (ex.StatusCode != HttpStatusCode.NotFound) throw;
-                return null;
-            }
+            Download(new Uri(LatestApi), data, 512 * 1024, 0, null);
             return ParseRelease(Encoding.UTF8.GetString(data.ToArray()), CurrentVersion);
         }
     }
