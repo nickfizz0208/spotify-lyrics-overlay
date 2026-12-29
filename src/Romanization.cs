@@ -221,6 +221,14 @@ internal static class Romanization
 
     private static readonly string[] ClockDigits = { "", "いち", "に", "さん", "よ", "ご", "ろく", "しち", "はち", "く" };
 
+    private static int CalendarNumber(string value)
+    {
+        int number;
+        if (int.TryParse(value, out number)) return number;
+        int tens = value.StartsWith("二十", StringComparison.Ordinal) ? 20 : value[0] == '十' ? 10 : 0;
+        return tens + "十一二三四五六七八九".IndexOf(value[value.Length-1]);
+    }
+
     private static string ResolveJapaneseTerms(string text)
     {
         // Some catalogues simplify Japanese kanji along with Chinese translations.
@@ -229,13 +237,16 @@ internal static class Romanization
         const string standard = "誰張動蟻飛満風確夢掻飲見進師";
         for (int i = 0; i < variants.Length; i++)
             if (text.IndexOf(variants[i]) >= 0) text = text.Replace(variants[i], standard[i]);
-        // Calendar days after a month have irregular readings (distinct from durations).
-        text = Regex.Replace(text, @"(?<=[0-9一二三四五六七八九十]月)(1[04]|2[04]|[1-9])日(?!間)", m =>
+        // Explicit ruby takes precedence for names and nonstandard sung readings.
+        text = Regex.Replace(text, @"[|｜]?[一-鿿々]{1,12}《([ぁ-ゖァ-ヺー]{1,32})》", "$1");
+        // Protect irregular dates from reanalysis as particles (e.g. hatsuka).
+        text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十])([1-9]|1[012]|十[一二]?|[一二三四五六七八九])月(1[04]|2[04]|[1-9]|十[四]?|二十[四]?|[一二三四五六七八九])日(?!間)", m =>
         {
-            string[] days = { "", "ついたち", "ふつか", "みっか", "よっか", "いつか", "むいか",
-                "なのか", "ようか", "ここのか", "とおか" };
-            int day = int.Parse(m.Groups[1].Value);
-            return day <= 10 ? days[day] : day == 14 ? "じゅうよっか" : day == 20 ? "はつか" : "にじゅうよっか";
+            string[] months = { "", "ichi", "ni", "san", "shi", "go", "roku", "shichi", "hachi", "ku", "juu", "juuichi", "juuni" };
+            string[] days = { "", "tsuitachi", "futsuka", "mikka", "yokka", "itsuka", "muika",
+                "nanoka", "youka", "kokonoka", "tooka" };
+            int month = CalendarNumber(m.Groups[1].Value), day = CalendarNumber(m.Groups[2].Value);
+            return months[month] + "gatsu " + (day <= 10 ? days[day] : day == 14 ? "juuyokka" : day == 20 ? "hatsuka" : "nijuuyokka");
         });
         // Spoken clock hours use yo, shichi and ku, unlike ordinary counting.
         text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十])([01]?\d|2[0-4])時(?!間)", m =>

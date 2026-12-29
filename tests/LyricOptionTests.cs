@@ -523,6 +523,9 @@ internal static partial class OverlayUpdateTests
         Assert(Romanization.OfflineJapanese("学校へ").Trim() == "gakkou e" &&
             Romanization.OfflineJapanese("わたしは").Trim() == "watashi wa" &&
             Romanization.OfflineJapanese("生まれる 生きる") == "umareru ikiru", "Japanese segmentation and inflection");
+        Assert(Romanization.ConvertLine("五月二十日", true) == "gogatsu hatsuka" &&
+            Romanization.ConvertLine("4月1日", true) == "shigatsu tsuitachi", "calendar readings preserve irregular days");
+        Assert(Romanization.ConvertLine("｜明日香《あすか》", true) == "asuka", "explicit name reading");
         Assert(Romanization.ReadKana("イェー グェ グウェ") == "yee gwe guwe", "extended kana and long vowel");
         Assert(Romanization.ConvertLine("밥 먹어 할 수 끝", false) == "bam meogeo hal ssu kkeut", "spaced nasal and tense consonants");
         Assert(Romanization.ConvertLine("옷, 나", false) == "ot, na", "no sandhi across punctuation");
