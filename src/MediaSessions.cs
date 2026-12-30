@@ -201,6 +201,7 @@ internal sealed partial class SyncedLyrics
                 Interlocked.Exchange(ref wakePosted, 0);
                 if (stopped || unavailable || MediaWake == null || sender != watched) return;
                 retryMetadataUntil = DateTimeOffset.UtcNow.AddMilliseconds(420);
+                cardMetadataPending = true;
                 metadataPending = true;
                 nextRead = DateTime.MinValue;
                 MediaWake();
@@ -220,6 +221,36 @@ internal sealed partial class SyncedLyrics
             MediaWake = null;
         }
         CancelLookup();
+    }
+
+    private bool cardMetadataPending;
+    internal Track CardTrack { get { return metadataPending || cardMetadataPending ? null : latestTrack; } }
+    internal volatile bool WantArtwork;
+
+    private static Func<System.Drawing.Bitmap> Artwork(GlobalSystemMediaTransportControlsSessionMediaProperties properties)
+    {
+        try
+        {
+            var thumbnail = properties.Thumbnail;
+            if (thumbnail == null) return null;
+            return delegate
+            {
+                using (var input = Await(thumbnail.OpenReadAsync()))
+                {
+                    if (input.Size == 0 || input.Size > 4194304) return null;
+                    var bytes = new byte[(int)input.Size];
+                    using (var reader = new Windows.Storage.Streams.DataReader(input))
+                    {
+                        if (Await<uint>(reader.LoadAsync((uint)bytes.Length)) != bytes.Length) return null;
+                        reader.ReadBytes(bytes);
+                    }
+                    using (var stream = new System.IO.MemoryStream(bytes))
+                    using (var image = System.Drawing.Image.FromStream(stream))
+                        return new System.Drawing.Bitmap(image, 160, 160);
+                }
+            };
+        }
+        catch (Exception) { return null; }
     }
 
     private Track ReadPlayer()
@@ -250,6 +281,7 @@ internal sealed partial class SyncedLyrics
         double duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;
         return new Track
         {
+            Artwork = WantArtwork ? Artwork(properties) : null,
             Title = title, Artist = artist,
             Album = (properties.AlbumTitle ?? "").Trim(),
             Position = Math.Max(0, (timeline.Position - timeline.StartTime).TotalSeconds),

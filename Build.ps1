@@ -35,7 +35,7 @@ $references = @(
     '/r:System.Web.dll'
     '/r:System.IO.Compression.dll'
 )
-$references += 'Foundation','Graphics','Media','UI','System','Globalization' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
+$references += 'Foundation','Graphics','Media','Storage','UI','System','Globalization' | ForEach-Object { "/r:$metadata\Windows.$_.winmd" }
 if (!(Test-Path -LiteralPath $compiler) -or !$facade -or !$eventFacade) {
     throw 'Windows .NET Framework compiler and reference assemblies are required.'
 }
@@ -69,6 +69,7 @@ using System.Reflection;
         'src\SongTools.cs'
         'src\QueuePreload.cs'
         'src\SpotifyQueueApi.cs'
+        'src\PlayingCard.cs'
         'src\OverlayOptions.cs'
         'src\GameLoad.cs'
         'src\InkDialog.cs'

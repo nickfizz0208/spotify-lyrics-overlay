@@ -195,6 +195,14 @@
 
 字幕位置、對齊、行數、逐字高亮、字級、陰影、歌詞來源、翻譯、是否讀取瀏覽器播放、影片播放時自動隱藏與更新偏好存於 `HKCU\Software\SpotifyLyricsOverlay`，匯入的 LRC 位於 `%LOCALAPPDATA%\SpotifyLyricsOverlay\Lyrics`。登入啟動使用目前使用者的 Windows 啟動設定。
 
+### 目前播放小卡
+
+![隔離版小卡與模擬封面](docs/playing-card.png)
+
+設定 → 浮窗 → **目前播放小卡** 預設關閉。開啟後可拖曳到其他螢幕，位置會保留。滑鼠停在歌名上可查看完整曲名。小卡使用 Windows 媒體工作階段提供的封面，遊戲模式或全螢幕時暫時隱藏。
+
+小卡的 **＋** 使用獨立的 Spotify 授權。請依下方方式建立應用程式並登記相同的返回網址。第一次按 ＋ 後輸入公開 Client ID，允許讀取目前播放及寫入收藏。授權僅留在記憶體，按第二次才會收藏。關閉小卡或結束程式即清除這份授權。勾號只代表本次已成功加入，沒有勾號不代表尚未收藏。無法核對 Spotify 當前曲目時不會寫入，也不會取消收藏。
+
 ### Spotify 下一首預載
 
 想關閉側欄也能預載，在 [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) 建立 Web API 應用程式，登記 `http://127.0.0.1:43819/callback`。開啟浮窗設定 → 播放器 → Spotify 背景佇列 → 連結 Spotify，輸入公開 Client ID，在瀏覽器授權讀取播放狀態與佇列。請勿輸入 Client Secret。應用程式資格與可用帳號依 Spotify 規定。

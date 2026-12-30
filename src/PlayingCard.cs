@@ -1,0 +1,326 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+using System.Threading.Tasks;
+using Microsoft.Win32;
+using Api = SyncedLyrics.SpotifyQueueApi;
+using Track = SyncedLyrics.Track;
+
+internal sealed partial class Overlay
+{
+    private PlayingCard playingCard;
+    private Point? cardPosition;
+    internal bool CardEnabled { get { return syncedLyrics.WantArtwork; } }
+
+    private void LoadCard()
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(SettingsKey + @"\PlayingCard"))
+            {
+                if (key == null) return;
+                syncedLyrics.WantArtwork = object.Equals(key.GetValue("Enabled"), 1);
+                if (key.GetValue("X") is int && key.GetValue("Y") is int)
+                    cardPosition = new Point((int)key.GetValue("X"), (int)key.GetValue("Y"));
+            }
+        }
+        catch (Exception) { syncedLyrics.WantArtwork = false; }
+    }
+
+    private void SaveCard()
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(SettingsKey + @"\PlayingCard"))
+            {
+                key.SetValue("Enabled", CardEnabled ? 1 : 0);
+                if (cardPosition.HasValue)
+                {
+                    key.SetValue("X", cardPosition.Value.X);
+                    key.SetValue("Y", cardPosition.Value.Y);
+                }
+            }
+        }
+        catch (Exception) { Hint("目前播放小卡", "無法儲存小卡設定"); }
+    }
+
+    internal bool SetCardEnabled(bool enabled)
+    {
+        syncedLyrics.WantArtwork = enabled;
+        if (!enabled)
+        {
+            Api.ForgetLibrary();
+            if (playingCard != null) playingCard.Dispose();
+            playingCard = null;
+        }
+        SaveCard();
+        if (enabled) RefreshCard();
+        return enabled;
+    }
+
+    private long nextCardCheck;
+    private bool suppressCard;
+    private void RefreshCard()
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (now >= nextCardCheck)
+        {
+            nextCardCheck = now + System.Diagnostics.Stopwatch.Frequency / 2;
+            suppressCard = DesktopUpdates.ForegroundIsFullscreen();
+        }
+        if (playingCard == null || playingCard.IsDisposed)
+            playingCard = new PlayingCard(syncedLyrics, cardPosition, p => { cardPosition = p; SaveCard(); });
+        playingCard.UpdateTrack(syncedLyrics.CardTrack, Shortcuts.GameMode || suppressCard);
+    }
+}
+
+internal sealed class PlayingCard : Form
+{
+    private readonly SyncedLyrics source;
+    private readonly Action<Point> moved;
+    private readonly ToolTip tip = new ToolTip { ShowAlways = true };
+    private Track track;
+    private Bitmap cover;
+    private bool requested, saving, saved, dragging;
+    private int generation, progress, pressed, hover = -1;
+    private Point grab;
+    private string status;
+    private static readonly Color Accent = Color.FromArgb(87, 228, 165);
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams
+    {
+        // Request TOPMOST at creation. Form.TopMost calls SetWindowPos without NOACTIVATE.
+        get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x80 | 0x08; return cp; }
+    }
+
+    internal PlayingCard(SyncedLyrics lyrics, Point? position, Action<Point> remember)
+    {
+        source = lyrics;
+        moved = remember;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        DoubleBuffered = true;
+        BackColor = Color.FromArgb(25, 27, 33);
+        var area = (position.HasValue ? Screen.FromPoint(position.Value) : Screen.PrimaryScreen).WorkingArea;
+        Location = position ?? area.Location;
+        using (var graphics = CreateGraphics())
+            ClientSize = new Size((int)(372 * graphics.DpiX / 96), (int)(76 * graphics.DpiY / 96));
+        int margin = Height / 4;
+        Location = Overlay.ClampLocation(position ?? new Point(area.Left + margin, area.Bottom - Height - margin), Size, area);
+        Shape();
+    }
+
+    private void Shape()
+    {
+        using (var path = new GraphicsPath())
+        {
+            path.AddArc(0, 0, Height, Height, 90, 180);
+            path.AddArc(Width - Height, 0, Height, Height, 270, 180);
+            path.CloseFigure();
+            Region = new Region(path);
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == 0x02e0 || m.Msg == 0x007e || m.Msg == 0x001a)
+        {
+            if (m.Msg == 0x02e0)
+            {
+                int dpi = m.WParam.ToInt32() & 0xffff;
+                ClientSize = new Size(372 * dpi / 96, 76 * dpi / 96);
+            }
+            Shape();
+            Location = Overlay.ClampLocation(Location, Size, Screen.FromControl(this).WorkingArea);
+        }
+        if (m.Msg == 0x21) m.Result = (IntPtr)3; // MA_NOACTIVATE
+    }
+
+    private static bool Same(Track a, Track b)
+    {
+        return a == b || (a != null && b != null && a.Player == b.Player && a.Title == b.Title &&
+            a.Artist == b.Artist && a.Album == b.Album && Math.Round(a.Length) == Math.Round(b.Length));
+    }
+
+    internal void UpdateTrack(Track next, bool hidden)
+    {
+        bool changed = !Same(track, next);
+        bool redraw = changed || (next != null && track.Playing != next.Playing);
+        track = next;
+        if (changed)
+        {
+            generation++;
+            saved = requested = false;
+            pressed = -1;
+            status = null;
+            hover = -1;
+            tip.SetToolTip(this, null);
+            if (cover != null) cover.Dispose();
+            cover = null;
+        }
+        if (hidden) { if (Visible) Hide(); return; }
+        if (!Visible) { Show(); redraw = true; }
+        if (track != null && !requested && track.Artwork != null) LoadCover(track.Artwork, generation);
+        int value = track == null || track.Length <= 0 ? 0 :
+            (int)(Math.Max(0, Math.Min(1, track.PositionAt(DateTimeOffset.UtcNow) / track.Length)) * (Width - Height));
+        if (redraw || value != progress) { progress = value; Invalidate(); }
+    }
+
+    private async void LoadCover(Func<Bitmap> read, int version)
+    {
+        requested = true;
+        Bitmap image;
+        try { image = await Task.Run(read); }
+        catch (Exception) { return; }
+        if (image == null) return;
+        if (IsDisposed || version != generation) { image.Dispose(); return; }
+        cover = image;
+        Invalidate();
+    }
+
+    private bool Eligible { get { return track != null && track.Player == SyncedLyrics.SpotifyPlayer && track.Length > 0; } }
+    private int Part(int x) { return x >= Width - Height * 3 / 4 ? 2 : x >= Width - Height * 5 / 4 ? 1 : 0; }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        grab = e.Location;
+        pressed = Part(e.X);
+        dragging = pressed == 0;
+        Capture = true;
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        if (!Capture) dragging = false;
+        base.OnMouseCaptureChanged(e);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (dragging)
+        {
+            Point p = Cursor.Position;
+            Location = Overlay.ClampLocation(new Point(p.X - grab.X, p.Y - grab.Y), Size, Screen.FromPoint(p).WorkingArea);
+            return;
+        }
+        int part = Part(e.X);
+        if (part == hover) return;
+        hover = part;
+        Cursor = part == 0 ? Cursors.SizeAll : Cursors.Hand;
+        tip.SetToolTip(this, part == 2 ? (!Eligible ? "僅支援可確認的 Spotify 歌曲" :
+            saved ? "已加入喜愛的歌曲" : Api.CanSave ? "加入喜愛的歌曲" : "授權 Spotify 收藏") :
+            part == 1 ? "播放或暫停" : track == null ? "拖曳移動小卡" : track.Title + " — " + track.Artist);
+    }
+
+    protected override async void OnMouseUp(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left) return;
+        Capture = false;
+        if (pressed == 0) { moved(Location); return; }
+        if (pressed != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
+        if (pressed == 1) { await source.SendCommand(SyncedLyrics.TogglePlayback); return; }
+        if (!Eligible || saving || saved) return;
+        int version = generation;
+        saving = true;
+        status = null;
+        Invalidate();
+        try
+        {
+            if (!Api.CanSave)
+            {
+                SettingsWindow.AuthorizeSpotify(this, true);
+                if (IsDisposed) { Api.ForgetLibrary(); return; }
+                if (version == generation) status = Api.CanSave ? "已授權，再按 ＋ 收藏" : "尚未授權";
+                return;
+            }
+            bool ok = await Api.SaveCurrent(track, () => !IsDisposed && Visible && generation == version && Same(track, source.CardTrack));
+            if (version == generation)
+            {
+                saved = ok;
+                status = ok ? null : "無法確認目前曲目";
+            }
+        }
+        catch (Exception ex)
+        {
+            var web = ex as System.Net.WebException;
+            using (var response = web == null ? null : web.Response as System.Net.HttpWebResponse)
+                if (response != null && (int)response.StatusCode == 401) Api.ForgetLibrary();
+            if (version == generation) status = "收藏未確認，請稍後重試";
+        }
+        finally
+        {
+            saving = false;
+            if (!IsDisposed) { hover = -1; tip.SetToolTip(this, null); Invalidate(); }
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float s = Height / 76f;
+        int d = Height - (int)(16 * s);
+        var art = new Rectangle((Height - d) / 2, (Height - d) / 2, d, d);
+        using (var clip = new GraphicsPath())
+        {
+            clip.AddEllipse(art);
+            var state = g.Save();
+            g.SetClip(clip);
+            if (cover != null) g.DrawImage(cover, art);
+            else
+            {
+                using (var brush = new LinearGradientBrush(art, Color.Teal, Color.MidnightBlue, 45f)) g.FillRectangle(brush, art);
+                Label(g, "♪", 0, 0, 76, 76, 28, Color.White, true);
+            }
+            g.Restore(state);
+        }
+        Label(g, track == null ? "等待播放" : track.Title, 80, 12, 193, 27, 16, Color.White, false);
+        Label(g, status ?? (track == null ? "拖曳移動小卡" : track.Artist), 81, 39, 192, 23, 13,
+            status == null ? Color.FromArgb(195, 201, 212) : Accent, false);
+        g.ScaleTransform(s, s);
+        if (track != null && track.Playing)
+        {
+            g.FillRectangle(Brushes.White, 289, 30, 4, 16);
+            g.FillRectangle(Brushes.White, 297, 30, 4, 16);
+        }
+        else g.FillPolygon(track == null ? Brushes.Gray : Brushes.White,
+            new Point[] { new Point(290, 29), new Point(290, 47), new Point(304, 38) });
+        using (var pen = new Pen(Eligible ? Accent : Color.Gray, 2))
+        {
+            pen.StartCap = pen.EndCap = LineCap.Round;
+            g.DrawEllipse(pen, 321, 24, 28, 28);
+            if (saved) g.DrawLines(pen, new Point[] { new Point(328, 38), new Point(333, 43), new Point(342, 33) });
+            else
+            {
+                g.DrawLine(pen, 329, 38, 341, 38);
+                if (!saving) g.DrawLine(pen, 335, 32, 335, 44);
+            }
+            g.ResetTransform();
+            pen.Color = Color.FromArgb(66, 69, 77);
+            pen.Width = 2 * s;
+            g.DrawLine(pen, Height / 2, Height - 3 * s, Width - Height / 2, Height - 3 * s);
+            pen.Color = Accent;
+            if (progress > 0) g.DrawLine(pen, Height / 2, Height - 3 * s, Height / 2 + progress, Height - 3 * s);
+        }
+    }
+
+    private void Label(Graphics g, string text, int x, int y, int w, int h, int size, Color color, bool center)
+    {
+        float s = Height / 76f;
+        using (var font = new Font("Microsoft JhengHei UI", size * s, size >= 16 ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+            TextRenderer.DrawText(g, text, font, new Rectangle((int)(x*s), (int)(y*s), (int)(w*s), (int)(h*s)), color,
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis | (center ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !IsDisposed) { tip.Dispose(); if (cover != null) cover.Dispose(); }
+        base.Dispose(disposing);
+    }
+}
