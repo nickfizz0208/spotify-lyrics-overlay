@@ -737,6 +737,16 @@ internal static partial class OverlayUpdateTests
         Assert(groups.Length == 2 && groups[0].Until == 4 && groups[0].Start == 0 && groups[0].End == 2 &&
             KaraokeMask.ReadingWords(compound, compound.Words, "stale") == null,
             "group indivisible Japanese compound and invalidate stale mapping");
+        var cleanRows = SyncedLyrics.Parse("[00:05]甲乙丙丁\n[00:08]下一句\n[00:10]\n[00:20]末段");
+        Assert(SyncedLyrics.DisplayIndex(cleanRows, 4.9, 30, 1) == SyncedLyrics.Hidden &&
+            SyncedLyrics.DisplayIndex(cleanRows, 4.5, 30, 2) == 0 &&
+            SyncedLyrics.DisplayIndex(cleanRows, 7.9, 30, 3) == 0 &&
+            SyncedLyrics.DisplayIndex(cleanRows, 19, 30, 3) == 3, "clean lead-in after intro and silence only");
+        Assert(KaraokeMask.Estimate(cleanRows[0], 8).Length == 4 && cleanRows[0].Words == null,
+            "Chinese highlight estimates remain separate from real timing");
+        Assert(LineWrap.Break("今天明天後天", 5) < 5, "avoid a lone trailing character");
+        Assert(UpdateWorker.FailureKind(new TimeoutException("private")).Contains("逾時") &&
+            !UpdateWorker.FailureKind(new IOException("private")).Contains("private"), "rollback category omits private details");
         var heldBeat = KaraokeMask.Estimate(SyncedLyrics.Parse("[00:00]きっと…ね！")[0], 4);
         Assert(heldBeat[1].End - heldBeat[1].Start < heldBeat[0].End &&
             heldBeat[2].End < heldBeat[3].Start && Math.Abs(heldBeat[3].End - 4) < 0.001,

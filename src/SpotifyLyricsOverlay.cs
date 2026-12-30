@@ -436,6 +436,7 @@ internal sealed partial class Overlay : Form
                 Shortcuts.Load(key);
                 Motion = Math.Max(0, Math.Min(3, key.GetValue("Motion") as int? ?? 0));
                 Intensity = Math.Max(0, Math.Min(2, key.GetValue("MotionIntensity") as int? ?? 1));
+                syncedLyrics.CleanMode = Math.Max(0, Math.Min(3, key.GetValue("CleanMode") as int? ?? 0));
                 FrameLimit = Math.Max(0, Math.Min(Limits.Length - 1, key.GetValue("MotionLimit") as int? ?? 0));
                 UiTheme.Load(key);
                 var spacing = key.GetValue("LineSpacing") as byte[];
@@ -535,6 +536,7 @@ internal sealed partial class Overlay : Form
                 key.SetValue("Motion", Motion);
                 key.SetValue("MotionIntensity", Intensity);
                 key.SetValue("MotionLimit", FrameLimit);
+                key.SetValue("CleanMode", syncedLyrics.CleanMode);
                 key.SetValue("LineSpacing", Array.ConvertAll(syncedLyrics.Spacing, x => (byte)x));
                 key.SetValue("Presentation", Array.ConvertAll(syncedLyrics.Presentation, x => (byte)x));
                 key.SetValue("LyricRows", syncedLyrics.RowCount);

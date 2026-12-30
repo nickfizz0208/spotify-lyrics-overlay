@@ -256,7 +256,7 @@ internal static class UpdateWorker
         shell.SetApartmentState(ApartmentState.STA);
         shell.Start();
         Task<Process> start = completion.Task;
-        if (Task.WhenAny(start, Task.Delay(25000)).GetAwaiter().GetResult() != start)
+        if (Task.WhenAny(start, Task.Delay(args.StartsWith("--update-ready ", StringComparison.Ordinal) ? 90000 : 25000)).GetAwaiter().GetResult() != start)
         {
             start.ContinueWith(late =>
             {
@@ -323,6 +323,7 @@ internal static class UpdateWorker
             catch (Exception ex)
             {
                 RecordFailure(stage, ex);
+                if (canRestart && launch == (Func<string, string, Process>)Start) SaveDiagnostic(ex);
                 if (canRestart)
                 {
                     keepBackup = File.Exists(Path.Combine(stage, BackupName));
@@ -390,7 +391,7 @@ internal static class UpdateWorker
                 var timeout = Stopwatch.StartNew();
                 while (!healthy.WaitOne(100))
                 {
-                    if (child.HasExited || timeout.Elapsed > TimeSpan.FromSeconds(25))
+                    if (child.HasExited || timeout.Elapsed > TimeSpan.FromSeconds(45))
                         throw new IOException("新版本未能完成啟動。");
                 }
                 if (child.WaitForExit(500)) throw new IOException("新版本已結束。");
@@ -411,6 +412,27 @@ internal static class UpdateWorker
     {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("更新路徑不能是連結或重新解析點。");
+    }
+
+    internal static string FailureKind(Exception error)
+    {
+        var native = error as System.ComponentModel.Win32Exception;
+        if (native != null && native.NativeErrorCode == 1223) return "Windows 啟動確認已取消";
+        if (error is TimeoutException) return "等待 Windows 啟動確認逾時";
+        if (error is UnauthorizedAccessException) return "無法寫入安裝位置";
+        return "檔案替換或新版啟動失敗";
+    }
+
+    // Store only a bounded diagnostic, never paths, exception text or arguments.
+    private static void SaveDiagnostic(Exception error)
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(SettingsKey))
+                key.SetValue("LastUpdateFailure", DateTime.UtcNow.ToString("u") + " " +
+                    FailureKind(error) + " 0x" + error.HResult.ToString("X8"));
+        }
+        catch (Exception) { } // logging cannot block rollback
     }
 
     private static void RecordFailure(string stage, Exception error)

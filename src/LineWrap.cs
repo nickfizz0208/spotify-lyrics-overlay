@@ -26,6 +26,8 @@ internal static class LineWrap
             if (Closing.IndexOf(text[i]) >= 0 || Opening.IndexOf(text[i - 1]) >= 0 ||
                 (space && i >= 2 && Opening.IndexOf(text[i - 2]) >= 0)) continue;
             int score = Math.Abs(i - middle) * 4 - (space ? length / 2 : 0);
+            if (length >= 6 && (length - i == 1 || i == 1 || (space && i == 2))) score += length * 4;
+            if (wide && char.IsDigit(text[i - 1]) && "年月日時分秒點歲".IndexOf(text[i]) >= 0) score += 12;
             int before = space ? i - 2 : i - 1;
             if (before >= 0 && "、。，,.!?！？;；".IndexOf(text[before]) >= 0) score -= 6;
             if (wide && "はがをにへでのと".IndexOf(text[i]) >= 0) score += 5;

@@ -166,7 +166,7 @@ internal sealed class KaraokeMask
     {
         string text = line.Text;
         if (end <= line.Seconds || text.Length > 512 || end - line.Seconds > 10 ||
-            !Regex.IsMatch(text, "[A-Za-zぁ-ヺ가-힣]")) return null;
+            !Regex.IsMatch(text, "[A-Za-zぁ-ヺ가-힣一-鿿]")) return null;
         var units = Units.Matches(text);
         if (units.Count < 2 || units.Count > 80) return null;
         var weights = new double[units.Count];
@@ -187,7 +187,8 @@ internal sealed class KaraokeMask
                 if (word.Length > 3 && Regex.IsMatch(word, "[^aeiouyl]e$")) vowels--;
                 weight = Math.Max(1, vowels) + Math.Min(0.4, word.Length * 0.04);
             }
-            else if (Regex.IsMatch(unit.Value, "[一-鿿]")) weight = 1.8;
+            else if (Regex.IsMatch(unit.Value, "[一-鿿]"))
+                weight = "了的著着吧嗎吗啊呢".IndexOf(unit.Value[0]) >= 0 ? .85 : 1.6;
             else if (unit.Value == "っ" || unit.Value == "ッ") weight = 0.55;
             else if (unit.Value == "ー") weight = 1.2;
             if (gap.Contains("〜") || gap.Contains("~") || gap.Contains("～")) weight += 1;
