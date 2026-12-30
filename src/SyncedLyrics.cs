@@ -739,6 +739,8 @@ internal sealed partial class SyncedLyrics
                 return;
             }
         }
+        // A media update can publish the new cue before the next timer tick.
+        if (nextIndex != Hidden || lyrics == null) Countdown = 0;
         pendingRows = null;
         bool changedTrack = newTitle || activeTrack != key || Lines != lyrics;
         if (!changedTrack && index == nextIndex && playing == isPlaying) return;

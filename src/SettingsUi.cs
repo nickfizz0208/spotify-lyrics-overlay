@@ -948,7 +948,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 if (lyrics.Presentation[slot] == choice) return choice;
                 RememberAppearance();
                 lyrics.Presentation[slot] = choice;
-                overlay.RefreshPresentation();
+                if (slot == 7) overlay.RefreshCountdown();
+                else overlay.RefreshPresentation();
                 if (preview != null) preview.Invalidate();
                 return choice;
             })));

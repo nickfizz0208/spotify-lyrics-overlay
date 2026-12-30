@@ -951,6 +951,13 @@ internal sealed partial class Overlay : Form
         catch (InvalidOperationException) { }
     }
 
+    internal void RefreshCountdown()
+    {
+        // Tick updates the dots without invalidating an unrelated lyric transition.
+        SaveAppearance();
+        UpdateOverlay();
+    }
+
     internal void RefreshPresentation()
     {
         SaveAppearance();
@@ -1045,6 +1052,7 @@ internal sealed partial class Overlay : Form
         bool refreshDuringSlide = !changedTrack && difference == 0 && previousFrame != null;
         bool switchesTitle = (line == SyncedLyrics.Intro && shownSyncedLine >= 0) ||
             (line >= 0 && shownSyncedLine == SyncedLyrics.Intro);
+        bool leavingDots = shownDots > 0 && line >= 0;
         shownDots = dots;
         shownTitle = syncedLyrics.Title;
         shownArtist = syncedLyrics.Artist;
@@ -1081,7 +1089,8 @@ internal sealed partial class Overlay : Form
             else
             {
                 bool blend = ProfileRows == 1 || MotionMode == 1;
-                int dissolve = newSong ? (rapid ? 100 : 180) : switchesTitle ? 150 :
+                // Dots already have full window opacity, so fade between the two masks.
+                int dissolve = newSong ? (rapid ? 100 : 180) : leavingDots ? FadeInMilliseconds : switchesTitle ? 150 :
                     adjacent && blend ? (MotionMode == 1 ? 120 + Strength * 45 : 100) : 0;
                 ReplaceFrame(frame, adjacent && !blend ? Math.Sign(difference) : 0, dissolve);
             }
