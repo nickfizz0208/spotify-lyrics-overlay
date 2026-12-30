@@ -250,7 +250,36 @@ internal static partial class OverlayUpdateTests
         SyncedLyrics.AttachTranslations(late, SyncedLyrics.Parse("[00:01]藍（翻譯：甲）"));
         Assert(late[0].Reading == "ao" && late[0].Chinese == "藍", "late layers cleaned before script checks");
         var engine = new SyncedLyrics { Translation = SyncedLyrics.ExistingTranslation };
-        row.Chinese = "【翻譯者：乙】藍天 (Lyrics provided by Test)";
+        const string reported = "（註釋：這裡指有名的酒桌遊戲Apartment Game）";
+        foreach (string label in new[] { "註釋", "注釋", "注释", "備註", "备注", "譯註", "译注", "註解", "注解",
+            "注釈", "訳注", "주석", "Translator's note", "translator\u2019s note" })
+        {
+            var original = SyncedLyrics.Parse("[00:01]First\n[00:03]" + label + ": example\n[00:05]Last");
+            original[0].Chinese = "甲（" + label + "：說明 (A)【B】）乙（唱）";
+            original[2].Reading = "[" + label + ": demo] test";
+            var result = SyncedLyrics.StripCredits(original, track);
+            Assert(result.Count == 2 && result[0].Chinese == "甲乙（唱）" && result[1].Reading == "test" &&
+                result[1].Seconds == 5 && SyncedLyrics.DisplayIndex(result, 3.1, 60) == 0, "labelled note " + label);
+        }
+        var timed = new SyncedLyrics.Line { Seconds = 12, Text = "甲" + reported + "乙",
+            Chinese = "甲（註釋：第一行\n第二行）乙\r\n備註：刪除此行\r\n（唱）", Words = new[] {
+                new SyncedLyrics.Word { Start = 12, End = 13, Until = 1 },
+                new SyncedLyrics.Word { Start = 13, End = 14, Until = reported.Length + 1 },
+                new SyncedLyrics.Word { Start = 14, End = 15, Until = reported.Length + 2 } } };
+        SyncedLyrics.StripCredits(new List<SyncedLyrics.Line> { timed }, track);
+        Assert(timed.Text == "甲乙" && timed.Seconds == 12 && timed.Words.Length == 2 && timed.Words[0].Until == 1 &&
+            timed.Words[1].Until == 2 && timed.Words[1].Start == 14 && timed.Words[1].End == 15 &&
+            timed.Chinese == "甲乙\r\n（唱）", "nested multiline note and timed inline removal");
+        var plain = SyncedLyrics.Parse("[00:01]I say: (wait) 11:59\n[00:05]（註釋也是歌詞）");
+        plain[0].Chinese = "你說：再見（唱）";
+        plain[1].Chinese = reported;
+        SyncedLyrics.StripCredits(plain, track);
+        Assert(plain[0].Text == "I say: (wait) 11:59" && plain[0].Chinese == "你說：再見（唱）" &&
+            plain[1].Text == "（註釋也是歌詞）" && plain[1].Chinese == null, "only explicit notes are removed");
+        var extra = SyncedLyrics.Parse("[00:01]あお");
+        SyncedLyrics.AttachTranslations(extra, SyncedLyrics.Parse("[00:01]藍" + reported));
+        Assert(extra[0].Chinese == "藍", "late provider translation excludes annotation");
+        row.Chinese = "【翻譯者：乙】藍天" + reported + " (Lyrics provided by Test)";
         engine.WriteStored(track, cleaned, 2);
         int variant;
         var cached = engine.ReadStored(track, out variant);
@@ -267,6 +296,13 @@ internal static partial class OverlayUpdateTests
             engine.Lines[0].Display == "Blue sky", "clean cached caption reaches display at its original cue");
         Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse("[00:00]【翻譯：甲】"), track)[0].Text == "",
             "metadata alone has no visible caption");
+#if ISOLATED_TESTS
+        string path = Path.Combine(SyncedLyrics.StoreRoot, "manual-note.lrc");
+        string manual = "[00:04]手動（註釋：保留）";
+        File.WriteAllText(path, manual, Encoding.UTF8);
+        Assert(engine.Import(track.Key, path) && engine.Lines.Single().Text == "手動（註釋：保留）" &&
+            File.ReadAllText(path) == manual, "manual LRC import and input file remain intact");
+#endif
     }
 
     private static void CheckWordSources()

@@ -72,9 +72,87 @@ internal sealed partial class SyncedLyrics
         return SectionTag.IsMatch(text);
     }
 
+    // A label must start a physical line or a bracketed aside. Ordinary dialogue,
+    // timestamps, and unlabelled parenthetical vocals are not annotations.
+    private static readonly Regex NoteStart = new Regex(
+        @"(?:(?<open>[(（\[【])|^)[ \t　]*(?:[註注][釋释解]|[備备][註注]|[譯译][註注]|注釈|訳注|주석|" +
+        @"translator['\u2019]s[ \t]+notes?)[ \t　]*(?:[:：]|[-–—][ \t　]+)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
+
+    private static int NoteEnd(string text, Match label)
+    {
+        int start = label.Index + label.Length;
+        if (!label.Groups["open"].Success)
+        {
+            int end = text.IndexOfAny(new[] { '\r', '\n' }, start);
+            return end < 0 ? text.Length : end;
+        }
+        // Balance nested parentheses without a greedy match into the next sung aside.
+        const string open = "(（[【", close = ")）]】";
+        var stack = new Stack<char>();
+        stack.Push(close[open.IndexOf(text[label.Index])]);
+        // Cap scans for malformed input with many unclosed labels.
+        for (int i = start; i < text.Length && i - start < 2048; i++)
+        {
+            int kind = open.IndexOf(text[i]);
+            if (kind >= 0) stack.Push(close[kind]);
+            else if (text[i] == stack.Peek())
+            {
+                stack.Pop();
+                if (stack.Count == 0) return i + 1;
+            }
+        }
+        return -1;
+    }
+
+    private static string WithoutNotes(string text, Line timed = null)
+    {
+        Match label = NoteStart.Match(text);
+        if (!label.Success) return text;
+        int[] offsets = new int[text.Length + 1];
+        var result = new System.Text.StringBuilder();
+        int cursor = 0;
+        while (label.Success)
+        {
+            int end = NoteEnd(text, label);
+            if (end < 0) { label = label.NextMatch(); continue; }
+            while (cursor < label.Index)
+            {
+                result.Append(text[cursor]);
+                offsets[++cursor] = result.Length;
+            }
+            if (result.Length == 0 || char.IsWhiteSpace(result[result.Length - 1]))
+                while (end < text.Length && char.IsWhiteSpace(text[end])) end++;
+            while (cursor < end) offsets[++cursor] = result.Length;
+            label = NoteStart.Match(text, end);
+        }
+        if (cursor == 0) return text;
+        while (cursor < text.Length)
+        {
+            result.Append(text[cursor]);
+            offsets[++cursor] = result.Length;
+        }
+        string cleaned = result.ToString().TrimEnd();
+        if (timed != null && timed.Words != null)
+        {
+            var words = new List<Word>();
+            int previous = 0;
+            foreach (var word in timed.Words)
+            {
+                int until = Math.Min(cleaned.Length, offsets[Math.Min(text.Length, Math.Max(0, word.Until))]);
+                if (until <= previous) continue;
+                words.Add(new Word { Start = word.Start, End = word.End, Until = until });
+                previous = until;
+            }
+            timed.Words = words.Count == 0 ? null : words.ToArray();
+        }
+        return cleaned;
+    }
+
     private static string CleanExtra(string value)
     {
         if (string.IsNullOrEmpty(value)) return value;
+        value = WithoutNotes(value);
         while (true)
         {
             var lead = LeadingTag.Match(value);
@@ -233,7 +311,15 @@ internal sealed partial class SyncedLyrics
         // Dropped rather than blanked, so the previous line stays until the next one.
         for (int i = 0; i < lines.Count; i++)
         {
-            if (ExplicitNote(lines[i].Text)) drop[i] = true;
+            var row = lines[i];
+            string cleaned = WithoutNotes(row.Text, row);
+            if (cleaned != row.Text)
+            {
+                row.Text = cleaned;
+                row.ReadingEnds = null;
+                if (cleaned.Length == 0) { drop[i] = true; continue; }
+            }
+            if (ExplicitNote(row.Text)) drop[i] = true;
             else if (lines[i].Text.Trim().Length > 0) TrimAnnotations(lines[i], track);
         }
         Func<int, bool> credit = i => IsCreditLine(lines[i].Text) || IsTitleHeader(lines[i].Text, track) ||
