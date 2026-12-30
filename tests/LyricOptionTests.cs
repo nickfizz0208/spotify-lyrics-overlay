@@ -723,36 +723,69 @@ internal static partial class OverlayUpdateTests
         var token = new Dictionary<string,object> { { "scope", "user-read-currently-playing" },
             { "access_token", "fixture" }, { "expires_in", 3600 } };
         int reads = 0, writes = 0;
-        Func<string,string,bool,object> request = (url, bearer, put) =>
+        bool current = true, saved = true, stale = false, fail = false, bad = false;
+        string last = "";
+        const string root = "https://api.spotify.com/v1/me/";
+        const string query = "?uris=spotify%3Atrack%3A" + id;
+        Func<string,string,string,object> request = (url, bearer, method) =>
         {
             if (bearer != "fixture") throw new InvalidDataException();
-            if (!put) { reads++; return response; }
-            if (url != "https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3A" + id) throw new InvalidDataException();
+            if (method == "GET" && url == root + "player/currently-playing") { reads++; return response; }
+            if (method == "GET" && url == root + "library/contains" + query)
+            {
+                if (stale) current = false;
+                return bad ? new object[] { "false" } : new object[] { saved };
+            }
+            if (url != root + "library" + query || (method != "PUT" && method != "DELETE")) throw new InvalidDataException();
+            if (fail) throw new IOException();
+            last = method;
             writes++;
+            saved = method == "PUT";
             return null;
         };
+        Func<SyncedLyrics.SpotifyQueueApi.LibraryState, Task<SyncedLyrics.SpotifyQueueApi.LibraryState>> check =
+            state => SyncedLyrics.SpotifyQueueApi.CheckLibrary(track, () => current, state, request);
         try
         {
+            token["scope"] += " user-library-modify";
             try { SyncedLyrics.SpotifyQueueApi.AcceptLibraryToken(token); }
             catch (InvalidDataException) { }
-            Assert(!await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => true, request) && reads == 0,
-                "missing modify consent makes no request");
-            token["scope"] += " user-library-modify";
+            Assert(await check(null) == null && reads == 0, "old consent without library read makes no request");
+            token["scope"] += " user-library-read";
             SyncedLyrics.SpotifyQueueApi.AcceptLibraryToken(token);
             track.Player = SyncedLyrics.BrowserPlayer;
-            Assert(!await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => true, request) && reads == 0,
-                "other players cannot save to Spotify");
+            Assert(await check(null) == null && reads == 0, "other players cannot access Spotify library");
             track.Player = SyncedLyrics.SpotifyPlayer;
-            Assert(!await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => reads == 0, request) && writes == 0,
-                "skip while resolving prevents save");
             item["id"] = "other";
-            Assert(!await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => true, request) && writes == 0, "reject invalid ID");
+            Assert(await check(null) == null && writes == 0, "reject invalid ID");
             item["id"] = id;
             track.Album = "Alternate";
-            Assert(!await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => true, request) && writes == 0, "reject different album");
+            Assert(await check(null) == null && writes == 0, "reject different album");
             track.Album = "Demo";
-            Assert(await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => true, request) && writes == 1,
-                "one explicit PUT for the verified current URI");
+            var state = await check(null);
+            Assert(state.Saved && writes == 0, "read existing single favorite without writing");
+            stale = true;
+            Assert(await check(state) == null && writes == 0, "skip during contains blocks delete");
+            stale = false;
+            current = true;
+            bad = true;
+            Assert(await check(state) == null && writes == 0, "malformed contains is unknown");
+            bad = false;
+            saved = false;
+            state = await check(state);
+            Assert(!state.Saved && writes == 0, "external removal refreshes UI only");
+            state = await check(state);
+            Assert(state.Saved && writes == 1 && last == "PUT", "explicit add");
+            fail = true;
+            bool error = false;
+            try { await check(state); } catch (IOException) { error = true; }
+            Assert(error && writes == 1 && saved, "failed delete does not report success");
+            fail = false;
+            state = await check(state);
+            Assert(!state.Saved && writes == 2 && last == "DELETE", "explicit removal");
+            Assert(!(await check(null)).Saved && writes == 2, "returning to song reads current state");
+            SyncedLyrics.SpotifyQueueApi.AcceptLibraryToken(token);
+            Assert(await check(state) == null && writes == 2, "old account state invalid after reauthorization");
         }
         finally { SyncedLyrics.SpotifyQueueApi.ForgetLibrary(); }
     }

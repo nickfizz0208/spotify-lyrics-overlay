@@ -590,7 +590,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private Card LockCard()
     {
         var card = new Card();
-        card.AddRow(new Row("目前播放小卡", "拖曳小卡可移動位置，按愛心可授權 Spotify 收藏歌曲",
+        card.AddRow(new Row("目前播放小卡", "拖曳小卡可移動位置，按愛心可授權查詢、加入或取消收藏",
             new ToggleSwitch(overlay.CardEnabled, overlay.SetCardEnabled)));
         card.AddRow(new Row("遊戲模式", "暫停滑鼠編輯，鍵盤和托盤仍可調整位置",
             new ToggleSwitch(overlay.Shortcuts.ManualGameMode, on =>
@@ -632,7 +632,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         using (var cancel = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(4)))
         {
             var hint = new Label { Left = 16, Top = 14, Width = 440, Height = 58,
-                Text = (library ? "允許讀取目前播放與寫入收藏，本次授權只留在記憶體。請輸入 Client ID。" : "輸入 Spotify 開發者應用程式的 Client ID，請勿輸入密鑰。") + "\r\n請先登記 http://127.0.0.1:43819/callback" };
+                Text = (library ? "同意讀取目前播放、查詢這首歌的收藏狀態及加入或取消收藏後，請輸入 Client ID。" : "輸入 Spotify 開發者應用程式的 Client ID，請勿輸入密鑰。") + "\r\n請先登記 http://127.0.0.1:43819/callback" };
             var id = new TextBox { Left = 16, Top = 78, Width = 432 };
             var submit = new Button { Text = "開啟授權頁", Left = 300, Top = 122, Width = 148, Height = 32 };
             form.Controls.AddRange(new Control[] { hint, id, submit });

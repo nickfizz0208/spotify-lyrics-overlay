@@ -52,11 +52,13 @@ internal sealed partial class SyncedLyrics
             }
         }
 
-        private const string LibraryScopes = "user-read-currently-playing user-library-modify";
+        private const string LibraryScopes = "user-read-currently-playing user-library-read user-library-modify";
         private static string libraryToken;
         private static DateTime libraryExpires;
         internal static bool CanSave { get { return libraryToken != null && DateTime.UtcNow < libraryExpires; } }
-        internal static void ForgetLibrary() { libraryToken = null; }
+        private static volatile int libraryVersion;
+        internal static int LibraryVersion { get { return libraryVersion; } }
+        internal static void ForgetLibrary() { libraryToken = null; libraryVersion++; }
 
         internal static async Task Connect(string id, CancellationToken token, bool library = false)
         {
@@ -121,6 +123,7 @@ internal sealed partial class SyncedLyrics
 
         internal static void AcceptLibraryToken(object result)
         {
+            ForgetLibrary();
             var scopes = Str(result, "scope").Split(' ');
             int seconds;
             if (!LibraryScopes.Split(' ').All(scopes.Contains) || string.IsNullOrWhiteSpace(Str(result, "access_token")) ||
@@ -129,13 +132,33 @@ internal sealed partial class SyncedLyrics
             libraryToken = Str(result, "access_token");
         }
 
-        internal static async Task<bool> SaveCurrent(Track track, Func<bool> current,
-            Func<string, string, bool, object> request = null)
+        internal sealed class LibraryState
         {
-            if (!CanSave || !current() || track.Player != SpotifyPlayer || track.Length <= 0) return false;
+            internal readonly string Id;
+            internal readonly bool Saved;
+            internal readonly int Version;
+
+            internal LibraryState(string id, bool saved, int version)
+            {
+                Id = id;
+                Saved = saved;
+                Version = version;
+            }
+        }
+
+        // Only an explicit click can supply a previously confirmed state. Re-read it
+        // before writing so a change on another device never reverses the user's intent.
+        internal static async Task<LibraryState> CheckLibrary(Track track, Func<bool> current,
+            LibraryState clicked, Func<string, string, string, object> request = null)
+        {
+            int version = libraryVersion;
             string auth = libraryToken;
-            if (request == null) request = (url, bearer, put) => RequestJson(url, null, bearer, put);
-            var response = await Task.Run(() => request("https://api.spotify.com/v1/me/player/currently-playing", auth, false));
+            Func<bool> valid = () => version == libraryVersion && CanSave && current();
+            if (!valid() || track == null || track.Player != SpotifyPlayer || track.Length <= 0 ||
+                (clicked != null && clicked.Version != version)) return null;
+            if (request == null) request = (url, bearer, method) => RequestJson(url, null, bearer, method);
+            const string api = "https://api.spotify.com/v1/me/";
+            var response = await Task.Run(() => request(api + "player/currently-playing", auth, "GET"));
             var item = Field(response, "item");
             var song = ParseSong(item);
             string id = Str(item, "id");
@@ -144,18 +167,30 @@ internal sealed partial class SyncedLyrics
                 song.Title != track.Title || song.Artist != track.Artist || song.Album != track.Album ||
                 Math.Abs(song.Length - track.Length) > 1 || !int.TryParse(Str(response, "progress_ms"), out position) ||
                 Math.Abs(position / 1000.0 - track.PositionAt(DateTimeOffset.UtcNow)) > 4 ||
-                !current() || auth != libraryToken || !CanSave) return false;
-            // Freeze the verified URI before dispatch. A retry must resolve the current player from scratch.
-            string target = "https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3A" + id;
-            await Task.Run(() => request(target, auth, true));
-            return true;
+                (clicked != null && clicked.Id != id) || !valid()) return null;
+
+            string query = "?uris=spotify%3Atrack%3A" + id;
+            var answer = await Task.Run(() => request(api + "library/contains" + query, auth, "GET"));
+            var items = answer as object[];
+            if (items != null && items.Length == 1) answer = items[0];
+            if (!(answer is bool) || !valid()) return null;
+            bool saved = (bool)answer;
+            if (clicked == null || clicked.Saved != saved) return new LibraryState(id, saved, version);
+
+            // Pin the verified URI. No retries or optimistic state changes on a failed write.
+            await Task.Run(() =>
+            {
+                if (!valid()) throw new OperationCanceledException();
+                request(api + "library" + query, auth, saved ? "DELETE" : "PUT");
+            });
+            return valid() ? new LibraryState(id, !saved, version) : null;
         }
 
-        private static object RequestJson(string url, string form, string bearer, bool put = false)
+        private static object RequestJson(string url, string form, string bearer, string method = "GET")
         {
             var req = (HttpWebRequest)WebRequest.Create(url);
             req.AllowAutoRedirect = false;
-            if (put) { req.Method = "PUT"; req.ContentLength = 0; }
+            if (method == "PUT" || method == "DELETE") { req.Method = method; req.ContentLength = 0; }
             req.Headers[HttpRequestHeader.AcceptLanguage] = System.Globalization.CultureInfo.CurrentUICulture.Name;
             req.Timeout = req.ReadWriteTimeout = 5000;
             if (bearer != null) req.Headers[HttpRequestHeader.Authorization] = "Bearer " + bearer;
@@ -169,7 +204,7 @@ internal sealed partial class SyncedLyrics
             }
             using (var response = req.GetResponse())
             {
-                if (put)
+                if (method == "PUT" || method == "DELETE")
                 {
                     int status = (int)((HttpWebResponse)response).StatusCode;
                     if (status != 200 && status != 204) throw new InvalidDataException();

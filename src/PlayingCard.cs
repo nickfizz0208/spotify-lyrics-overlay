@@ -75,8 +75,11 @@ internal sealed class PlayingCard : Form
     private Track track;
     private Bitmap cover;
     private Color coverTint;
-    private bool requested, saving, saved, dragging;
-    private int generation, progress, pressed, hover = -1;
+    private bool requested, saving, dragging;
+    private volatile int generation;
+    private int progress, pressed, hover = -1;
+    private Api.LibraryState library, pressedState;
+    private DateTime checkAt = DateTime.MaxValue, nextRead, retryAfter;
     private Point grab;
     private string status;
     private static readonly Color Accent = Color.FromArgb(87, 228, 165);
@@ -190,7 +193,9 @@ internal sealed class PlayingCard : Form
         if (changed)
         {
             generation++;
-            saved = requested = false;
+            library = pressedState = null;
+            checkAt = DateTime.UtcNow.AddMilliseconds(400);
+            requested = false;
             pressed = -1;
             status = null;
             hover = -1;
@@ -200,6 +205,15 @@ internal sealed class PlayingCard : Form
             coverTint = Color.Empty;
         }
         if (!Visible) { Show(); redraw = true; }
+        if (library != null && (!Api.CanSave || library.Version != Api.LibraryVersion))
+        {
+            library = null;
+            hover = -1;
+            tip.SetToolTip(this, null);
+            redraw = true;
+        }
+        if (Eligible && !saving && Api.CanSave && DateTime.UtcNow >= checkAt &&
+            DateTime.UtcNow >= nextRead && DateTime.UtcNow >= retryAfter) CheckHeart(null);
         if (track != null && !requested && track.Artwork != null) LoadCover(track.Artwork, generation, speed);
         int value = track == null || track.Length <= 0 ? 0 :
             (int)(Math.Max(0, Math.Min(1, track.PositionAt(DateTimeOffset.UtcNow) / track.Length)) * (Width - Height));
@@ -275,6 +289,8 @@ internal sealed class PlayingCard : Form
         if (e.Button != MouseButtons.Left) return;
         grab = e.Location;
         pressed = Part(e.X);
+        pressedState = library;
+        if (pressed == 4 && saving) pressed = -1;
         dragging = pressed == 0;
         Capture = true;
     }
@@ -298,7 +314,8 @@ internal sealed class PlayingCard : Form
         hover = part;
         Cursor = part == 0 ? Cursors.SizeAll : Cursors.Hand;
         tip.SetToolTip(this, part == 4 ? (!Eligible ? "僅支援可確認的 Spotify 歌曲" :
-            saved ? "已加入喜愛的歌曲" : Api.CanSave ? "加入喜愛的歌曲" : "授權 Spotify 收藏") :
+            saving ? "確認收藏中" : !Api.CanSave ? "授權 Spotify 收藏" : library == null ? "查詢這首歌的收藏狀態" :
+            library.Saved ? "取消收藏這首歌" : "加入喜愛的歌曲") :
             part > 0 ? Hints[part - 1] : track == null ? "拖曳移動小卡" : track.Title + " — " + track.Artist);
     }
 
@@ -313,34 +330,64 @@ internal sealed class PlayingCard : Form
             await source.SendCommand(Commands[pressed - 1]);
             return;
         }
-        if (pressed != 4) return;
-        if (!Eligible || saving || saved) return;
-        int version = generation;
+        if (pressed != 4 || !Eligible || saving || pressedState != library) return;
+        if (!Api.CanSave)
+        {
+            SettingsWindow.AuthorizeSpotify(this, true);
+            if (IsDisposed) return;
+            if (!Api.CanSave) { status = "尚未授權"; Invalidate(); return; }
+            // Authorization never doubles as a request to change the library.
+            checkAt = DateTime.UtcNow;
+            return;
+        }
+        if (DateTime.UtcNow < retryAfter || (library == null && DateTime.UtcNow < nextRead))
+        {
+            status = "請稍後再查詢";
+            Invalidate();
+            return;
+        }
+        CheckHeart(library);
+    }
+
+    private async void CheckHeart(Api.LibraryState clicked)
+    {
+        int version = generation, auth = Api.LibraryVersion;
+        Track song = track;
+        Func<bool> current = () => generation == version && Same(song, source.CardTrack);
+        checkAt = DateTime.MaxValue;
+        nextRead = DateTime.UtcNow.AddSeconds(2);
         saving = true;
         status = null;
+        hover = -1;
+        tip.SetToolTip(this, null);
         Invalidate();
         try
         {
-            if (!Api.CanSave)
-            {
-                SettingsWindow.AuthorizeSpotify(this, true);
-                if (IsDisposed) { Api.ForgetLibrary(); return; }
-                if (version == generation) status = Api.CanSave ? "已授權，再按愛心收藏" : "尚未授權";
-                return;
-            }
-            bool ok = await Api.SaveCurrent(track, () => !IsDisposed && Visible && generation == version && Same(track, source.CardTrack));
-            if (version == generation)
-            {
-                saved = ok;
-                status = ok ? null : "無法確認目前曲目";
-            }
+            var result = await Api.CheckLibrary(song, current, clicked);
+            if (generation != version || auth != Api.LibraryVersion) return;
+            library = current() ? result : null;
+            if (library == null) status = "未確認收藏，按愛心重查";
         }
         catch (Exception ex)
         {
             var web = ex as System.Net.WebException;
             using (var response = web == null ? null : web.Response as System.Net.HttpWebResponse)
-                if (response != null && (int)response.StatusCode == 401) Api.ForgetLibrary();
-            if (version == generation) status = "收藏未確認，請稍後重試";
+            {
+                if (auth != Api.LibraryVersion) return;
+                if (response != null && ((int)response.StatusCode == 401 || (int)response.StatusCode == 403))
+                    Api.ForgetLibrary();
+                if (response != null && (int)response.StatusCode == 429)
+                {
+                    int seconds;
+                    if (!int.TryParse(response.Headers["Retry-After"], out seconds)) seconds = 30;
+                    retryAfter = DateTime.UtcNow.AddSeconds(Math.Max(2, seconds));
+                }
+            }
+            if (generation == version)
+            {
+                library = null;
+                status = Api.CanSave ? "收藏未確認，請稍後重查" : "請重新授權收藏";
+            }
         }
         finally
         {
@@ -423,7 +470,7 @@ internal sealed class PlayingCard : Form
             g.FillRectangle(controls, 332, 30, 4, 16);
         }
         else g.FillPolygon(controls, new Point[] { new Point(325, 29), new Point(325, 47), new Point(339, 38) });
-        using (var pen = new Pen(Eligible && !saving ? Accent : Color.Gray, 2))
+        using (var pen = new Pen(library != null && !saving ? Accent : Color.Gray, 2))
         using (var heart = new GraphicsPath())
         {
             heart.AddBezier(406, 33, 400, 25, 389, 34, 398, 42);
@@ -432,9 +479,11 @@ internal sealed class PlayingCard : Form
             heart.AddBezier(414, 42, 423, 34, 412, 25, 406, 33);
             heart.CloseFigure();
             pen.LineJoin = LineJoin.Round;
-            if (saved)
+            if (library == null || saving) pen.DashStyle = DashStyle.Dot;
+            else if (library.Saved)
                 using (var fill = pen.Brush) g.FillPath(fill, heart);
             g.DrawPath(pen, heart);
+            pen.DashStyle = DashStyle.Solid;
             pen.StartCap = pen.EndCap = LineCap.Round;
             g.ResetTransform();
             pen.Color = Color.FromArgb(108, Color.White);
@@ -458,6 +507,7 @@ internal sealed class PlayingCard : Form
     {
         if (disposing && !IsDisposed)
         {
+            generation++;
             EndFade();
             transition.Dispose();
             tip.Dispose();
