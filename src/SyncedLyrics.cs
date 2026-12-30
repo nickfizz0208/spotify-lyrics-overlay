@@ -176,6 +176,7 @@ internal sealed partial class SyncedLyrics
 
     internal sealed class Track
     {
+        internal Func<System.Drawing.Bitmap> Artwork;
         internal string Title, Artist, Album;
         internal double Position, Duration;
         internal DateTimeOffset Updated;
@@ -303,6 +304,7 @@ internal sealed partial class SyncedLyrics
         finally { pending = false; }
         // A notification during the read can invalidate its entire snapshot.
         if (metadataPending) { Refresh(); return; }
+        cardMetadataPending = false;
         SetVideoPlaying(videoSeen);
         if (!reconnect)
         {

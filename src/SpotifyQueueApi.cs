@@ -52,11 +52,17 @@ internal sealed partial class SyncedLyrics
             }
         }
 
-        internal static async Task Connect(string id, CancellationToken token)
+        private const string LibraryScopes = "user-read-currently-playing user-library-modify";
+        private static string libraryToken;
+        private static DateTime libraryExpires;
+        internal static bool CanSave { get { return libraryToken != null && DateTime.UtcNow < libraryExpires; } }
+        internal static void ForgetLibrary() { libraryToken = null; }
+
+        internal static async Task Connect(string id, CancellationToken token, bool library = false)
         {
             if (!Regex.IsMatch(id, "^[a-fA-F0-9]{32}$")) throw new ArgumentException();
             int version;
-            lock (Gate) version = ++generation;
+            lock (Gate) version = library ? generation : ++generation;
             string state = RandomValue(), verifier = RandomValue(), challenge;
             using (var hash = SHA256.Create()) challenge = Base64(hash.ComputeHash(Encoding.ASCII.GetBytes(verifier)));
             var server = new TcpListener(IPAddress.Loopback, 43819);
@@ -67,7 +73,7 @@ internal sealed partial class SyncedLyrics
                 using (token.Register(server.Stop))
                 {
                     Process.Start(new ProcessStartInfo("https://accounts.spotify.com/authorize?response_type=code&client_id=" + id +
-                        "&scope=user-read-playback-state&redirect_uri=" + Uri.EscapeDataString(Redirect) +
+                        "&scope=" + (library ? Uri.EscapeDataString(LibraryScopes) + "&show_dialog=true" : "user-read-playback-state") + "&redirect_uri=" + Uri.EscapeDataString(Redirect) +
                         "&state=" + state + "&code_challenge_method=S256&code_challenge=" + challenge) { UseShellExecute = true });
                     while (!token.IsCancellationRequested)
                     {
@@ -94,8 +100,16 @@ internal sealed partial class SyncedLyrics
                             try { stream.Write(reply, 0, reply.Length); } catch (IOException) { }
                             if (string.IsNullOrEmpty(code)) throw new OperationCanceledException();
                             token.ThrowIfCancellationRequested();
-                            await Task.Run(() => Exchange(id, "grant_type=authorization_code&code=" + Uri.EscapeDataString(code) +
-                                "&redirect_uri=" + Uri.EscapeDataString(Redirect) + "&code_verifier=" + verifier, version, true), token);
+                            string form = "grant_type=authorization_code&code=" + Uri.EscapeDataString(code) +
+                                "&redirect_uri=" + Uri.EscapeDataString(Redirect) + "&code_verifier=" + verifier;
+                            if (library)
+                            {
+                                var replyToken = await Task.Run(() => RequestJson("https://accounts.spotify.com/api/token",
+                                    form + "&client_id=" + id, null), token);
+                                token.ThrowIfCancellationRequested();
+                                AcceptLibraryToken(replyToken);
+                            }
+                            else await Task.Run(() => Exchange(id, form, version, true), token);
                             return;
                         }
                     }
@@ -105,10 +119,43 @@ internal sealed partial class SyncedLyrics
             finally { server.Stop(); }
         }
 
-        private static object RequestJson(string url, string form, string bearer)
+        internal static void AcceptLibraryToken(object result)
+        {
+            var scopes = Str(result, "scope").Split(' ');
+            int seconds;
+            if (!LibraryScopes.Split(' ').All(scopes.Contains) || string.IsNullOrWhiteSpace(Str(result, "access_token")) ||
+                !int.TryParse(Str(result, "expires_in"), out seconds) || seconds <= 30) throw new InvalidDataException();
+            libraryExpires = DateTime.UtcNow.AddSeconds(Math.Min(seconds, 3600) - 30);
+            libraryToken = Str(result, "access_token");
+        }
+
+        internal static async Task<bool> SaveCurrent(Track track, Func<bool> current,
+            Func<string, string, bool, object> request = null)
+        {
+            if (!CanSave || !current() || track.Player != SpotifyPlayer || track.Length <= 0) return false;
+            string auth = libraryToken;
+            if (request == null) request = (url, bearer, put) => RequestJson(url, null, bearer, put);
+            var response = await Task.Run(() => request("https://api.spotify.com/v1/me/player/currently-playing", auth, false));
+            var item = Field(response, "item");
+            var song = ParseSong(item);
+            string id = Str(item, "id");
+            int position;
+            if (song == null || !Regex.IsMatch(id, @"\A[A-Za-z0-9]{22}\z") || Str(item, "uri") != "spotify:track:" + id ||
+                song.Title != track.Title || song.Artist != track.Artist || song.Album != track.Album ||
+                Math.Abs(song.Length - track.Length) > 1 || !int.TryParse(Str(response, "progress_ms"), out position) ||
+                Math.Abs(position / 1000.0 - track.PositionAt(DateTimeOffset.UtcNow)) > 4 ||
+                !current() || auth != libraryToken || !CanSave) return false;
+            // Freeze the verified URI before dispatch. A retry must resolve the current player from scratch.
+            string target = "https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3A" + id;
+            await Task.Run(() => request(target, auth, true));
+            return true;
+        }
+
+        private static object RequestJson(string url, string form, string bearer, bool put = false)
         {
             var req = (HttpWebRequest)WebRequest.Create(url);
             req.AllowAutoRedirect = false;
+            if (put) { req.Method = "PUT"; req.ContentLength = 0; }
             req.Headers[HttpRequestHeader.AcceptLanguage] = System.Globalization.CultureInfo.CurrentUICulture.Name;
             req.Timeout = req.ReadWriteTimeout = 5000;
             if (bearer != null) req.Headers[HttpRequestHeader.Authorization] = "Bearer " + bearer;
@@ -121,17 +168,25 @@ internal sealed partial class SyncedLyrics
                 using (var output = req.GetRequestStream()) output.Write(data, 0, data.Length);
             }
             using (var response = req.GetResponse())
-            using (var reader = new StreamReader(response.GetResponseStream()))
             {
-                var buffer = new char[4096];
-                var text = new StringBuilder();
-                int n;
-                while ((n = reader.Read(buffer, 0, buffer.Length)) > 0)
+                if (put)
                 {
-                    if (text.Length + n > 1048576) throw new InvalidDataException();
-                    text.Append(buffer, 0, n);
+                    int status = (int)((HttpWebResponse)response).StatusCode;
+                    if (status != 200 && status != 204) throw new InvalidDataException();
+                    return null;
                 }
-                return new JavaScriptSerializer().DeserializeObject(text.ToString());
+                using (var reader = new StreamReader(response.GetResponseStream()))
+                {
+                    var buffer = new char[4096];
+                    var text = new StringBuilder();
+                    int n;
+                    while ((n = reader.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        if (text.Length + n > 1048576) throw new InvalidDataException();
+                        text.Append(buffer, 0, n);
+                    }
+                    return new JavaScriptSerializer().DeserializeObject(text.ToString());
+                }
             }
         }
 

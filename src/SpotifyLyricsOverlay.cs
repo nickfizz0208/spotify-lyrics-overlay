@@ -423,6 +423,7 @@ internal sealed partial class Overlay : Form
             updates.Start(rolledBack);
         };
         timer.Interval = 150;
+        if (testSource == IntPtr.Zero) LoadCard();
         timer.Tick += delegate { UpdateOverlay(); };
         animation.Interval = 64; // Watchdog for a stalled compositor.
         animation.Tick += delegate
@@ -1018,8 +1019,18 @@ internal sealed partial class Overlay : Form
 
     private void UpdateOverlay()
     {
-        if (!Visible || IsDisposed || adjusting) return;
-        CheckProfile();
+        if (IsDisposed) return;
+        if (Visible && !adjusting || CardEnabled) CheckProfile();
+        if (CardEnabled)
+        {
+            if (!Visible || adjusting)
+            {
+                if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
+                timer.Interval = 250;
+            }
+            RefreshCard();
+        }
+        if (!Visible || adjusting) return;
         SampleLoad();
         if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
         var now = DateTimeOffset.UtcNow;
@@ -1039,6 +1050,7 @@ internal sealed partial class Overlay : Form
         UpdateHover();
         int wake = syncedLyrics.WakeDelay(delay, now);
         if (DimOnHover && hasFrame) wake = Math.Min(wake, 100);
+        if (CardEnabled) wake = Math.Min(wake, 250);
         timer.Interval = Shortcuts.AutoGameMode ? Math.Min(wake, 250) : wake;
     }
 
@@ -1366,6 +1378,7 @@ internal sealed partial class Overlay : Form
         }
         syncedLyrics.Changed -= UpdateSyncedFrame;
         timer.Stop();
+        if (playingCard != null) playingCard.Dispose();
         syncedLyrics.StopReading();
         timer.Dispose();
         Shortcuts.Stop();
