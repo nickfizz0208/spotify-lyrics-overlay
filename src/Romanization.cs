@@ -27,6 +27,7 @@ internal static class Romanization
         text = Regex.Replace(text, "(?<=[가-힣])(?=할 수|할수있|할수없)", " ");
         text = Regex.Replace(text, "할수(?=있|없)", "할 수 ");
         text = Regex.Replace(text, "(?<=[가-힣]고)(?=있[어다지던는])", " ");
+        text = Regex.Replace(text, "(?<=[가-힣]는)(?=거야|거지|거니|것도|것을|것이)", " ");
         text = Regex.Replace(text, "(?<=[가-힣]지)(?=않[아는고을았])", " ");
         text = Regex.Replace(text, "(?<=할 |될 |볼 |갈 |올 |줄 )수(?=[있없])", "수 ");
         var result = new StringBuilder();
@@ -50,6 +51,13 @@ internal static class Romanization
                     else if (end == "t") end = "n";
                     else if (end == "l" && next == 2) carry = 19;
                 }
+                else if (next == 5 && (end == "k" || end == "p" || end == "m" || end == "ng"))
+                {
+                    if (end == "k") end = "ng";
+                    if (end == "p") end = "m";
+                    carry = 2;
+                }
+                else if (next == 5 && end == "n") { end = "l"; carry = 19; }
                 else if (tail == 8 && "수줄것거게때뿐".IndexOf(text[i+2]) >= 0 &&
                     "할될볼갈올줄알살낼들울".IndexOf(text[i]) >= 0) carry = next + 1;
                 else if (next == 11 && (text[i+2] == '없' || text[i+2] == '있') &&
@@ -236,14 +244,18 @@ internal static class Romanization
     {
         // Some catalogues simplify Japanese kanji along with Chinese translations.
         // Normalize only the pronunciation input, never the displayed glyphs.
-        const string variants = "谁张动蚁飞满风确梦搔饮见进师";
-        const string standard = "誰張動蟻飛満風確夢掻飲見進師";
+        const string variants = "谁张动蚁飞满风确梦搔饮见进师黑";
+        const string standard = "誰張動蟻飛満風確夢掻飲見進師黒";
         for (int i = 0; i < variants.Length; i++)
             if (text.IndexOf(variants[i]) >= 0) text = text.Replace(variants[i], standard[i]);
         // In this verb context 一人 means alone, not the head count ichinin.
         text = Regex.Replace(text, AloneBeforeVerb, "ひとり");
         // Explicit ruby takes precedence for names and nonstandard sung readings.
         text = Regex.Replace(text, @"[|｜]?[一-鿿々]{1,12}《([ぁ-ゖァ-ヺー]{1,32})》", "$1");
+        // Parenthesized furigana only when directly attached to an all-kanji token.
+        text = Regex.Replace(text, @"(?<![一-鿿々])[一-鿿々]{1,5}\(([ぁ-ゖァ-ヺー]{2,14})\)", "$1");
+        text = Regex.Replace(text, "何人(?=で|も|か|いる|居る)", "なんにん");
+        text = Regex.Replace(text, "何日(?=も|間|目|前|後)", "なんにち");
         // Protect irregular dates from reanalysis as particles (e.g. hatsuka).
         text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十])([1-9]|1[012]|十[一二]?|[一二三四五六七八九])月(1[04]|2[04]|[1-9]|十[四]?|二十[四]?|[一二三四五六七八九])日(?!間)", m =>
         {
@@ -256,6 +268,16 @@ internal static class Romanization
         // Distinguish the counter for people from ordinary numbers.
         text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十第])([12])人(?!前|称|月)", m =>
             m.Value[0] == '1' ? "ひとり" : "ふたり");
+        // Minutes with gemination or a voiced nasal ending.
+        text = Regex.Replace(text, @"(?<![0-9])([0-5]?\d)分(?=間|後|前|過ぎ|だけ|$)", m =>
+        {
+            int n;
+            if (!int.TryParse(m.Groups[1].Value, out n) || n == 0) return m.Value;
+            string[] minutes = { "じゅっぷん", "いっぷん", "にふん", "さんぷん", "よんぷん",
+                "ごふん", "ろっぷん", "ななふん", "はっぷん", "きゅうふん" };
+            string prefix = n < 20 ? "" : n < 30 ? "に" : n < 40 ? "さん" : n < 50 ? "よん" : "ご";
+            return (m.Index > 0 && text[m.Index-1] == '時' ? " " : "") + prefix + (n >= 10 && n % 10 != 0 ? "じゅう" : "") + minutes[n % 10];
+        });
         // Spoken clock hours use yo, shichi and ku, unlike ordinary counting.
         text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十])([01]?\d|2[0-4])時(?!間)", m =>
         {
@@ -535,6 +557,8 @@ internal static class Romanization
         string original = CorrectReading(text, supplied);
         string a = ComparisonKey(original);
         string b = ComparisonKey(local);
+        if ((a.Contains("ichinin") && b.Contains("hitori") && text.Contains("一人")) ||
+            (a.Contains("ninin") && b.Contains("futari") && text.Contains("二人"))) return local;
         if (a == b)
         {
             // Some catalogs separate every mora. Change only spacing when all
@@ -607,6 +631,7 @@ internal sealed partial class SyncedLyrics
         {
             if (!Romanize || !HasPreviewLine) return null;
             var row = Lines[index];
+            if (row.ManualReading) return row.Reading;
             if (readingTrack != activeTrack || readingText != row.Text || readingSource != row.Reading)
             {
                 readingText = row.Text;
@@ -665,6 +690,7 @@ internal sealed partial class SyncedLyrics
                     (rows[i].ReadingChecked || (rows[i].Reading != null && rows[i].ReviewedSource == rows[i].Reading))) i++;
                 if (i >= rows.Count || i > index + 5) return;
                 var row = rows[i];
+                if (StrongChinese(row.Text)) { row.ReadingChecked = true; continue; }
                 string supplied = row.Reading;
                 var pending = BackgroundReading(row.Text, japaneseSong, supplied);
                 if (pending == null) { await Task.Delay(50); continue; }

@@ -63,6 +63,9 @@ internal static partial class OverlayUpdateTests
         Assert(OverlayRelease.Check(delegate { throw new RequestStatusException((HttpStatusCode)429, "30"); },
             () => latest) == latest, "fall back after GitHub API rate limiting");
         int calls = 0;
+        Assert(UpdateWorker.RetryFileLock(32, 0) && UpdateWorker.RetryFileLock(1224, 7) &&
+            !UpdateWorker.RetryFileLock(32, 8) && !UpdateWorker.RetryFileLock(1223, 0) &&
+            !UpdateWorker.RetryFileLock(5, 0), "bounded rollback retry only for transient file locks");
         Assert(DesktopUpdates.PollInterval == 3600000, "hourly update interval");
         Assert(OverlayRelease.Check(delegate
         {
@@ -274,7 +277,8 @@ internal static partial class OverlayUpdateTests
 
             var timeout = Stopwatch.StartNew();
             bool complete = false;
-            while (!complete && timeout.Elapsed < TimeSpan.FromSeconds(45))
+            // Allow the worker's 45-second startup deadline plus restoration and old-client launch.
+            while (!complete && timeout.Elapsed < TimeSpan.FromSeconds(65))
             {
                 foreach (string stage in Directory.GetDirectories(install, ".SpotifyLyricsOverlay-update-*"))
                     if (File.Exists(Path.Combine(stage, "complete"))) complete = true;
@@ -288,6 +292,10 @@ internal static partial class OverlayUpdateTests
                 string failure = Path.Combine(stage, "failure.txt");
                 if (File.Exists(failure)) details = File.ReadAllText(failure);
             }
+            if (!complete)
+                Console.Error.WriteLine("target exists=" + File.Exists(target) + " stages=" +
+                    Directory.GetDirectories(install, ".SpotifyLyricsOverlay-update-*").Length +
+                    " rollback marker=" + File.Exists(Path.Combine(install, "rollback-confirmed")));
             Assert(complete, (healthy ? "new Windows UI reaches updater readiness" :
                 "old process restarts after unhealthy candidate") + (complete ? "" : ": " + details));
             Assert(OverlayRelease.HashFile(target) == (healthy ? newHash : oldHash),

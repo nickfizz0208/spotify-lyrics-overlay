@@ -624,6 +624,12 @@ internal static partial class OverlayUpdateTests
         Assert(back != null && back.Count == 2 && back[0].Text == "Hello world" && back[0].Chinese == "你好世界" &&
             back[0].Source == SyncedLyrics.Kugou && back[0].Words.Length == 2 && back[0].Words[1].Until == 11 &&
             back[0].Words[1].Start == 1.5 && chosen == 2, "saved lyrics keep text, translation, word timing and the chosen version");
+        var segmentTrack = Sample("Two segment timing", 1, now, 120);
+        var adjusted = SyncedLyrics.Parse("[00:03]one\n[01:30]two");
+        foreach (var line in adjusted) { line.Source = SyncedLyrics.NetEase; line.RatePivot = 60; line.RateChange = .008; }
+        store.WriteStored(segmentTrack, adjusted, 0);
+        var reread = store.ReadStored(segmentTrack, out chosen);
+        Assert(reread != null && Math.Abs(store.Calibrated(90, reread)-90.24) < .001, "disk restores second segment clock");
         var duplicateTrack = Sample("Duplicate", 1, now, 120);
         store.WriteStored(duplicateTrack, new List<SyncedLyrics.Line> { lines[0], lines[0], lines[1] }, 0);
         Assert(store.ReadStored(duplicateTrack, out chosen).Count == 2, "collapse exact cache duplicates without removing a refrain");
@@ -1044,6 +1050,9 @@ internal static partial class OverlayUpdateTests
     [System.Runtime.InteropServices.DllImport("gdi32.dll")]
     private static extern bool BitBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, int operation);
 
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool GdiFlush();
+
     // Reads the window's own pixels: a screenshot can look right while alpha is zero.
     private static void CheckOpaque(System.Windows.Forms.Control control, string label)
     {
@@ -1057,6 +1066,7 @@ internal static partial class OverlayUpdateTests
             try
             {
                 Assert(BitBlt(memory, 0, 0, width, height, source, 0, 0, 0x00CC0020), "read " + label);
+                GdiFlush(); // Complete the GDI copy before reading DIB memory.
                 for (int i = 0; i < width * height; i++)
                 {
                     var color = Color.FromArgb(System.Runtime.InteropServices.Marshal.ReadInt32(pixels, i * 4));
@@ -1072,7 +1082,7 @@ internal static partial class OverlayUpdateTests
                 g.ReleaseHdc(source);
             }
         }
-        Assert(clear == 0 && bright > 0, label + " must be opaque on glass; non-opaque=" + clear + " bright=" + bright);
+        Assert(clear == 0 && bright > 0, label + " must be opaque on glass; non-opaque=" + clear + " bright=" + bright + " visible=" + control.Visible + " size=" + control.ClientSize);
     }
 
     private static void CheckSettingsWindow()
@@ -1322,8 +1332,13 @@ internal static partial class OverlayUpdateTests
                     .SequenceEqual(new[] { "底色透明度", "歌詞透明度", "毛玻璃透明度", "拼音不透明度", "譯文不透明度" }), "opacity search follows settings order");
                 if (window.GlassActive)
                 {
+                    // Let the parent finish layout after the shortcut dialog closes.
+                    // Read both the unfocused field and the active native edit surface.
+                    await Task.Delay(80);
+                    window.Refresh();
                     field.Update();
                     CheckOpaque(field, "painted search text");
+                    field.Focus();
                     SendMessage(field.Handle, 0x0102, new IntPtr('A'), IntPtr.Zero); // drawn without WM_PAINT
                     CheckOpaque(field, "typed search text");
                 }

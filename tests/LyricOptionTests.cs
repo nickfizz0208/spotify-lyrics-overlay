@@ -76,6 +76,13 @@ internal static partial class OverlayUpdateTests
         SyncedLyrics.FindLyrics(piece, CancellationToken.None, path => info,
             path => new List<SyncedLyrics.Record>(), () => instrumental = true);
         Assert(!instrumental, "do not classify a different recording as instrumental");
+        var health = new SyncedLyrics();
+        health.RecordSuccess(SyncedLyrics.NetEase, 100, 1);
+        Assert(health.ComparisonOrder()[0] == SyncedLyrics.NetEase, "healthy provider leads comparison only");
+        health.RecordFailure(SyncedLyrics.NetEase, new WebException("timeout", WebExceptionStatus.Timeout));
+        health.RecordFailure(SyncedLyrics.NetEase, new WebException("timeout", WebExceptionStatus.Timeout));
+        Assert(health.ComparisonOrder().Last() == SyncedLyrics.NetEase && health.BlockedUntil(SyncedLyrics.NetEase) > DateTime.UtcNow.AddSeconds(8),
+            "escalate consecutive outages without changing automatic source priority");
         source.RecordFailure(SyncedLyrics.Kugou, new RequestStatusException((HttpStatusCode)429, "120"));
         source.RecordFailure(SyncedLyrics.Kugou, new RequestStatusException((HttpStatusCode)429, "30"));
         Assert(source.BlockedUntil(SyncedLyrics.Kugou) >= now.AddSeconds(119) &&
@@ -461,6 +468,21 @@ internal static partial class OverlayUpdateTests
         Func<int,double,List<SyncedLyrics.Line>> clockSeries = (id, rate) => Enumerable.Range(0,16)
             .Select(n => new SyncedLyrics.Line { Source = id, RecordingLength = 180,
                 Seconds = (10 + 10*n) * (1+rate), Text = "point"+(char)('a'+n) }).ToList();
+        var hinge = clockSeries(1,0);
+        foreach (var point in hinge) point.Seconds += Math.Max(0, point.Seconds-90)*.008;
+        var leftClock = clockSeries(2,0);
+        var rightClock = clockSeries(3,0);
+        var segmentClock = new SyncedLyrics();
+        Assert(!SyncedLyrics.FitSegments(hinge,new[]{leftClock,leftClock},180) &&
+            SyncedLyrics.FitSegments(hinge,new[]{leftClock,rightClock},180) &&
+            Math.Abs(segmentClock.Calibrated(60,hinge)-60)<.001 &&
+            Math.Abs(segmentClock.Calibrated(150,hinge)-150.48)<.001, "two clocks support continuous second-half drift");
+        rightClock[7].Seconds += 1;
+        Assert(!SyncedLyrics.FitSegments(clockSeries(1,0), new[]{leftClock,rightClock},180),
+            "reject a splice when fitting two segments");
+        var nearAlbum = new Dictionary<string,object>{{"duration",180.4},{"album_name","Morning"}};
+        Assert(SyncedLyrics.RecordingDistance(SyncedLyrics.Kugou, nearAlbum,
+            new SyncedLyrics.Track{Album="Morning",Duration=180}) < 0, "album resolves close catalog durations");
         var drift = clockSeries(1,.005);
         var refA = clockSeries(2,0);
         var refB = clockSeries(3,0);
@@ -737,6 +759,46 @@ internal static partial class OverlayUpdateTests
         Assert(groups.Length == 2 && groups[0].Until == 4 && groups[0].Start == 0 && groups[0].End == 2 &&
             KaraokeMask.ReadingWords(compound, compound.Words, "stale") == null,
             "group indivisible Japanese compound and invalidate stale mapping");
+        Assert(Romanization.ConvertLine("8分後",true).Replace(" ","").StartsWith("happun") &&
+            Romanization.ConvertLine("明日(あした)",true) == "ashita", "Japanese minutes and explicit parenthesized readings");
+        Assert(Romanization.ConvertLine("음악 리듬",false) == "eumang nideum", "cross-word nasalization before Korean rieul");
+        var mixedCn = new SyncedLyrics.Line { Text = "我们听见了" };
+        mixedCn.PrepareDisplay(false);
+        Assert(mixedCn.Display == "我們聽見了" && mixedCn.Text == "我们听见了" &&
+            !SyncedLyrics.StrongChinese("夢を見た"), "convert Chinese cues in bilingual tracks without changing Japanese");
+        Assert(SyncedLyrics.TaiwanTranslation("给我打电话") == "打電話給我", "natural telephone phrasing");
+        Assert(GameLoad.Limit(0,true,2) == 90 && GameLoad.Limit(144,true,4) == 60 &&
+            GameLoad.Limit(60,true,2) == 60 && GameLoad.Limit(165,false,4) == 165,
+            "GPU pressure respects manual limits and restores on leaving game");
+        Assert(Romanization.ConvertLine("君が一人", true).EndsWith("hitori") &&
+            Romanization.ConvertLine("二人の", true).Replace(" ","") == "futarino" &&
+            Romanization.Align("二人の", "futari no")[2] == 6 &&
+            Romanization.Review("二人の", "ninin no", "futari no") == "futari no",
+            "native person counters keep end boundaries and replace a stale suffix reading");
+        Assert(Romanization.ConvertLine("真⿊", true) == "makkuro", "normalize a compatibility radical before Japanese analysis");
+        var gpuMonitor = new GameLoad();
+        gpuMonitor.Poll(true);
+        gpuMonitor.Observe(96);
+        Assert(gpuMonitor.Cap(144) == 90, "cap first saturated GPU interval");
+        gpuMonitor.Observe(98);
+        Assert(gpuMonitor.Cap(144) == 60, "cap sustained GPU saturation");
+        gpuMonitor.Observe(65);
+        gpuMonitor.Observe(60);
+        gpuMonitor.Observe(60);
+        Assert(gpuMonitor.Cap(144) == 144, "restore requested GPU limit after recovery");
+        gpuMonitor.Observe(99);
+        gpuMonitor.Poll(false);
+        Assert(gpuMonitor.Cap(0) == 0 && gpuMonitor.Last < 0, "leaving game discards pressure");
+        var cleanRows = SyncedLyrics.Parse("[00:05]甲乙丙丁\n[00:08]下一句\n[00:10]\n[00:20]末段");
+        Assert(SyncedLyrics.DisplayIndex(cleanRows, 4.9, 30, 1) == SyncedLyrics.Hidden &&
+            SyncedLyrics.DisplayIndex(cleanRows, 4.5, 30, 2) == 0 &&
+            SyncedLyrics.DisplayIndex(cleanRows, 7.9, 30, 3) == 0 &&
+            SyncedLyrics.DisplayIndex(cleanRows, 19, 30, 3) == 3, "clean lead-in after intro and silence only");
+        Assert(KaraokeMask.Estimate(cleanRows[0], 8).Length == 4 && cleanRows[0].Words == null,
+            "Chinese highlight estimates remain separate from real timing");
+        Assert(LineWrap.Break("今天明天後天", 5) < 5, "avoid a lone trailing character");
+        Assert(UpdateWorker.FailureKind(new TimeoutException("private")).Contains("逾時") &&
+            !UpdateWorker.FailureKind(new IOException("private")).Contains("private"), "rollback category omits private details");
         var heldBeat = KaraokeMask.Estimate(SyncedLyrics.Parse("[00:00]きっと…ね！")[0], 4);
         Assert(heldBeat[1].End - heldBeat[1].Start < heldBeat[0].End &&
             heldBeat[2].End < heldBeat[3].Start && Math.Abs(heldBeat[3].End - 4) < 0.001,

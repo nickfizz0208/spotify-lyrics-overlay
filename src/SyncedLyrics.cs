@@ -75,6 +75,7 @@ internal sealed partial class SyncedLyrics
     internal bool Karaoke = true;
     // Sweep lines that only have a start time by spreading the line evenly.
     internal bool EstimateKaraoke = true;
+    internal int CleanMode; // 0 normal, 1 on cue, 2 half a second early, 3 one second early
 
     // .NET Framework may default to SSL 3 and TLS 1.0 without an app config.
     // Kugou refuses those, so also allow TLS 1.1 and 1.2 for lyric lookups.
@@ -114,9 +115,12 @@ internal sealed partial class SyncedLyrics
                 {
                     int sourceId = Lines[Math.Max(0, index)].Source;
                     string source = (sourceId == 0 ? "本機" : Providers[sourceId]) + loadStatus;
-                    if (offset == 0 && Lines[0].AutomaticRate != 0) source += " · 漸進校時";
+                    if (offset == 0 && Lines[0].RatePivot > 0) source += " · 分段校時";
+                    else if (offset == 0 && Lines[0].AutomaticRate != 0) source += " · 漸進校時";
                     else if (offset == 0 && EffectiveOffset(Lines) != 0)
                         source += " · 自動校時 " + EffectiveOffset(Lines).ToString("+0.00;-0.00") + " 秒";
+                    if (Karaoke && EstimateKaraoke && index >= 0 && Lines[index].Words == null)
+                        source += " · 估算高亮";
                     if (Translation != OriginalOnly && !Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)))
                         return source + (lookup != null && Translation == OnlineTranslation ? " 翻譯中" : " 僅原文");
                     return source + " 同步中";
@@ -141,13 +145,14 @@ internal sealed partial class SyncedLyrics
 
     internal sealed class Line
     {
-        internal double Seconds, AutomaticOffset, AutomaticRate, RecordingLength;
+        internal double Seconds, AutomaticOffset, AutomaticRate, RateChange, RatePivot, RecordingLength;
         internal string Text, Chinese, Reading;
         internal string Display { get { return display ?? Text; } }
         private string display;
         internal void PrepareDisplay(bool chinese)
         {
-            display = chinese ? Traditional(Text) : null;
+            display = (chinese && !ContainsKana(Text) && !Regex.IsMatch(Text, "[가-힣]")) || StrongChinese(Text)
+                ? Traditional(Text) : null;
             if (Chinese != null) Chinese = TaiwanTranslation(Chinese);
         }
         internal bool ReadingChecked, ManualReading;
@@ -206,11 +211,11 @@ internal sealed partial class SyncedLyrics
         if (!IsPlaying) return now < retryMetadataUntil ? 75 : 750;
         if (!HasLyrics || latestTrack == null)
         {
-            if (index == Intro && now >= titleUntil) { index = Hidden; Notify(); }
+            if (index == Intro && (CleanMode != 0 || now >= titleUntil)) { index = Hidden; Notify(); }
             return timeline.Waiting ? 50 : 100;
         }
         double position = LyricPosition(latestTrack, now);
-        int nextIndex = DisplayIndex(Lines, position, latestTrack.Length);
+        int nextIndex = DisplayIndex(Lines, position, latestTrack.Length, CleanMode);
         if (pendingRows != null && nextIndex != index)
         {
             // Switch on the visible cue boundary, using the live clock rather
@@ -224,7 +229,7 @@ internal sealed partial class SyncedLyrics
             Notify();
         }
         int next = nextIndex >= 0 ? nextIndex + 1 : FindLine(Lines, position) + 1;
-        if (nextIndex == Hidden && Presentation[7] == 1)
+        if (CleanMode == 0 && nextIndex == Hidden && Presentation[7] == 1)
             Countdown = CountIn(Lines, next, position, latestTrack.Length);
         double boundary = next < Lines.Count ? Lines[next].Seconds : latestTrack.Length;
         if (nextIndex >= 0) boundary = VisibleUntil(Lines, nextIndex, latestTrack.Length);
@@ -507,11 +512,11 @@ internal sealed partial class SyncedLyrics
                 {
                     var timed = await words;
                     if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
-                    if (lyrics[0].AutomaticOffset == 0 && lyrics[0].AutomaticRate == 0) MatchTiming(lyrics, timed);
+                    if (lyrics[0].RatePivot == 0 && lyrics[0].AutomaticOffset == 0 && lyrics[0].AutomaticRate == 0) MatchTiming(lyrics, timed);
                     FillExtras(lyrics, timed, Translation != OriginalOnly);
                     // Prefer a fully word-timed version of the same recording over a guess,
                     // unless the user picked this version on purpose.
-                    var better = VariantFor(key) > 0 || lyrics[0].AutomaticOffset != 0 || lyrics[0].AutomaticRate != 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, query), Translation != OriginalOnly);
+                    var better = VariantFor(key) > 0 || lyrics[0].RatePivot > 0 || lyrics[0].AutomaticOffset != 0 || lyrics[0].AutomaticRate != 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, query), Translation != OriginalOnly);
                     if (better != lyrics)
                     {
                         lyrics = better;
@@ -674,7 +679,7 @@ internal sealed partial class SyncedLyrics
         bool isPlaying = metadata != null && metadata.Playing;
         bool newTitle = metadata == null ? title != null : metadata.Title != title || metadata.Artist != artist;
         if (newTitle && metadata != null) titleUntil = DateTimeOffset.UtcNow.AddSeconds(6);
-        if (isPlaying && lyrics == null && DateTimeOffset.UtcNow < titleUntil)
+        if (CleanMode == 0 && isPlaying && lyrics == null && DateTimeOffset.UtcNow < titleUntil)
             nextIndex = Intro;
         if (activeTrack != key)
         {
@@ -685,10 +690,10 @@ internal sealed partial class SyncedLyrics
         if (isPlaying && lyrics != null)
         {
             double at = Calibrated(track.PositionAt(clock ?? DateTimeOffset.UtcNow), lyrics);
-            nextIndex = DisplayIndex(lyrics, at, track.Length);
+            nextIndex = DisplayIndex(lyrics, at, track.Length, CleanMode);
             if (!replaceNow && activeTrack == key && Lines != null && Lines != lyrics && index >= 0 &&
                 Lines[index].Source != 0 && lyrics[0].Source != 0 &&
-                DisplayIndex(Lines, at, track.Length) == index &&
+                DisplayIndex(Lines, at, track.Length, CleanMode) == index &&
                 (nextIndex < 0 || lyrics[nextIndex].Text != Lines[index].Text ||
                  Math.Abs(lyrics[nextIndex].Seconds - Lines[index].Seconds) > 0.35))
             {
@@ -1150,16 +1155,25 @@ internal sealed partial class SyncedLyrics
         return low - 1;
     }
 
-    internal static int DisplayIndex(List<Line> lyrics, double position, double duration)
+    internal static int DisplayIndex(List<Line> lyrics, double position, double duration, int clean = 0)
     {
         if (duration > 0 && position >= duration) return Hidden;
         int firstLyric = lyrics.FindIndex(entry => entry.Text.Length > 0);
         if (firstLyric < 0) return Hidden;
         int current = FindLine(lyrics, position);
-        if (current < firstLyric) return Intro;
-        if (lyrics[current].Text.Length == 0 || position >= VisibleUntil(lyrics, current, duration))
-            return Hidden;
-        return current;
+        if (current >= firstLyric && lyrics[current].Text.Length != 0 &&
+            position < VisibleUntil(lyrics, current, duration)) return current;
+        if (clean == 0) return current < firstLyric ? Intro : Hidden;
+        if (clean > 1)
+        {
+            int next = FindLine(lyrics, position + (clean - 1) * .5);
+            if (next > current && lyrics[next].Text.Length > 0)
+            {
+                while (next > current + 1 && lyrics[next - 1].Text.Length > 0) next--;
+                return next;
+            }
+        }
+        return Hidden;
     }
 
     // A line timestamp marks its start, not a fixed singing duration. Some ballads

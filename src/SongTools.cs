@@ -122,10 +122,14 @@ internal sealed partial class SyncedLyrics
                 var token = cancel.Token;
                 try
                 {
-                    foreach (int id in provider == Automatic ? SourceOrder : new[] { provider })
+                    var shown = new Dictionary<int,List<Line>>();
+                    var order = provider == Automatic ? ComparisonOrder() : new[] { provider };
+                    for (int pass = 0; pass < 2; pass++)
+                    foreach (int id in order)
                     {
                         if (token.IsCancellationRequested || !StillCurrent(track, expected)) break;
-                        int skip = 0;
+                        if (pass > 0 && (id == Lrclib || !shown.ContainsKey(id))) continue;
+                        int skip = pass;
                         List<Line> rows;
                         try
                         {
@@ -138,11 +142,15 @@ internal sealed partial class SyncedLyrics
                         }
                         if (token.IsCancellationRequested || form.IsDisposed || !StillCurrent(track, expected)) break;
                         if (rows == null || rows.Count == 0 || rows.Last().Seconds > track.Length + 3) continue;
+                        if (pass > 0 && rows.Count == shown[id].Count && rows.Zip(shown[id],
+                            (a,b) => a.Text == b.Text && a.Seconds == b.Seconds && a.Chinese == b.Chinese &&
+                            a.Reading == b.Reading && a.Words == null && b.Words == null).All(same => same)) continue;
+                        shown[id] = rows;
                         bool chinese = !JapaneseArtist(track.Artist) && ChineseLyrics(rows);
                         foreach (var row in rows) row.PrepareDisplay(chinese);
                         var first = rows.FirstOrDefault(r => !string.IsNullOrWhiteSpace(r.Text));
                         if (first == null) continue;
-                        int n = grid.Rows.Add(Providers[id], first.Seconds.ToString("F2"), rows.Count,
+                        int n = grid.Rows.Add(Providers[id] + (pass == 0 ? "" : " ②"), first.Seconds.ToString("F2"), rows.Count,
                             TimedShare(rows).ToString("P0"), TranslationShare(rows).ToString("P0"),
                             Math.Max(0, RecordingScore(rows, track.Length)).ToString("F0"));
                         grid.Rows[n].Tag = rows;

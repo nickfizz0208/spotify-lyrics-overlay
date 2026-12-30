@@ -45,6 +45,12 @@ internal sealed partial class SyncedLyrics
         }
     }
 
+    internal static bool StrongChinese(string text)
+    {
+        return !string.IsNullOrEmpty(text) && !ContainsKana(text) && !Regex.IsMatch(text, "[가-힣]") &&
+            Regex.IsMatch(text, "我们|我們|你们|你們|他们|他們|這裡|这里|怎麼|怎么|什麼|什么|為什麼|为什么|[讓让說说還还愛爱著着]你|[你她它][是的在有说說]|[吗們这说爱让过没梦听]");
+    }
+
     internal static bool ChineseLyrics(List<Line> rows)
     {
         var sung = rows.Where(r => r.Text.Trim().Length > 0).ToList();
@@ -73,7 +79,10 @@ internal sealed partial class SyncedLyrics
         return Traditional(text).Replace("互聯網", "網際網路").Replace("視頻", "影片")
             .Replace("出租車", "計程車").Replace("公交車", "公車").Replace("地鐵站", "捷運站")
             .Replace("信息技術", "資訊科技").Replace("智能手機", "智慧型手機")
-            .Replace("塑料袋", "塑膠袋").Replace("計算機軟件", "電腦軟體");
+            .Replace("塑料袋", "塑膠袋").Replace("計算機軟件", "電腦軟體")
+            .Replace("發短信", "傳簡訊").Replace("短信", "簡訊").Replace("打的士", "搭計程車")
+            .Replace("耳機線纜", "耳機線").Replace("軟件", "軟體").Replace("屏幕", "螢幕")
+            .Replace("給我打電話", "打電話給我");
     }
 
     internal static string Traditional(string text)
@@ -89,7 +98,11 @@ internal sealed partial class SyncedLyrics
             .Replace("什么", "什麼").Replace("這么", "這麼").Replace("那么", "那麼")
             .Replace("怎么", "怎麼").Replace("多么", "多麼").Replace("要么", "要麼")
             .Replace("干淨", "乾淨").Replace("干杯", "乾杯").Replace("干嘛", "幹嘛")
-            .Replace("復制", "複製").Replace("重復", "重複").Replace("聯系", "聯繫");
+            .Replace("復制", "複製").Replace("重復", "重複").Replace("聯系", "聯繫")
+            .Replace("短發", "短髮").Replace("發絲", "髮絲")
+            .Replace("干涸", "乾涸").Replace("擦干", "擦乾").Replace("曬干", "曬乾")
+            .Replace("眼眶里", "眼眶裡");
+        value = Regex.Replace(value, "長發(?![展現表生布明揮])", "長髮");
         value = Regex.Replace(value, "(?<=[這那哪心手夢夜家眼水海懷嘴房屋雨風歌城山])里(?![程數長民])", "裡");
         value = Regex.Replace(value, "(?<=[以之最身背今往日午然從])后|(?<![皇太王])后(?=[來面退悔天方門])", "後");
         return value.Length == text.Length ? value : text;
@@ -100,6 +113,7 @@ internal sealed partial class SyncedLyrics
 
     private static string Language(string text, bool japaneseSong)
     {
+        if (StrongChinese(text)) return null;
         if (ContainsKana(text)) return "ja";
         if (Regex.IsMatch(text, @"[\uac00-\ud7af]")) return "ko";
         if (ContainsHan(text)) return japaneseSong ? "ja" : null;

@@ -103,8 +103,31 @@ internal sealed class JapaneseAnalyzer
         for (; tail.Previous != null; tail = tail.Previous) stack.Push(tail.Entry);
         var result = new StringBuilder();
         int offset = 0;
-        foreach (int at in stack)
+        int counterEnd = -1;
+        while (stack.Count > 0)
         {
+            int at = stack.Pop();
+            // Preserve the original UTF-16 span when IPADIC splits a native
+            // person counter into numeral + suffix. Exclude larger numerals,
+            // grammatical person, portions, and fixed compounds.
+            if (offset < counterEnd)
+            {
+                offset += data[at+7];
+                continue;
+            }
+            if (offset + 1 < text.Length && (text[offset] == '一' || text[offset] == '二') &&
+                text[offset+1] == '人' && (offset == 0 || "一二三四五六七八九十百千万第".IndexOf(text[offset-1]) < 0) &&
+                (offset + 2 == text.Length || "のがはにをとでへもからだじきずぼしかな".IndexOf(text[offset+2]) >= 0) &&
+                (data[at+7] == 2 || (data[at+7] == 1 && stack.Count > 0 && data[stack.Peek()+7] == 1)))
+            {
+                counterEnd = offset + 2;
+                string native = text[offset] == '一' ? "ヒトリ" : "フタリ";
+                if (result.Length > 0) result.Append(' ');
+                result.Append(native);
+                if (token != null) token(counterEnd, native);
+                offset += data[at+7];
+                continue;
+            }
             if (result.Length > 0 && data[at+6] == 0 && result[result.Length-1] != 'ッ') result.Append(' ');
             string kana = Encoding.Unicode.GetString(data, at+9+data[at+7]*2, data[at+8]*2);
             result.Append(kana);

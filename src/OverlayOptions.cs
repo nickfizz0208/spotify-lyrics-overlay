@@ -104,6 +104,17 @@ internal sealed partial class Overlay
     private IntPtr previousWindow;
     private long nextProfile;
     private int pressure;
+    private readonly GameLoad gameLoad = new GameLoad();
+    private long nextLoad;
+    internal bool AdaptiveGame = true;
+    private void SampleLoad()
+    {
+        long now = Stopwatch.GetTimestamp();
+        if (testSource != IntPtr.Zero || now < nextLoad) return;
+        nextLoad = now + Stopwatch.Frequency * 2;
+        gameLoad.Poll(AdaptiveGame && (Shortcuts.GameMode || activeProfile != null ||
+            DesktopUpdates.ForegroundIsFullscreen()));
+    }
     private volatile int minimumFrame;
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);

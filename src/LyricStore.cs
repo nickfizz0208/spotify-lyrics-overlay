@@ -115,7 +115,8 @@ internal sealed partial class SyncedLyrics
     {
         double delta = EffectiveOffset(rows);
         if (offset == 0 && Provider == Automatic && rows != null && rows.Count > 0 && rows[0].Source != 0)
-            delta = Math.Max(-1.5, Math.Min(1.5, delta + seconds * rows[0].AutomaticRate));
+            delta = Math.Max(-1.5, Math.Min(1.5, delta + seconds * rows[0].AutomaticRate +
+                Math.Max(0, seconds - rows[0].RatePivot) * rows[0].RateChange));
         return seconds + delta;
     }
 
@@ -258,7 +259,7 @@ internal sealed partial class SyncedLyrics
         public int Format, Variant;
         public string Recording;
         public int? SavedTranslation;
-        public double Auto, Rate;
+        public double Auto, Rate, Pivot, Change;
         public long Fetched;
         public List<StoredLine> Lines;
     }
@@ -369,7 +370,15 @@ internal sealed partial class SyncedLyrics
                 if (variant == 0 && Provider == Automatic && Math.Abs(stored.Auto) <= 1.5)
                 {
                     line.AutomaticOffset = stored.Auto;
-                    if (Math.Abs(stored.Rate) <= .01) line.AutomaticRate = stored.Rate;
+                    if (Math.Abs(stored.Rate) <= .010001)
+                    {
+                        line.AutomaticRate = stored.Rate;
+                        if (stored.Pivot >= 45 && stored.Pivot <= 3600 && Math.Abs(stored.Rate + stored.Change) <= .010001)
+                        {
+                            line.RatePivot = stored.Pivot;
+                            line.RateChange = stored.Change;
+                        }
+                    }
                 }
                 lines.Add(line);
             }
@@ -435,6 +444,8 @@ internal sealed partial class SyncedLyrics
                 Format = CacheFormat, Variant = variant, Fetched = fetched.Ticks,
                 Recording = correction ? track.Key : null,
                 SavedTranslation = correction ? (int?)Translation : null,
+                Pivot = variant == 0 && Provider == Automatic ? lines[0].RatePivot : 0,
+                Change = variant == 0 && Provider == Automatic ? lines[0].RateChange : 0,
                 Rate = variant == 0 && Provider == Automatic ? lines[0].AutomaticRate : 0,
                 Auto = variant == 0 && Provider == Automatic ? lines[0].AutomaticOffset : 0,
                 Lines = lines.Select(line => new StoredLine

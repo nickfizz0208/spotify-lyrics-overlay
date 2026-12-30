@@ -67,7 +67,7 @@ internal sealed class DesktopUpdates : IDisposable
 
     internal async void Start(bool rolledBack)
     {
-        if (rolledBack) Notice("更新未完成", "已重新啟動原本的版本。");
+        if (rolledBack) Notice("更新未完成", "已重新啟動原本的版本。" + Read("LastUpdateFailure", ""));
         if (!auto.Checked) return;
         poll.Start();
         if (!rolledBack) await Check(false);
@@ -248,7 +248,7 @@ internal sealed class DesktopUpdates : IDisposable
                 {
                     window.SetProgress(UpdateWorker.Restarting);
                     menu.UpdateAction.Text = UpdateDialog.ProgressText(UpdateWorker.Restarting);
-                    Notice("Spotify 歌詞浮窗 更新", "正在安裝 " + latest.Tag + "，浮窗即將重新啟動。");
+                    Notice("Spotify 歌詞浮窗 更新", "正在安裝 " + latest.Tag + "，即將重新啟動。若 Windows 要求確認，請核對檔名後按「執行」。");
                 }
                 catch (Win32Exception) { }
                 catch (InvalidOperationException) { }

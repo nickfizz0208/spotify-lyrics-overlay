@@ -152,7 +152,7 @@ internal static class UpdateWorker
                 using (var gate = new Mutex(false, UpdateMutex))
                 {
                     bool entered;
-                    try { entered = gate.WaitOne(TimeSpan.FromSeconds(55)); }
+                    try { entered = gate.WaitOne(TimeSpan.FromSeconds(160)); }
                     catch (AbandonedMutexException) { entered = true; }
                     if (!entered) return;
                     gate.ReleaseMutex();
@@ -256,7 +256,7 @@ internal static class UpdateWorker
         shell.SetApartmentState(ApartmentState.STA);
         shell.Start();
         Task<Process> start = completion.Task;
-        if (Task.WhenAny(start, Task.Delay(25000)).GetAwaiter().GetResult() != start)
+        if (Task.WhenAny(start, Task.Delay(args.StartsWith("--update-ready ", StringComparison.Ordinal) ? 90000 : 25000)).GetAwaiter().GetResult() != start)
         {
             start.ContinueWith(late =>
             {
@@ -323,13 +323,18 @@ internal static class UpdateWorker
             catch (Exception ex)
             {
                 RecordFailure(stage, ex);
+                if (canRestart && launch == (Func<string, string, Process>)Start) SaveDiagnostic(ex);
                 if (canRestart)
                 {
                     keepBackup = File.Exists(Path.Combine(stage, BackupName));
                     if (!keepBackup)
                     {
-                        try { using (launch(target, "--update-failed " + args[1])) { } }
-                        catch (Exception) { }
+                        try { StartRestored(target, args[1], launch); }
+                        catch (Exception restartError)
+                        {
+                            RecordFailure(stage, restartError);
+                            if (launch == (Func<string, string, Process>)Start) SaveDiagnostic(restartError);
+                        }
                     }
                 }
                 return 1;
@@ -338,6 +343,30 @@ internal static class UpdateWorker
             {
                 if (!keepBackup) MarkComplete(stage);
                 gate.ReleaseMutex();
+            }
+        }
+    }
+
+    // Antivirus and the just-exited image can briefly hold an NTFS file lock.
+    // Never retry after a process has actually started or a security prompt was declined.
+    internal static bool RetryFileLock(int code, int attempt)
+    {
+        return attempt < 8 && (code == 32 || code == 33 || code == 1224);
+    }
+
+    private static void StartRestored(string target, string id, Func<string,string,Process> launch)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using (launch(target, "--update-failed " + id)) { }
+                return;
+            }
+            catch (System.ComponentModel.Win32Exception error)
+            {
+                if (!RetryFileLock(error.NativeErrorCode, attempt)) throw;
+                Thread.Sleep(250);
             }
         }
     }
@@ -369,9 +398,13 @@ internal static class UpdateWorker
                 // the rejected candidate's Windows download mark into it.
                 if (Environment.OSVersion.Platform == PlatformID.Win32NT)
                 {
-                    if (!MoveFileEx(backup, target, 0x1 | 0x8))
-                        throw new IOException("無法回復舊程式，已保留備份。",
-                            new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+                    for (int attempt = 0; !MoveFileEx(backup, target, 0x1 | 0x8); attempt++)
+                    {
+                        int code = Marshal.GetLastWin32Error();
+                        if (!RetryFileLock(code, attempt)) throw new IOException("無法回復舊程式，已保留備份。",
+                            new System.ComponentModel.Win32Exception(code));
+                        Thread.Sleep(250);
+                    }
                 }
                 else if (File.Exists(target)) File.Replace(backup, target, null);
                 else File.Move(backup, target);
@@ -390,7 +423,7 @@ internal static class UpdateWorker
                 var timeout = Stopwatch.StartNew();
                 while (!healthy.WaitOne(100))
                 {
-                    if (child.HasExited || timeout.Elapsed > TimeSpan.FromSeconds(25))
+                    if (child.HasExited || timeout.Elapsed > TimeSpan.FromSeconds(45))
                         throw new IOException("新版本未能完成啟動。");
                 }
                 if (child.WaitForExit(500)) throw new IOException("新版本已結束。");
@@ -411,6 +444,27 @@ internal static class UpdateWorker
     {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("更新路徑不能是連結或重新解析點。");
+    }
+
+    internal static string FailureKind(Exception error)
+    {
+        var native = error as System.ComponentModel.Win32Exception;
+        if (native != null && native.NativeErrorCode == 1223) return "Windows 啟動確認已取消";
+        if (error is TimeoutException) return "等待 Windows 啟動確認逾時";
+        if (error is UnauthorizedAccessException) return "無法寫入安裝位置";
+        return "檔案替換或新版啟動失敗";
+    }
+
+    // Store only a bounded diagnostic, never paths, exception text or arguments.
+    private static void SaveDiagnostic(Exception error)
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(SettingsKey))
+                key.SetValue("LastUpdateFailure", DateTime.UtcNow.ToString("u") + " " +
+                    FailureKind(error) + " 0x" + error.HResult.ToString("X8"));
+        }
+        catch (Exception) { } // logging cannot block rollback
     }
 
     private static void RecordFailure(string stage, Exception error)

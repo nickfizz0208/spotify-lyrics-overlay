@@ -65,6 +65,7 @@ using System.Reflection;
         'src\QueuePreload.cs'
         'src\SpotifyQueueApi.cs'
         'src\OverlayOptions.cs'
+        'src\GameLoad.cs'
         'src\InkDialog.cs'
         'src\SyncedLyrics.cs'
         'src\MediaSessions.cs'

@@ -418,20 +418,22 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             base.WndProc(ref m);
             if (!IsHandleCreated || IsDisposed) return;
-            if (m.Msg == 0x000F && TextLength == 0) DrawCue();
+            if (m.Msg == 0x000F && (TextLength == 0 || (!Focused && TextLength <= 64 &&
+                TextRenderer.MeasureText(Text, Font).Width <= ClientSize.Width))) DrawRestingText();
             // The edit control also draws outside WM_PAINT: typing, IME composition,
             // selection and caret blinking all leave GDI pixels with zero alpha.
             var owner = FindForm() as SettingsWindow;
             if (owner != null && owner.GlassActive) SettingsGlass.MakeOpaque(this);
         }
-        private void DrawCue()
+        private void DrawRestingText()
         {
             using (var g = Graphics.FromHwnd(Handle))
             using (var args = new PaintEventArgs(g, ClientRectangle))
                 SettingsGlass.Paint(this, args, delegate(PaintEventArgs paint)
                 {
                     paint.Graphics.Clear(SettingsGlass.Fill(paint.Graphics, BackColor));
-                    SettingsGlass.DrawInk(paint.Graphics, "搜尋設定", Font, ClientRectangle, Cue, TextFormatFlags.VerticalCenter);
+                    SettingsGlass.DrawInk(paint.Graphics, TextLength == 0 ? "搜尋設定" : Text, Font,
+                        ClientRectangle, TextLength == 0 ? Cue : ForeColor, TextFormatFlags.VerticalCenter);
                 });
         }
         protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); Invalidate(); }
@@ -864,7 +866,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private static readonly string[] DisplayNames = { "拼音大小", "拼音顏色", "拼音不透明度",
         "譯文大小", "譯文顏色", "譯文不透明度", "切換動畫", "間奏倒數", "拼音同步高亮" };
 
-    private static readonly string[] MotionLabels = { "換行動畫", "動畫強度", "更新率上限" };
+    private static readonly string[] MotionLabels = { "換行動畫", "動畫強度", "更新率上限", "純淨歌詞模式", "遊戲智慧效能" };
 
     private void AddPresentation(Card card, string query)
     {
@@ -883,6 +885,24 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 return choice;
             })));
         }
+        if (MotionLabels[4].Contains(query))
+            card.AddRow(new Row(MotionLabels[4], "全螢幕或遊戲高負載時降低更新率", new ToggleSwitch(overlay.AdaptiveGame, on =>
+            {
+                RememberAppearance();
+                overlay.AdaptiveGame = on;
+                overlay.RefreshPresentation();
+                return on;
+            })));
+        if (MotionLabels[3].Contains(query))
+            card.AddRow(new Row(MotionLabels[3], "隱藏前奏資訊，選擇提前秒數", new Segmented(
+                new[] { "關閉", "準時", "0.5 秒", "1 秒" }, lyrics.CleanMode, choice =>
+                {
+                    if (choice == lyrics.CleanMode) return choice;
+                    RememberAppearance();
+                    lyrics.CleanMode = choice;
+                    overlay.RefreshPresentation();
+                    return choice;
+                })));
         if (MotionLabels[2].Contains(query))
         {
             var rates = Overlay.Limits.Select(n => n == 0 ? "跟隨螢幕" : n + " FPS").ToArray();
@@ -972,6 +992,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         var selected = menu.Appearance.Items.SelectMany(item => item.DropDownItems.OfType<ToolStripMenuItem>())
             .Where(choice => choice.Checked).ToArray();
         int motion = overlay.Motion, strength = overlay.Intensity, cap = overlay.FrameLimit;
+        bool adaptive = overlay.AdaptiveGame;
+        int clean = lyrics.CleanMode;
         var spacing = (int[])lyrics.Spacing.Clone();
         var presentation = (int[])lyrics.Presentation.Clone();
         var text = overlay.CustomText;
@@ -983,6 +1005,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             overlay.Motion = motion;
             overlay.Intensity = strength;
             overlay.FrameLimit = cap;
+            lyrics.CleanMode = clean;
+            overlay.AdaptiveGame = adaptive;
             spacing.CopyTo(lyrics.Spacing, 0);
             presentation.CopyTo(lyrics.Presentation, 0);
             UiTheme.Rgb = theme;

@@ -436,6 +436,8 @@ internal sealed partial class Overlay : Form
                 Shortcuts.Load(key);
                 Motion = Math.Max(0, Math.Min(3, key.GetValue("Motion") as int? ?? 0));
                 Intensity = Math.Max(0, Math.Min(2, key.GetValue("MotionIntensity") as int? ?? 1));
+                AdaptiveGame = (key.GetValue("AdaptiveGame") as int? ?? 1) != 0;
+                syncedLyrics.CleanMode = Math.Max(0, Math.Min(3, key.GetValue("CleanMode") as int? ?? 0));
                 FrameLimit = Math.Max(0, Math.Min(Limits.Length - 1, key.GetValue("MotionLimit") as int? ?? 0));
                 UiTheme.Load(key);
                 var spacing = key.GetValue("LineSpacing") as byte[];
@@ -535,6 +537,8 @@ internal sealed partial class Overlay : Form
                 key.SetValue("Motion", Motion);
                 key.SetValue("MotionIntensity", Intensity);
                 key.SetValue("MotionLimit", FrameLimit);
+                key.SetValue("CleanMode", syncedLyrics.CleanMode);
+                key.SetValue("AdaptiveGame", AdaptiveGame ? 1 : 0);
                 key.SetValue("LineSpacing", Array.ConvertAll(syncedLyrics.Spacing, x => (byte)x));
                 key.SetValue("Presentation", Array.ConvertAll(syncedLyrics.Presentation, x => (byte)x));
                 key.SetValue("LyricRows", syncedLyrics.RowCount);
@@ -935,6 +939,7 @@ internal sealed partial class Overlay : Form
     {
         if (!Visible || IsDisposed || adjusting) return;
         CheckProfile();
+        SampleLoad();
         if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
         var now = DateTimeOffset.UtcNow;
         int delay = syncedLyrics.Tick(now);
@@ -947,7 +952,7 @@ internal sealed partial class Overlay : Form
             if (!animation.Enabled && syncedLyrics.AdvanceHighlight(shownFrame, now)) DrawFrame();
             if (!animation.Enabled && !((KaraokeMask)shownFrame.Tag).Complete)
             {
-                delay = Math.Min(delay, syncedLyrics.HighlightDelay((KaraokeMask)shownFrame.Tag, now, Shortcuts.GameMode));
+                delay = Math.Min(delay, syncedLyrics.HighlightDelay((KaraokeMask)shownFrame.Tag, now, Shortcuts.GameMode || gameLoad.Cap(0) != 0));
             }
         }
         timer.Interval = syncedLyrics.WakeDelay(delay, now);
@@ -1128,7 +1133,7 @@ internal sealed partial class Overlay : Form
         bool animate = fade.IsRunning || previousFrame != null;
         animation.Enabled = animate;
         System.Threading.Interlocked.Exchange(ref lastDraw, started);
-        animationLimit = Limits[Styled ? activeProfile[12] : FrameLimit];
+        animationLimit = gameLoad.Cap(Limits[Styled ? activeProfile[12] : FrameLimit]);
         if (animate && IsHandleCreated) FollowRefresh();
         if (!Visible || (!hasFrame && shownFrame == null)) return;
         float scale = TextScales[activeProfile == null ? textSize : activeProfile[4]];
