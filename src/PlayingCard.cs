@@ -59,19 +59,11 @@ internal sealed partial class Overlay
         return enabled;
     }
 
-    private long nextCardCheck;
-    private bool suppressCard;
     private void RefreshCard()
     {
-        long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (now >= nextCardCheck)
-        {
-            nextCardCheck = now + System.Diagnostics.Stopwatch.Frequency / 2;
-            suppressCard = DesktopUpdates.ForegroundIsFullscreen();
-        }
         if (playingCard == null || playingCard.IsDisposed)
             playingCard = new PlayingCard(syncedLyrics, cardPosition, p => { cardPosition = p; SaveCard(); });
-        playingCard.UpdateTrack(syncedLyrics.CardTrack, Shortcuts.GameMode || suppressCard);
+        playingCard.UpdateTrack(syncedLyrics.CardTrack);
     }
 }
 
@@ -147,7 +139,7 @@ internal sealed class PlayingCard : Form
             a.Artist == b.Artist && a.Album == b.Album && Math.Round(a.Length) == Math.Round(b.Length));
     }
 
-    internal void UpdateTrack(Track next, bool hidden)
+    internal void UpdateTrack(Track next)
     {
         bool changed = !Same(track, next);
         bool redraw = changed || (next != null && track.Playing != next.Playing);
@@ -164,7 +156,6 @@ internal sealed class PlayingCard : Form
             cover = null;
             coverTint = Color.Empty;
         }
-        if (hidden) { if (Visible) Hide(); return; }
         if (!Visible) { Show(); redraw = true; }
         if (track != null && !requested && track.Artwork != null) LoadCover(track.Artwork, generation);
         int value = track == null || track.Length <= 0 ? 0 :
