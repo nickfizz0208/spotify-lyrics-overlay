@@ -94,23 +94,48 @@ jobs:
         shell: powershell
         run: .\dist\OverlayUpdateTests.exe --check-network
       - name: 測試版單層下載
+        id: preview
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: SpotifyLyricsOverlay-preview-win-x64
+          name: SpotifyLyricsOverlay-preview-win-x64-${{ github.run_id }}-${{ github.run_attempt }}
           path: dist/preview/SpotifyLyricsOverlay.exe
           if-no-files-found: error
-      - name: 下載測試版驗證解壓後的檔案
+      - name: 確認本次測試版上傳 ID
         if: github.event_name == 'pull_request'
+        shell: pwsh
+        env:
+          PREVIEW_ID: ${{ steps.preview.outputs.artifact-id }}
+        run: |
+          if ($env:PREVIEW_ID -notmatch '^[1-9][0-9]*$') { throw 'Missing preview artifact ID.' }
+          Write-Host "Checking preview artifact $env:PREVIEW_ID"
+      - name: 下載測試版驗證解壓後的檔案
+        id: download
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: SpotifyLyricsOverlay-preview-win-x64
+          artifact-ids: ${{ steps.preview.outputs.artifact-id }}
+          merge-multiple: true
           path: dist/preview-check
+      # ID lookup still lists artifacts, which can lag behind a successful upload.
+      - name: 等待測試版出現在清單
+        if: steps.download.outcome == 'failure'
+        shell: pwsh
+        run: Start-Sleep -Seconds 10
+      - name: 重試下載同一測試版
+        if: steps.download.outcome == 'failure'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ steps.preview.outputs.artifact-id }}
+          merge-multiple: true
+          path: dist/preview-retry
       - name: 核對單一 EXE 與 SHA-256
         if: github.event_name == 'pull_request'
         shell: pwsh
         run: |
-          $files = @(Get-ChildItem -Force dist/preview-check)
+          $folder = if ('${{ steps.download.outcome }}' -eq 'success') { 'dist/preview-check' } else { 'dist/preview-retry' }
+          $files = @(Get-ChildItem -Force -LiteralPath $folder)
           if ($files.Count -ne 1 -or $files[0].Name -cne 'SpotifyLyricsOverlay.exe' -or
               (Get-FileHash $files[0].FullName).Hash -ne (Get-FileHash dist/preview/SpotifyLyricsOverlay.exe).Hash) {
             throw 'Expected exactly one matching preview executable.'

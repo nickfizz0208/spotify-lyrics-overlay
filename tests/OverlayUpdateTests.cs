@@ -659,6 +659,65 @@ internal static partial class OverlayUpdateTests
         return false;
     }
 
+    private static void CheckCountdownFades()
+    {
+        RunWindowsForms(async delegate
+        {
+            foreach (int enabled in new[] { 0, 1 })
+            {
+                var source = new SyncedLyrics(null, key => SyncedLyrics.Parse(
+                    "[00:00]one\n[00:04]two\n[00:07]\n[00:25]three\n[00:29]four"));
+                source.Presentation[7] = enabled;
+                source.Karaoke = false;
+                using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
+                {
+                    overlay.Motion = 1;
+                    overlay.Show();
+                    var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                    Func<string, object> state = name => typeof(Overlay).GetField(name, flags).GetValue(overlay);
+                    Func<bool> blending = () => state("previousFrame") != null;
+                    Func<bool> fading = () => ((System.Diagnostics.Stopwatch)state("fade")).IsRunning;
+                    Func<double, Task> seek = at => source.ApplyTrack(Sample("Countdown", at, DateTimeOffset.UtcNow, 50));
+                    await seek(1);
+                    await Task.Delay(550);
+                    await seek(5);
+                    Assert(blending(), "normal line dissolve, countdown=" + enabled);
+                    source.Presentation[7] = 1 - enabled;
+                    overlay.RefreshCountdown();
+                    Assert(blending(), "changing countdown keeps current dissolve");
+                    source.Presentation[7] = enabled;
+                    overlay.RefreshCountdown();
+                    await seek(15);
+                    Assert((byte)state("fadeTarget") == 0, "long break fades out");
+                    await Task.Delay(550);
+                    await seek(22.2);
+                    overlay.RefreshCountdown();
+                    Assert(source.Countdown == 3 * enabled, "countdown confined to long break");
+                    await Task.Delay(450);
+                    await seek(24.1);
+                    overlay.RefreshCountdown();
+                    Assert(source.Countdown == enabled, "final dot");
+                    Assert(!blending() && !fading(), "previous animation settled");
+                    await seek(25.2);
+                    Assert(source.LineIndex == 3 && (fading() || blending()), "first lyric after dots fades in, countdown=" + enabled);
+                    Assert(source.Countdown == 0, "no stale dots on cue");
+                    await Task.Delay(450);
+                    await seek(29.2);
+                    Assert(blending(), "subsequent line still dissolves");
+                    if (enabled == 1)
+                    {
+                        await seek(23.3);
+                        overlay.RefreshCountdown();
+                        Assert(source.Countdown == 2, "seek back to middle dot before skipping");
+                    }
+                    await source.ApplyTrack(Sample("Other", 1, DateTimeOffset.UtcNow, 50));
+                    Assert(source.Countdown == 0 && blending(), "rapid song switch still dissolves");
+                    overlay.Close();
+                }
+            }
+        });
+    }
+
     private static void CheckLoadedLyrics()
     {
         CheckSourceAdapters();
@@ -667,6 +726,7 @@ internal static partial class OverlayUpdateTests
         CheckTranslatedSlides();
         CheckLanguageBatches().GetAwaiter().GetResult();
         CheckRowOptions();
+        CheckCountdownFades();
         CheckLineWrap();
         CheckWrappedRender();
         CheckFiveRows();
