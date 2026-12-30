@@ -807,13 +807,15 @@ internal static partial class OverlayUpdateTests
                 opacity.DropDownItems[1].PerformClick();
                 Assert(overlay.TextColorIndex == 2 && Overlay.TextColors[2] == 0xFFEC96 && Overlay.TextOpacities[overlay.TextOpacityIndex] == 80,
                     "choosing a colour and an opacity takes effect");
-                var quick = overlay.MenuView.Items.OfType<System.Windows.Forms.ToolStripMenuItem>();
-                var quickText = quick.Single(c => c.Text == "歌詞透明度");
-                var quickBack = quick.Single(c => c.Text == "底色透明度");
-                Assert(((System.Windows.Forms.ToolStripMenuItem)quickText.DropDownItems[1]).Checked &&
-                    ((System.Windows.Forms.ToolStripMenuItem)quickBack.DropDownItems[0]).Checked,
+                var quick = overlay.MenuView.OpacityMenu.DropDownItems;
+                Assert(string.Join(",", quick.OfType<TrayMenu.SectionCaption>().Select(c => c.Text)) == "底色透明度,歌詞透明度",
+                    "one opacity flyout groups the two layers");
+                var choices = quick.OfType<System.Windows.Forms.ToolStripMenuItem>().ToArray();
+                Assert(choices.Length == 8 && choices[5].Checked && choices[0].Checked,
                     "tray reflects lyric selection and independent default background");
-                quickBack.DropDownItems[3].PerformClick();
+                choices[3].PerformClick();
+                Assert(choices[3].Checked && choices[5].Checked && choices.Count(c => c.Checked) == 2,
+                    "each layer keeps one check");
                 var back = overlay.MenuView.SettingItems.Single(c => c.Text == "底色透明度");
                 Assert(overlay.TextOpacityIndex == 1 && overlay.BackOpacityIndex == 3 &&
                     ((System.Windows.Forms.ToolStripMenuItem)back.DropDownItems[3]).Checked,

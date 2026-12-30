@@ -8,6 +8,7 @@ using System.Windows.Forms;
 // Keep the native menu for keyboard navigation, hit testing and submenu placement.
 internal sealed class TrayMenu : ContextMenuStrip
 {
+    private const int MenuWidth = 252;
     private readonly ToolStripLabel header = new ToolStripLabel { AutoToolTip = false };
     // The tray shows only frequent actions. Every setting lives in SettingsModel,
     // which is never shown as a menu: the settings window renders it.
@@ -17,6 +18,7 @@ internal sealed class TrayMenu : ContextMenuStrip
     internal readonly ToolStripMenuItem MoveLyrics = new ToolStripMenuItem("移動／調整大小") { Tag = "\uE7C2" };
     internal readonly ToolStripMenuItem GameMode = new ToolStripMenuItem("遊戲模式") { Tag = "\uE7FC" };
     internal readonly ToolStripMenuItem LockEdit = new ToolStripMenuItem("鎖定字幕編輯") { Tag = "\uE72E" };
+    internal readonly ToolStripMenuItem OpacityMenu = new ToolStripMenuItem("透明度") { Tag = "\uE790" };
     internal readonly ToolStripMenuItem Settings = new ToolStripMenuItem("設定") { Tag = "\uE713" };
     internal readonly ToolStripMenuItem UpdateAction = new ToolStripMenuItem("檢查更新") { Tag = "\uE896" };
     internal readonly ToolStripMenuItem ToggleOverlay = new ToolStripMenuItem("隱藏浮窗") { Tag = "\uE7B3" };
@@ -32,8 +34,10 @@ internal sealed class TrayMenu : ContextMenuStrip
     internal TrayMenu()
     {
         ShowItemToolTips = true;
-        Items.AddRange(new ToolStripItem[] { header, Resync, NextVersion, SearchLyrics, new ToolStripSeparator(), MoveLyrics, LockEdit, GameMode, Settings,
-            UpdateAction, new ToolStripSeparator(), ToggleOverlay, new ToolStripSeparator(), Quit });
+        Items.AddRange(new ToolStripItem[] { header,
+            new SectionCaption("歌詞"), Resync, NextVersion, SearchLyrics,
+            new SectionCaption("浮窗"), MoveLyrics, LockEdit, GameMode, OpacityMenu,
+            new SectionCaption("程式"), Settings, UpdateAction, ToggleOverlay, Quit });
         Appearance = new SettingsSection(SettingsModel, "外觀");
         Lyrics = new SettingsSection(SettingsModel, "歌詞");
         Players = new SettingsSection(SettingsModel, "播放器");
@@ -54,12 +58,15 @@ internal sealed class TrayMenu : ContextMenuStrip
     internal void SetStatus(string song, string artist, string status)
     {
         string title = string.IsNullOrWhiteSpace(song) ? "Spotify 歌詞浮窗" : song;
-        string detail = string.IsNullOrWhiteSpace(artist) ? status : status + " · " + artist;
+        if (!string.IsNullOrWhiteSpace(artist)) title += " — " + artist;
+        string detail = status ?? "";
         if (header.Text == title && header.AccessibleDescription == detail) return;
         header.Text = title;
         header.AccessibleName = title;
         header.AccessibleDescription = detail;
         header.ToolTipText = title + Environment.NewLine + detail;
+        if (theme != null && header.Height != theme.HeaderHeight(header.Text))
+            theme.Style(this, MenuWidth);
         header.Invalidate();
     }
 
@@ -75,7 +82,7 @@ internal sealed class TrayMenu : ContextMenuStrip
         if (theme != null && theme.Dpi == dpi && theme.Available == available) return;
         MenuRenderer previous = theme;
         theme = new MenuRenderer(dpi, available);
-        theme.Style(this, 204);
+        theme.Style(this, MenuWidth);
         if (previous != null) previous.Dispose();
     }
 
@@ -144,12 +151,40 @@ internal sealed class TrayMenu : ContextMenuStrip
             Available = available;
             Dpi = dpi;
             normal = new Font("Microsoft JhengHei UI", Px(12), FontStyle.Regular, GraphicsUnit.Pixel);
-            bold = new Font(normal, FontStyle.Bold);
+            bold = new Font(normal.FontFamily, Px(14), FontStyle.Bold, GraphicsUnit.Pixel);
             small = new Font(normal.FontFamily, Px(11), FontStyle.Regular, GraphicsUnit.Pixel);
             if (SettingsWindow.IconFont != null) icons = new Font(SettingsWindow.IconFont, Px(12), FontStyle.Regular, GraphicsUnit.Pixel);
         }
 
         private int Px(int value) { return (value * Dpi + 48) / 96; }
+
+        internal int HeaderHeight(string title)
+        {
+            int width = Px(MenuWidth) - Px(24);
+            return Px(36) + Math.Max(bold.Height, Px(20)) * (Fits(title, width) ? 1 : 2);
+        }
+
+        private bool Fits(string text, int width)
+        {
+            return TextRenderer.MeasureText(text, bold, Size.Empty, Line & ~TextFormatFlags.EndEllipsis).Width <= width;
+        }
+
+        // DrawText's WordBreak can silently clip an unbroken title. Keep text elements intact.
+        private int TitleBreak(string text, int width)
+        {
+            int[] starts = System.Globalization.StringInfo.ParseCombiningCharacters(text);
+            int low = 0, high = starts.Length;
+            while (high - low > 1)
+            {
+                int mid = (low + high) / 2;
+                if (Fits(text.Substring(0, starts[mid]), width)) low = mid;
+                else high = mid;
+            }
+            int split = starts[low];
+            int space = text.LastIndexOf(' ', split);
+            if (space > 0 && Fits(text.Substring(space + 1), width)) return space;
+            return split;
+        }
 
         internal void Style(ToolStripDropDownMenu menu, int width)
         {
@@ -165,7 +200,8 @@ internal sealed class TrayMenu : ContextMenuStrip
             {
                 item.AutoSize = false;
                 item.Margin = Padding.Empty;
-                int row = Px(item is SectionCaption ? 24 : item is ToolStripSeparator ? 9 : item is ToolStripLabel ? 66 : 32);
+                int row = item is SectionCaption ? Px(24) : item is ToolStripLabel ? HeaderHeight(item.Text) :
+                    Px(item is ToolStripSeparator ? 9 : 32);
                 item.Size = new Size(Px(width) - menu.Padding.Horizontal, row);
                 height += row;
                 var command = item as ToolStripMenuItem;
@@ -173,7 +209,7 @@ internal sealed class TrayMenu : ContextMenuStrip
                     Style((ToolStripDropDownMenu)command.DropDown, menu is TrayMenu ? 168 : 136);
             }
             menu.Size = new Size(Px(width), height + menu.Padding.Vertical);
-            // Keep the status header and the isolated exit command at full size.
+            // Keep the song header and exit command at full size.
             // On small work areas share the remaining space among the other actions.
             var tray = menu as TrayMenu;
             int limit = Math.Min(menu.Height, Available - Px(8));
@@ -219,11 +255,22 @@ internal sealed class TrayMenu : ContextMenuStrip
             }
             if (item is ToolStripLabel)
             {
-                TextRenderer.DrawText(e.Graphics, item.Text, bold, new Rectangle(inset, Px(8), width, Px(22)), Ink, Line);
+                int titleHeight = item.Height - Px(36);
+                int row = Math.Max(bold.Height, Px(20));
+                string title = item.Text;
+                if (titleHeight > row && title.Length > 0)
+                {
+                    int split = TitleBreak(title, width);
+                    TextRenderer.DrawText(e.Graphics, title.Substring(0, split), bold,
+                        new Rectangle(inset, Px(9), width, row), Ink, Line);
+                    title = title.Substring(split).TrimStart();
+                }
+                TextRenderer.DrawText(e.Graphics, title, bold,
+                    new Rectangle(inset, Px(9) + titleHeight - row, width, row), Ink, Line);
                 TextRenderer.DrawText(e.Graphics, item.AccessibleDescription, small,
-                    new Rectangle(inset, Px(33), width, Px(19)), Muted, Line);
+                    new Rectangle(inset, titleHeight + Px(11), width, Px(19)), Muted, Line);
                 using (var pen = new Pen(Rule))
-                    e.Graphics.DrawLine(pen, Px(6) - item.Bounds.Left, Px(62), item.Width - Px(4), Px(62));
+                    e.Graphics.DrawLine(pen, inset, item.Height - 1, inset + width, item.Height - 1);
                 return;
             }
             var command = (ToolStripMenuItem)item;
@@ -237,6 +284,14 @@ internal sealed class TrayMenu : ContextMenuStrip
             }
             // A pending update is highlighted.
             Color ink = !item.Enabled ? Color.FromArgb(122, 122, 122) : command.Name == "Highlight" ? Caption : Ink;
+            var tray = e.ToolStrip as TrayMenu;
+            if (tray != null && command == tray.Quit)
+            {
+                TextRenderer.DrawText(e.Graphics, "結束", normal, new Rectangle(inset, 0, width, item.Height), ink, Line);
+                TextRenderer.DrawText(e.Graphics, "v" + OverlayRelease.DisplayVersion, small,
+                    new Rectangle(inset + Px(44), 0, width - Px(44), item.Height), Muted, Line | TextFormatFlags.Right);
+                return;
+            }
             TextRenderer.DrawText(e.Graphics, command.Text, normal, new Rectangle(inset, 0, width, item.Height), ink, Line);
             if (!command.Checked) return;
             int x = e.ToolStrip.Width - Px(19), y = item.Height / 2;

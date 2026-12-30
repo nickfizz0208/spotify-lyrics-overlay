@@ -904,8 +904,8 @@ internal static partial class OverlayUpdateTests
                 menu.SetStatus("忘れられないの", "魚韻", "背景歌詞同步中");
                 menu.Show(new System.Drawing.Point(30, 30));
                 await Task.Delay(50);
-                Assert(menu.Visible && !menu.ShowImageMargin && menu.Items.Count == 14 && menu.Items.Contains(menu.GameMode) && menu.Items.Contains(menu.MoveLyrics) && menu.Items.Contains(menu.LockEdit) &&
-                    menu.Items[0].ToolTipText.Contains("魚韻") && menu.Items[0].Text == "忘れられないの",
+                Assert(menu.Visible && !menu.ShowImageMargin && menu.Items.Count == 15 && menu.Items.Contains(menu.GameMode) && menu.Items.Contains(menu.MoveLyrics) && menu.Items.Contains(menu.LockEdit) &&
+                    menu.Items[0].ToolTipText.Contains("魚韻") && menu.Items[0].Text == "忘れられないの — 魚韻",
                     "a compact tray menu opens with a two-line song header and the frequent actions");
                 Assert(menu.Quit.Text.Contains("v" + OverlayRelease.CurrentVersion) &&
                     menu.General.Items.Any(i => i.Text == "開機自動啟動"),
@@ -924,7 +924,7 @@ internal static partial class OverlayUpdateTests
                 {
                     menu.ApplyScale(dpi);
                     menu.PerformLayout();
-                    Assert(menu.Width == 204 * dpi / 96 && menu.Quit.Height == 32 * dpi / 96 &&
+                    Assert(menu.Width == 252 * dpi / 96 && menu.Quit.Height == 32 * dpi / 96 &&
                         menu.Quit.Bounds.Bottom <= menu.Height && menu.Quit.Bounds.Top >= menu.Resync.Bounds.Bottom,
                         "tray rows stay inside the menu at " + dpi + " DPI");
                 }
@@ -936,10 +936,13 @@ internal static partial class OverlayUpdateTests
                         bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tray-menu.png"),
                             System.Drawing.Imaging.ImageFormat.Png);
                 }
+                Assert(string.Join(",", menu.Items.OfType<TrayMenu.SectionCaption>().Select(i => i.Text)) == "歌詞,浮窗,程式",
+                    "three tray sections");
+                int singleHeight = menu.Items[0].Height;
                 int width = menu.Width;
                 string longTitle = new string('測', 120) + " & Duo";
                 menu.SetStatus(longTitle, "Artist", "播放已暫停");
-                Assert(menu.Width == width && menu.Items[0].ToolTipText.Contains(longTitle),
+                Assert(menu.Width == width && menu.Items[0].Height > singleHeight && menu.Items[0].ToolTipText.Contains(longTitle),
                     "long titles keep their full tooltip without widening the menu");
                 Assert(!menu.Settings.HasDropDownItems && menu.Items.OfType<ToolStripMenuItem>().All(i => i.Tag is string),
                     "settings open a window instead of a nested menu, and every action has an icon");
