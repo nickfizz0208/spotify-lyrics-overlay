@@ -767,7 +767,9 @@ internal static partial class OverlayUpdateTests
 
     // These measurements start at ApplyTrack, not the physical Spotify skip.
     // Keep network and player latency out of the Windows renderer benchmark.
-    private static void MeasureSwitchLatency()
+    private static void MeasureSwitchLatency() { MeasureSwitchMode(false); }
+
+    private static void MeasureSwitchMode(bool smart)
     {
         RunWindowsForms(async delegate
         {
@@ -778,6 +780,7 @@ internal static partial class OverlayUpdateTests
                 if (token.WaitHandle.WaitOne(200)) token.ThrowIfCancellationRequested();
                 return SyncedLyrics.Parse("[00:00]Line " + track.Title + "\n[00:10]Next");
             }, key => null);
+            sync.SmartLanguage = sync.QualitySelection = smart;
             using (var window = new Overlay(new IntPtr(1), new string[0], sync))
             {
                 window.Show();
@@ -1829,6 +1832,10 @@ zh|王心凌|月光|245".Split('\n');
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         // Saved lyrics and timing offsets go to a throwaway folder, never the user's.
         SyncedLyrics.StoreRoot = Path.Combine(Path.GetTempPath(), "SpotifyLyricsOverlayTests-" + Guid.NewGuid().ToString("N"));
+#if HOSTED_ACCEPTANCE
+        if (args.Length == 1 && args[0].StartsWith("--accept-", StringComparison.Ordinal))
+            return RunAcceptance(args[0]);
+#endif
         if (args.Length == 1 && args[0] == "--check-karaoke") return CheckLiveKaraoke();
         if (args.Length == 1 && args[0] == "--measure-matrix") return MeasureMatrix();
         if (args.Length == 1 && args[0] == "--measure-catalog") return MeasureLiveCatalog(true);

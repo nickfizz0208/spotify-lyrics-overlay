@@ -777,6 +777,9 @@ internal sealed partial class SyncedLyrics
     private List<Line> FromSource(int id, Track track, CancellationToken token, int skip = 0,
         Action<List<Line>> preview = null, Action instrumental = null)
     {
+#if HOSTED_ACCEPTANCE
+        if (FixtureCatalog != null) return FixtureCatalog(id, skip);
+#endif
         slots[id].Wait(token);
         try
         {

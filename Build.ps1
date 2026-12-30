@@ -176,7 +176,11 @@ using System.Reflection;
         & $compiler $options /target:exe /out:dist\PublishedUpdateSmoke.exe $references $testRefs $smokeSources $smokeInfo /main:PublishedUpdateSmoke 'tests\PublishedUpdateSmoke.cs'
         if ($LASTEXITCODE) { throw "Smoke test compilation failed: $LASTEXITCODE." }
         if (-not $Test) {
-            & $compiler $options /target:exe /out:dist\OverlayUpdateTests.exe $references $testRefs $sources $icon /main:OverlayUpdateTests $testSources
+            $acceptance = @()
+            if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $env:GITHUB_EVENT_NAME -eq 'pull_request') {
+                $acceptance = @('/define:HOSTED_ACCEPTANCE','tests\Acceptance.cs')
+            }
+            & $compiler $options /target:exe /out:dist\OverlayUpdateTests.exe $references $testRefs $sources $icon /main:OverlayUpdateTests $testSources $acceptance
             if ($LASTEXITCODE) { throw "Update test compilation failed: $LASTEXITCODE." }
         }
     }

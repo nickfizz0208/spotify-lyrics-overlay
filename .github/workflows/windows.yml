@@ -16,6 +16,26 @@ permissions:
   contents: read
 
 jobs:
+  smart-acceptance:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 49abd72e7fefe4dc0c23a4a664b9cd7652bdc1aa
+          path: baseline
+          persist-credentials: false
+      - name: Compare v1.11.0 settings, UI and first frame latency
+        shell: powershell
+        run: |
+          .\baseline\Build.ps1 -PublishedSmoke
+          .\Build.ps1 -PublishedSmoke
+          .\tests\VerifySmartAcceptance.ps1
+
   interrupted-test:
     if: github.event_name == 'pull_request'
     runs-on: windows-2022
