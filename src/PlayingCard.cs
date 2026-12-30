@@ -82,6 +82,7 @@ internal sealed class PlayingCard : Form
     private readonly ToolTip tip = new ToolTip { ShowAlways = true };
     private Track track;
     private Bitmap cover;
+    private Color coverTint;
     private bool requested, saving, saved, dragging;
     private int generation, progress, pressed, hover = -1;
     private Point grab;
@@ -161,6 +162,7 @@ internal sealed class PlayingCard : Form
             tip.SetToolTip(this, null);
             if (cover != null) cover.Dispose();
             cover = null;
+            coverTint = Color.Empty;
         }
         if (hidden) { if (Visible) Hide(); return; }
         if (!Visible) { Show(); redraw = true; }
@@ -168,6 +170,27 @@ internal sealed class PlayingCard : Form
         int value = track == null || track.Length <= 0 ? 0 :
             (int)(Math.Max(0, Math.Min(1, track.PositionAt(DateTimeOffset.UtcNow) / track.Length)) * (Width - Height));
         if (redraw || value != progress) { progress = value; Invalidate(); }
+    }
+
+    // Sample once per decoded cover. Favor vivid pixels and cap brightness under the text.
+    private static Color CoverTint(Bitmap image)
+    {
+        double red = 0, green = 0, blue = 0, total = 0;
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++)
+            {
+                Color c = image.GetPixel((2 * x + 1) * image.Width / 32, (2 * y + 1) * image.Height / 32);
+                int chroma = Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B));
+                double weight = c.A * (16 + chroma);
+                red += c.R * weight;
+                green += c.G * weight;
+                blue += c.B * weight;
+                total += weight;
+            }
+        if (total == 0) return Color.Empty;
+        double scale = Math.Min(0.85 / total, 64 / Math.Max(1, 0.21 * red + 0.72 * green + 0.07 * blue));
+        scale = Math.Min(scale, 120 / Math.Max(1, Math.Max(red, Math.Max(green, blue))));
+        return Color.FromArgb(16 + (int)(red * scale), 16 + (int)(green * scale), 18 + (int)(blue * scale));
     }
 
     private async void LoadCover(Func<Bitmap> read, int version)
@@ -178,6 +201,7 @@ internal sealed class PlayingCard : Form
         catch (Exception) { return; }
         if (image == null) return;
         if (IsDisposed || version != generation) { image.Dispose(); return; }
+        coverTint = CoverTint(image);
         cover = image;
         Invalidate();
     }
@@ -284,6 +308,9 @@ internal sealed class PlayingCard : Form
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float s = Height / 76f;
+        if (!coverTint.IsEmpty)
+            using (var background = new LinearGradientBrush(ClientRectangle, coverTint, BackColor, LinearGradientMode.Horizontal))
+                g.FillRectangle(background, ClientRectangle);
         int d = Height - (int)(16 * s);
         var art = new Rectangle((Height - d) / 2, (Height - d) / 2, d, d);
         using (var clip = new GraphicsPath())
@@ -301,7 +328,7 @@ internal sealed class PlayingCard : Form
         }
         Label(g, track == null ? "等待播放" : track.Title, 80, 12, 193, 27, 16, Color.White, false);
         Label(g, status ?? (track == null ? "拖曳移動小卡" : track.Artist), 81, 39, 192, 23, 13,
-            status == null ? Color.FromArgb(195, 201, 212) : Accent, false);
+            status == null ? Color.FromArgb(224, 226, 231) : Accent, false);
 
         g.ScaleTransform(s, s);
         Brush controls = track == null ? Brushes.Gray : Brushes.White;
@@ -327,7 +354,7 @@ internal sealed class PlayingCard : Form
             g.DrawPath(pen, heart);
             pen.StartCap = pen.EndCap = LineCap.Round;
             g.ResetTransform();
-            pen.Color = Color.FromArgb(66, 69, 77);
+            pen.Color = Color.FromArgb(108, Color.White);
             pen.Width = 2 * s;
             g.DrawLine(pen, Height / 2, Height - 3 * s, Width - Height / 2, Height - 3 * s);
             pen.Color = Accent;
