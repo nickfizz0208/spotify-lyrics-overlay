@@ -4,6 +4,105 @@ using System.Linq;
 
 internal sealed partial class SyncedLyrics
 {
+    internal bool QualitySelection;
+
+    internal void ResetSelectionCache()
+    {
+        DropPreload();
+        // Do not interrupt the current cue or discard a manually applied version.
+        foreach (var key in cache.Keys.Where(k => k != activeTrack && VariantFor(k) == 0).ToArray())
+            cache.Remove(key);
+    }
+
+    internal sealed class Quality
+    {
+        internal int Total, Match, Sync, Coverage, Words, Translation, References;
+        internal bool NeedsTranslation;
+        internal double TranslationCoverage;
+        internal string Summary
+        {
+            get
+            {
+                return string.Format("版本 {0}/30　同步 {1}/30（{2}）　完整 {3}/15　原始逐字 {4}/15　翻譯 {5}",
+                    Match, Sync, References == 0 ? "證據不足" : References + " 個來源比對",
+                    Coverage, Words, NeedsTranslation ? Translation + "/10" : "不適用");
+            }
+        }
+    }
+
+    // Candidates have already passed title, artist and version matching. Agreement
+    // between independent catalog clocks is evidence, not a measurement of audio.
+    internal static Quality RateVersion(List<Line> rows, double duration, IEnumerable<List<Line>> peers,
+        bool japaneseArtist = false, bool translations = true)
+    {
+        var score = new Quality();
+        if (rows == null) return score;
+        var sung = rows.Where(x => !string.IsNullOrWhiteSpace(x.Text)).ToArray();
+        if (sung.Length == 0) return score;
+        double length = rows[0].RecordingLength;
+        score.Match = duration > 0 && length > 0 ?
+            (int)Math.Max(0, 30 - Math.Round(Math.Abs(duration - length) * 5)) : 15;
+        double span = sung.Last().Seconds - sung[0].Seconds;
+        double coverage = duration > 0 ? span / (duration * .65) : .5;
+        score.Coverage = (int)Math.Round(15 * Math.Max(0, Math.Min(1, coverage)));
+        score.Words = (int)Math.Round(15 * TimedShare(rows));
+        bool japanese = japaneseArtist || sung.Any(x => ContainsKana(x.Text));
+        var needed = sung.Where(x => translations && CueLanguage(x.Text, japanese) != null).ToArray();
+        score.NeedsTranslation = needed.Length != 0;
+        if (score.NeedsTranslation)
+        {
+            var useful = needed.Where(x => UsefulTranslation(x, japanese) != null).ToArray();
+            score.TranslationCoverage = (double)useful.Length / needed.Length;
+            // A single repeated placeholder across unrelated lines is weak evidence.
+            bool collapsed = useful.Length >= 3 && useful.Select(x => Compact(x.Text)).Distinct().Take(3).Count() == 3 &&
+                useful.Select(x => Compact(x.Chinese)).Distinct().Take(2).Count() == 1;
+            score.Translation = collapsed ? 0 : (int)Math.Round(10 * score.TranslationCoverage);
+        }
+
+        var anchors = Anchors(rows);
+        var votes = new Dictionary<int,double>();
+        foreach (var other in peers)
+        {
+            if (!ValidRecording(other, duration) || other[0].Source == 0 || other[0].Source == rows[0].Source) continue;
+            var reference = Anchors(other);
+            var pairs = anchors.Where(p => reference.ContainsKey(p.Key) &&
+                !double.IsNaN(p.Value + reference[p.Key])).ToArray();
+            if (pairs.Length < 6 || pairs.Length < .6 * Math.Max(anchors.Count, reference.Count) ||
+                pairs.Max(p => p.Value) - pairs.Min(p => p.Value) < 20) continue;
+            double agreement = pairs.Average(p => Math.Max(0, 1 - Math.Abs(p.Value - reference[p.Key]) / 1.5));
+            int id = other[0].Source;
+            if (!votes.ContainsKey(id) || votes[id] < agreement) votes[id] = agreement;
+        }
+        score.References = votes.Count;
+        int collisions = sung.Zip(sung.Skip(1), (a,b) => b.Seconds - a.Seconds < .08).Count(x => x);
+        score.Sync = (int)Math.Round((votes.Count == 0 ? 15 : 30 * votes.Values.Average()) *
+            (1 - (double)collisions / sung.Length));
+        if (duration > 0 && sung.Last().Seconds > duration + 2) score.Sync = 0;
+        int points = score.Match + score.Sync + score.Coverage + score.Words + score.Translation;
+        score.Total = (int)Math.Round(points * 100.0 / (score.NeedsTranslation ? 100 : 90));
+        return score;
+    }
+
+    internal static List<Line> ChooseQuality(List<Line> selected, List<List<Line>> candidates,
+        double duration, int translation, bool japanese)
+    {
+        if (!ValidRecording(selected, duration) || selected[0].Source == 0 || candidates.Count < 2) return selected;
+        var best = selected;
+        var baseline = RateVersion(selected, duration, candidates, japanese, translation != OriginalOnly);
+        int high = baseline.Total;
+        foreach (var rows in candidates)
+        {
+            if (rows == selected || !ValidRecording(rows, duration) || rows[0].Source == 0) continue;
+            var rating = RateVersion(rows, duration, candidates, japanese, translation != OriginalOnly);
+            // A close call stays in the configured order. Never promote a different cut.
+            if (rating.Total <= high || rating.Total < baseline.Total + 5 || rating.Sync < 18 ||
+                RateVersion(rows, duration, new[] { selected }, japanese, false).Sync < 18) continue;
+            high = rating.Total;
+            best = rows;
+        }
+        return best;
+    }
+
     // Recording identity has already passed the provider's matching rules.
     // Use timing quality to break incomplete translation ties, never to turn
     // a failed title/artist match into a candidate.

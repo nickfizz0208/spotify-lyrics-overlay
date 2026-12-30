@@ -164,8 +164,72 @@ internal static partial class OverlayUpdateTests
         Assert(source.Lines == final && source.LineIndex == 1, "switch by playback time at the next boundary");
     }
 
+    private static void CheckSmartLanguageAndQuality()
+    {
+        var zh = new SyncedLyrics.Line { Text = "我们在这里", Chinese = "我們在這裡" };
+        zh.PrepareDisplay(false, true, true);
+        Assert(zh.Display == "我們在這裡" && zh.Text == "我们在这里" &&
+            SyncedLyrics.UsefulTranslation(zh, true) == null, "smart Chinese keeps source intact without duplicate translation");
+        Assert(SyncedLyrics.SmartOriginal("音楽の時間", true) == "音楽の時間" &&
+            SyncedLyrics.CueLanguage("東京", true) == "ja", "preserve Japanese kanji and use song context");
+        Assert(SyncedLyrics.ReadingPart("hello 夜の空 world", true) == "夜の空" &&
+            SyncedLyrics.ReadingPart("우리 我们 today", false) == "우리" &&
+            SyncedLyrics.ReadingPart("English only", true) == "", "only Japanese and Korean segments enter the reading row");
+        Assert(SyncedLyrics.SmartOriginal("하늘 我们", false) == "하늘 我們" &&
+            SyncedLyrics.CueLanguage("我們 go", false) == "auto" &&
+            SyncedLyrics.CueLanguage("hello", false) == "auto", "mixed language translation and traditional display");
+        var duplicate = new SyncedLyrics.Line { Text = "東京", Chinese = "東京！" };
+        Assert(SyncedLyrics.UsefulTranslation(duplicate, true) == null, "ignore punctuation-only translation differences");
+        var source = new SyncedLyrics(null, key => new List<SyncedLyrics.Line> { zh });
+        Assert(!source.SmartLanguage && !source.QualitySelection, "existing settings keep manual behavior by default");
+        source.Translation = SyncedLyrics.ExistingTranslation;
+        source.ApplyTrack(Sample("Display", 1, DateTimeOffset.UtcNow)).GetAwaiter().GetResult();
+        source.SmartLanguage = true;
+        source.RefreshLanguage();
+        Assert(source.CurrentTranslation == null && zh.Chinese != null, "smart mode hides but does not delete supplied translation");
+        source.SmartLanguage = false;
+        source.RefreshLanguage();
+        Assert(source.CurrentTranslation == zh.Chinese, "manual translation restored in place");
+
+        Func<int, double, bool, List<SyncedLyrics.Line>> create = (id, shift, timed) =>
+            Enumerable.Range(0, 8).Select(i => new SyncedLyrics.Line {
+                Text = "sample " + i, Source = id, RecordingLength = 100, Seconds = 2 + i * 10 + shift,
+                Words = timed ? new[] { new SyncedLyrics.Word { Start = 2 + i * 10 + shift,
+                    End = 3 + i * 10 + shift, Until = 8 } } : null
+            }).ToList();
+        var plain = create(SyncedLyrics.Kugou, 0, false);
+        var rich = create(SyncedLyrics.NetEase, 0, true);
+        var options = new List<List<SyncedLyrics.Line>> { plain, rich };
+        var single = SyncedLyrics.RateVersion(plain, 100, new[] { plain });
+        var rated = SyncedLyrics.RateVersion(rich, 100, options);
+        Assert(single.References == 0 && single.Words == 0 && single.Summary.Contains("證據不足") &&
+            rated.References == 1 && rated.Words == 15 && rated.Sync == 30 && rated.Total == 90,
+            "score only source timing, with independent clock evidence and explicit unknowns");
+        Assert(SyncedLyrics.ChooseQuality(plain, options, 100, 1, false) == rich,
+            "quality can prefer a corroborated, fully timed recording");
+        var automatic = SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, CancellationToken.None,
+            (id, ct) => id == SyncedLyrics.Kugou ? create(id, 0, false) :
+                id == SyncedLyrics.NetEase ? create(id, 0, true) : null, (id, rows) => {},
+                timing: true, duration: 100, quality: true);
+        Assert(automatic[0].Source == SyncedLyrics.NetEase, "automatic selection ranks completed corroborated results");
+        var custom = SyncedLyrics.FastSelection(SyncedLyrics.OriginalOnly, CancellationToken.None,
+            (id, ct) => id == SyncedLyrics.QQMusic ? create(id, 0, false) :
+                id == SyncedLyrics.NetEase ? create(id, 0, true) : null, (id, rows) => {},
+                timing: true, priority: new[] { 3, 2, 4, 1 }, duration: 100, quality: true);
+        Assert(custom[0].Source == SyncedLyrics.QQMusic, "custom source priority wins over quality scoring");
+        var shifted = create(SyncedLyrics.NetEase, 3, true);
+        Assert(SyncedLyrics.ChooseQuality(plain, new List<List<SyncedLyrics.Line>> { plain, shifted }, 100, 1, false) == plain,
+            "do not replace lyrics with a conflicting clock");
+        foreach (var row in rich) row.Text = "我們這裡" + row.Seconds;
+        var native = SyncedLyrics.RateVersion(rich, 100, options);
+        Assert(!native.NeedsTranslation && native.Total == 83, "Chinese scores exclude the translation denominator");
+        Assert(SyncedLyrics.ChooseQuality(plain, options, 100, 1, false) == plain,
+            "unmatched text cannot replace the selected recording");
+    }
+
     private static void CheckSourceAdapters()
     {
+        CheckSmartLanguageAndQuality();
         CheckLookupIsolation();
         const string original = "[00:01]Hello\n[00:05]World";
         const string translated = "[00:01.12]你好\n[00:03]錯位\n[00:05]世界";
@@ -913,6 +977,14 @@ internal static partial class OverlayUpdateTests
                     await Task.Delay(30);
                     menu.ApplyScale(96);
                     var settings = menu.SettingItems.ToArray();
+                    var smart = settings.Single(x => x.Text == "智慧多語顯示");
+                    var quality = settings.Single(x => x.Text == "依品質選版");
+                    smart.PerformClick();
+                    quality.PerformClick();
+                    Assert(engine.SmartLanguage && engine.QualitySelection && !engine.Romanize && engine.Lines == rows,
+                        "both menu toggles preserve active lyrics and manual options");
+                    smart.PerformClick();
+                    quality.PerformClick();
                     var roman = settings.Single(x => x.Text == "日韓羅馬拼音");
                     Assert(!engine.Romanize && engine.CurrentReading == null, "romanization defaults off");
                     engine.Translation = SyncedLyrics.ExistingTranslation;

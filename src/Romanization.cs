@@ -624,7 +624,8 @@ internal sealed partial class SyncedLyrics
     internal bool Romanize;
     private bool japaneseSong;
     private string readingTrack, readingText, readingSource, displayReading;
-    internal int[] CurrentReadingEnds { get { return Romanize && HasPreviewLine ? Lines[index].ReadingEnds : null; } }
+    internal int[] CurrentReadingEnds { get { return Romanize && HasPreviewLine &&
+        (!SmartLanguage || !Lines[index].FilteredReading) ? Lines[index].ReadingEnds : null; } }
     internal string CurrentReading
     {
         get
@@ -637,7 +638,8 @@ internal sealed partial class SyncedLyrics
                 readingText = row.Text;
                 readingSource = row.Reading;
                 readingTrack = activeTrack;
-                displayReading = SavedReading(readingText) ?? Romanization.CorrectReading(readingText, readingSource);
+                displayReading = SavedReading(readingText) ?? (SmartLanguage && row.FilteredReading ?
+                    row.SmartReading : Romanization.CorrectReading(readingText, readingSource));
             }
             return displayReading;
         }
@@ -686,10 +688,33 @@ internal sealed partial class SyncedLyrics
             {
                 var rows = Lines;
                 int i = index;
-                while (i < rows.Count && i <= index + 5 &&
-                    (rows[i].ReadingChecked || (rows[i].Reading != null && rows[i].ReviewedSource == rows[i].Reading))) i++;
+                while (i < rows.Count && i <= index + 5)
+                {
+                    var item = rows[i];
+                    if (SmartLanguage && item.FilteredReading && !item.ManualReading)
+                    {
+                        if (!item.SmartReady) break;
+                    }
+                    else if (!item.ReadingChecked && (item.Reading == null || item.ReviewedSource != item.Reading)) break;
+                    i++;
+                }
                 if (i >= rows.Count || i > index + 5) return;
                 var row = rows[i];
+                if (SmartLanguage && row.FilteredReading && !row.ManualReading)
+                {
+                    var input = row.ReadingInput;
+                    if (input.Length > 0)
+                    {
+                        var task = BackgroundReading(input, japaneseSong, null);
+                        if (task == null) { await Task.Delay(50); continue; }
+                        try { row.SmartReading = (await task).Item1; }
+                        catch (Exception error) { System.Diagnostics.Debug.WriteLine(error.GetType().Name); }
+                    }
+                    row.SmartReady = true;
+                    readingTrack = null;
+                    if (!stopped && Lines == rows && index == i && Changed != null) Changed();
+                    continue;
+                }
                 if (StrongChinese(row.Text)) { row.ReadingChecked = true; continue; }
                 string supplied = row.Reading;
                 var pending = BackgroundReading(row.Text, japaneseSong, supplied);

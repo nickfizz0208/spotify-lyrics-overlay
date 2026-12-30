@@ -248,9 +248,10 @@ internal sealed partial class SyncedLyrics
 
     // ---- On-disk lyrics ----
 
-    private string CachePath(Track track)
+    private string CachePath(Track track, bool legacy = false)
     {
         return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + Translation +
+            (!legacy && QualitySelection && Provider == Automatic && SourceOrder.SequenceEqual(AutomaticOrder) ? "\nquality" : "") +
             (Provider == Automatic && !SourceOrder.SequenceEqual(AutomaticOrder) ? "\n" + string.Join("", SourceOrder) : "")) + ".lyrics.gz");
     }
 
@@ -280,6 +281,13 @@ internal sealed partial class SyncedLyrics
         variant = 0;
         lock (skipDisk) if (skipDisk.Contains(track.Key)) return null;
         var rows = ReadLyricsFile(CachePath(track), false, out variant);
+        if (rows == null && variant == 0 && QualitySelection && Provider == Automatic && SourceOrder.SequenceEqual(AutomaticOrder))
+        {
+            // Keep the user's explicitly chosen version, even if its cache needs refreshing.
+            int manual;
+            var previous = ReadLyricsFile(CachePath(track, true), false, out manual);
+            if (manual > 0) { rows = previous; variant = manual; }
+        }
         // Older caches may include a localized artist/title header. Never
         // modify the cache file or the original import.
         if (rows != null && track.Length > 0 && rows.Last().Seconds > track.Length + 3) return null;

@@ -510,7 +510,8 @@ internal sealed partial class SyncedLyrics
     // AutomaticOrder and QQ fills a free slot only when a fallback is needed.
     internal static List<Line> FastSelection(int translation, CancellationToken token,
         Func<int, CancellationToken, List<Line>> fetch, Action<int, List<Line>> preview,
-        bool readings = false, bool timing = false, int[] priority = null, double duration = 0)
+        bool readings = false, bool timing = false, int[] priority = null, double duration = 0,
+        bool quality = false, bool japanese = false)
     {
         using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
@@ -575,6 +576,12 @@ internal sealed partial class SyncedLyrics
                 // Use only finished results from this request. Do not wait for more providers.
                 var completed = (priority ?? AutomaticOrder).Where(id => jobs.ContainsKey(id) &&
                     jobs[id].Status == TaskStatus.RanToCompletion).ToArray();
+                if (quality && !custom && selected != null)
+                {
+                    var candidates = completed.Select(id => jobs[id].Result).Where(x => x != null && x.Count > 0).ToList();
+                    selected = ChooseQuality(selected, candidates, duration, translation, japanese);
+                    token.ThrowIfCancellationRequested();
+                }
                 double correction = ConsensusOffset(selected, completed.Select(id => jobs[id].Result));
                 foreach (int id in completed)
                     if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion)
@@ -622,7 +629,8 @@ internal sealed partial class SyncedLyrics
                     publish(clean);
             };
             var best = FastSelection(Translation, token, (id, ct) =>
-                batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke, SourceOrder, track.Length);
+                batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke, SourceOrder, track.Length,
+                QualitySelection && track.Identity == null && offset == 0, JapaneseArtist(track.Artist));
             return StripCredits(best, track);
         }
         // Manual Kugou can publish its validated LRC before the optional KRC.

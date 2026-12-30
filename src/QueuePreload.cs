@@ -133,7 +133,7 @@ internal sealed partial class SyncedLyrics
 
     private string QueueMode()
     {
-        return Provider + ":" + Translation + ":" + Romanize + ":" + Karaoke + ":" + string.Join("", SourceOrder);
+        return SmartLanguage + ":" + QualitySelection + ":" + Provider + ":" + Translation + ":" + Romanize + ":" + Karaoke + ":" + string.Join("", SourceOrder);
     }
 
     private void CancelWarmup()
@@ -272,7 +272,8 @@ internal sealed partial class SyncedLyrics
             backup != null || SameQueueSong(next, following) || SameQueueSong(current, following) ||
             preloadMode != QueueMode() || lookup != null || DateTime.UtcNow < BlockedUntil(Provider)) return;
         backup = new SyncedLyrics(download, readLocal) { Provider = Provider, Translation = Translation,
-            Romanize = Romanize, Karaoke = Karaoke, SourceOrder = SourceOrder, UseDisk = UseDisk,
+            SmartLanguage = SmartLanguage, QualitySelection = QualitySelection,
+                    Romanize = Romanize, Karaoke = Karaoke, SourceOrder = SourceOrder, UseDisk = UseDisk,
             cooldowns = cooldowns, serviceCosts = serviceCosts, outageCount = outageCount, slots = slots };
         await backup.WarmQueue(current, following);
     }

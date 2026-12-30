@@ -518,10 +518,10 @@ internal static partial class OverlayUpdateTests
             {
                 var names = overlay.MenuView.SettingsModel.DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
                     .Select(i => i is System.Windows.Forms.ToolStripSeparator ? "-" : i.Text).ToArray();
-                Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,字幕描邊,背景底色,底色形狀,底色透明度,歌詞透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,日韓羅馬拼音,-," +
+                Assert(string.Join(",", names) == "外觀,字級,陰影,字幕顏色,字幕描邊,背景底色,底色形狀,底色透明度,歌詞透明度,歌詞行數,歌詞對齊,KTV 逐字高亮,-,歌詞,歌詞來源,繁中翻譯,日韓羅馬拼音,智慧多語顯示,依品質選版,-," +
                     "播放器,讀取瀏覽器播放,跟隨播放器,影片播放時自動隱藏,-,一般,自動檢查更新,開機自動啟動,-,使用說明,關於",
                     "settings stay one level deep with captions and separators (" + string.Join(",", names) + ")");
-                Assert(overlay.MenuView.Appearance.Items.Count == 11 && overlay.MenuView.Lyrics.Items.Count == 3 &&
+                Assert(overlay.MenuView.Appearance.Items.Count == 11 && overlay.MenuView.Lyrics.Items.Count == 5 &&
                     overlay.MenuView.Players.Items.Count == 3 && overlay.MenuView.General.Items.Count == 2,
                     "every setting sits in its section");
                 Assert(overlay.MenuView.SettingItems.Single(x => x.Text == "歌詞來源").DropDownItems.Cast<System.Windows.Forms.ToolStripItem>()
