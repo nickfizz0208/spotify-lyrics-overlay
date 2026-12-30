@@ -217,8 +217,61 @@ internal static partial class OverlayUpdateTests
         }
     }
 
+    private static void CheckCaptionCredits()
+    {
+        var track = new SyncedLyrics.Track { Title = "Fixture", Artist = "Test", Duration = 60 };
+        var row = new SyncedLyrics.Line { Source = SyncedLyrics.NetEase, Seconds = 4,
+            Text = "[作詞：甲]Blue sky (Produced by Z)", Chinese = "藍天（翻译：測試者）", Reading = "【번역: 가】blue sky [サビ]" };
+        int prefix = row.Text.IndexOf("Blue", StringComparison.Ordinal);
+        row.Words = new[] {
+            new SyncedLyrics.Word { Start = 4, End = 5, Until = prefix + 4 },
+            new SyncedLyrics.Word { Start = 5, End = 6, Until = prefix + 8 },
+            new SyncedLyrics.Word { Start = 6, End = 7, Until = row.Text.Length } };
+        var cleaned = SyncedLyrics.StripCredits(new List<SyncedLyrics.Line> { row }, track);
+        Assert(cleaned.Single().Chinese == "藍天", "keep translation before a full-width translator credit");
+        Assert(row.Text == "Blue sky" && row.Reading == "blue sky", "clean original and reading independently");
+        Assert(row.Seconds == 4 && row.Words.Length == 2 && row.Words[0].Until == 4 &&
+            row.Words[1].Until == 8 && row.Words[1].Start == 5, "credit removal preserves timed glyph boundaries");
+        var cues = SyncedLyrics.Parse("[00:01]Wait: (stay)\n[00:02]【歌詞提供：測試】\n[00:03][후렴]\n[00:04](oh) stay\n[00:06]【間奏】");
+        cues[0].Chinese = "（等等）我說：留下";
+        cues[0].Reading = "(oh) stay";
+        cues[3].Chinese = "(Translated by Test)";
+        cues[3].Reading = "번역: Test";
+        var kept = SyncedLyrics.StripCredits(cues, track);
+        Assert(kept.Count == 2 && kept[0].Chinese == "（等等）我說：留下" && kept[0].Text == "Wait: (stay)" &&
+            kept[0].Reading == "(oh) stay" && kept[1].Text == "(oh) stay", "keep sung asides and colons");
+        Assert(kept[1].Chinese == null && kept[1].Reading == null &&
+            SyncedLyrics.DisplayIndex(kept, 3.5, 60) == 0, "metadata never replaces the sung cue");
+        var tagged = SyncedLyrics.Parse("[00:01]First\n[00:02]作曲：甲\n[00:04]作曲 : this is sung\n[00:06]Last");
+        Assert(SyncedLyrics.StripCredits(tagged, track).Select(x => x.Text).SequenceEqual(
+            new[] { "First", "作曲 : this is sung", "Last" }), "isolated credit does not swallow adjacent lyric");
+        var late = SyncedLyrics.Parse("[00:01]あお");
+        SyncedLyrics.AttachReadings(late, SyncedLyrics.Parse("[00:01]ao（翻訳：乙）"));
+        SyncedLyrics.AttachTranslations(late, SyncedLyrics.Parse("[00:01]藍（翻譯：甲）"));
+        Assert(late[0].Reading == "ao" && late[0].Chinese == "藍", "late layers cleaned before script checks");
+        var engine = new SyncedLyrics { Translation = SyncedLyrics.ExistingTranslation };
+        row.Chinese = "【翻譯者：乙】藍天 (Lyrics provided by Test)";
+        engine.WriteStored(track, cleaned, 2);
+        int variant;
+        var cached = engine.ReadStored(track, out variant);
+        Assert(variant == 2 && cached.Single().Chinese == "藍天" && row.Chinese.Contains("乙"),
+            "clean single-row cache on read without changing choice or input");
+        var now = DateTimeOffset.UtcNow;
+        track.Playing = true;
+        track.Rate = 1;
+        track.Position = 4.2;
+        track.Updated = now;
+        engine.Remember(track.Key, cached, now.UtcDateTime);
+        engine.ApplyTrack(track).GetAwaiter().GetResult();
+        Assert(engine.LineIndex == 0 && engine.CurrentTranslation == "藍天" &&
+            engine.Lines[0].Display == "Blue sky", "clean cached caption reaches display at its original cue");
+        Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse("[00:00]【翻譯：甲】"), track)[0].Text == "",
+            "metadata alone has no visible caption");
+    }
+
     private static void CheckWordSources()
     {
+        CheckCaptionCredits();
         string krc = "[id:1]NL[1000,2400]<0,500,0>Hel<500,500,0>lo <1000,1400,0>worldNL[4000,900]<0,400,0>Next<400,500,0> one";
         krc = krc.Replace("NL", "\n");
         Assert(SyncedLyrics.DecodeKrc(EncodeKrc(krc)) == krc, "decode a Kugou KRC payload");
