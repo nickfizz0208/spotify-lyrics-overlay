@@ -1099,7 +1099,7 @@ internal static partial class OverlayUpdateTests
             SettingsGlass.Material(SettingsWindow.Accent).A == 255 &&
             SettingsGlass.Material(SettingsWindow.Side).A > SettingsGlass.Material(SettingsWindow.CardColor).A,
             "glass separates the sidebar and cards while leaving text and accents opaque");
-        foreach (int dpi in new[] { 96, 120, 144 })
+        foreach (int dpi in new[] { 96, 120, 144, 192 })
         {
             using (var sample = new Bitmap(150, 54, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
             using (var font = new Font(SettingsWindow.FontName, 10.5f, FontStyle.Bold))
@@ -1326,7 +1326,10 @@ internal static partial class OverlayUpdateTests
                     strip.Border == Color.Empty && strip.Controls.Cast<System.Windows.Forms.Control>().All(c => c.BackColor == SettingsWindow.Field) &&
                     SettingsGlass.Material(SettingsWindow.Field).A == 255 &&
                     field.BorderStyle == System.Windows.Forms.BorderStyle.None, "search field and lens share a borderless opaque background");
-                Assert(SettingsWindow.SearchField.Cue == Color.FromArgb(207, 210, 218) &&
+                Assert(SettingsWindow.Muted.GetBrightness() >= 0.72f &&
+                    SettingsWindow.Muted.GetBrightness() < SettingsWindow.Ink.GetBrightness(),
+                    "secondary text stays legible and distinct from headings");
+                Assert(SettingsWindow.SearchField.Cue == Color.FromArgb(220, 222, 228) &&
                     SettingsWindow.SearchField.Cue.GetBrightness() > SettingsWindow.Muted.GetBrightness() &&
                     field.TextLength == 0, "brighter hint is separate from search input");
                 field.Text = "透明度";
