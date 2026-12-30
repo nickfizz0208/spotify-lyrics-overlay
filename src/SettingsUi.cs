@@ -20,7 +20,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     internal static readonly Color CardColor = Color.FromArgb(42, 42, 46);
     internal static readonly Color Rule = Color.FromArgb(58, 58, 64);
     internal static readonly Color Ink = Color.FromArgb(240, 240, 242);
-    internal static readonly Color Muted = Color.FromArgb(160, 160, 168);
+    internal static readonly Color Muted = Color.FromArgb(190, 190, 198);
+    private static readonly Color NavigationInk = Color.FromArgb(211, 211, 218);
     internal static Color Accent { get { return UiTheme.Accent; } }
     internal static Color Chosen { get { return UiTheme.Tint(Raised, 16); } }
     internal static readonly Color Raised = Color.FromArgb(52, 52, 58);
@@ -415,7 +416,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
     internal sealed class SearchField : TextBox
     {
-        internal static readonly Color Cue = Color.FromArgb(207, 210, 218);
+        internal static readonly Color Cue = Color.FromArgb(220, 222, 228);
         protected override void WndProc(ref Message m)
         {
             base.WndProc(ref m);
@@ -595,7 +596,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 if (on != overlay.Shortcuts.ManualGameMode) overlay.ToggleGameMode();
                 return overlay.Shortcuts.ManualGameMode;
             })));
-        card.AddRow(new Row("自動遊戲模式", "NBA2K27 或已設定的遊戲在前景時暫停滑鼠編輯",
+        card.AddRow(new Row("自動遊戲模式", "已設定的遊戲在前景時暫停滑鼠編輯，建議使用無邊框或全螢幕視窗",
             new ToggleSwitch(overlay.Shortcuts.AutoGameMode, overlay.SetAutoGameMode)));
         card.AddRow(new Row("鎖定字幕編輯", "只鎖定調整工具列，歌詞和播放控制照常",
             new ToggleSwitch(overlay.Shortcuts.Locked, on =>
@@ -1678,7 +1679,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                         TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             using (var font = new Font(FontName, 10.5f, selected ? FontStyle.Bold : FontStyle.Regular))
                 SettingsGlass.DrawText(g, Text, font, new Rectangle(IconFont != null ? 42 : 14, 0, Width - 46, Height),
-                    selected ? Ink : Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                    selected ? Ink : NavigationInk, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
     }
 

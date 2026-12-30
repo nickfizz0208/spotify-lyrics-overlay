@@ -219,7 +219,8 @@ internal static class SettingsGlass
             using (var layer = Graphics.FromImage(glyphs))
             using (var ink = new SolidBrush(color))
             {
-                layer.TextRenderingHint = TextRenderingHint.AntiAlias;
+                // Grid-fit small glyphs at the target DPI. Glass needs grayscale alpha, not RGB subpixels.
+                layer.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 layer.DrawString(text, font, ink, new RectangleF(pad, pad, box.Width, box.Height), format);
             }
             int x = box.X - pad, y = box.Y - pad;
