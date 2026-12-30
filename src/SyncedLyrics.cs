@@ -119,10 +119,10 @@ internal sealed partial class SyncedLyrics
                     else if (offset == 0 && Lines[0].AutomaticRate != 0) source += " · 漸進校時";
                     else if (offset == 0 && EffectiveOffset(Lines) != 0)
                         source += " · 自動校時 " + EffectiveOffset(Lines).ToString("+0.00;-0.00") + " 秒";
-                    if (Translation != OriginalOnly && !Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)))
-                        return source + (lookup != null && Translation == OnlineTranslation ? " 翻譯中" : " 僅原文");
                     if (Karaoke && EstimateKaraoke && index >= 0 && Lines[index].Words == null)
                         source += " · 估算高亮";
+                    if (Translation != OriginalOnly && !Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)))
+                        return source + (lookup != null && Translation == OnlineTranslation ? " 翻譯中" : " 僅原文");
                     return source + " 同步中";
                 }
                 double position = LyricPosition(latestTrack, DateTimeOffset.UtcNow);

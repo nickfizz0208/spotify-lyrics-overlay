@@ -770,6 +770,25 @@ internal static partial class OverlayUpdateTests
         Assert(GameLoad.Limit(0,true,2) == 90 && GameLoad.Limit(144,true,4) == 60 &&
             GameLoad.Limit(60,true,2) == 60 && GameLoad.Limit(165,false,4) == 165,
             "GPU pressure respects manual limits and restores on leaving game");
+        Assert(Romanization.ConvertLine("君が一人", true).EndsWith("hitori") &&
+            Romanization.ConvertLine("二人の", true).Replace(" ","") == "futarino" &&
+            Romanization.Align("二人の", "futari no")[2] == 6 &&
+            Romanization.Review("二人の", "ninin no", "futari no") == "futari no",
+            "native person counters keep end boundaries and replace a stale suffix reading");
+        Assert(Romanization.ConvertLine("真⿊", true) == "makkuro", "normalize a compatibility radical before Japanese analysis");
+        var gpuMonitor = new GameLoad();
+        gpuMonitor.Poll(true);
+        gpuMonitor.Observe(96);
+        Assert(gpuMonitor.Cap(144) == 90, "cap first saturated GPU interval");
+        gpuMonitor.Observe(98);
+        Assert(gpuMonitor.Cap(144) == 60, "cap sustained GPU saturation");
+        gpuMonitor.Observe(65);
+        gpuMonitor.Observe(60);
+        gpuMonitor.Observe(60);
+        Assert(gpuMonitor.Cap(144) == 144, "restore requested GPU limit after recovery");
+        gpuMonitor.Observe(99);
+        gpuMonitor.Poll(false);
+        Assert(gpuMonitor.Cap(0) == 0 && gpuMonitor.Last < 0, "leaving game discards pressure");
         var cleanRows = SyncedLyrics.Parse("[00:05]甲乙丙丁\n[00:08]下一句\n[00:10]\n[00:20]末段");
         Assert(SyncedLyrics.DisplayIndex(cleanRows, 4.9, 30, 1) == SyncedLyrics.Hidden &&
             SyncedLyrics.DisplayIndex(cleanRows, 4.5, 30, 2) == 0 &&

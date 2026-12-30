@@ -244,8 +244,8 @@ internal static class Romanization
     {
         // Some catalogues simplify Japanese kanji along with Chinese translations.
         // Normalize only the pronunciation input, never the displayed glyphs.
-        const string variants = "谁张动蚁飞满风确梦搔饮见进师";
-        const string standard = "誰張動蟻飛満風確夢掻飲見進師";
+        const string variants = "谁张动蚁飞满风确梦搔饮见进师黑";
+        const string standard = "誰張動蟻飛満風確夢掻飲見進師黒";
         for (int i = 0; i < variants.Length; i++)
             if (text.IndexOf(variants[i]) >= 0) text = text.Replace(variants[i], standard[i]);
         // In this verb context 一人 means alone, not the head count ichinin.
@@ -276,7 +276,7 @@ internal static class Romanization
             string[] minutes = { "じゅっぷん", "いっぷん", "にふん", "さんぷん", "よんぷん",
                 "ごふん", "ろっぷん", "ななふん", "はっぷん", "きゅうふん" };
             string prefix = n < 20 ? "" : n < 30 ? "に" : n < 40 ? "さん" : n < 50 ? "よん" : "ご";
-            return prefix + (n >= 10 && n % 10 != 0 ? "じゅう" : "") + minutes[n % 10];
+            return (m.Index > 0 && text[m.Index-1] == '時' ? " " : "") + prefix + (n >= 10 && n % 10 != 0 ? "じゅう" : "") + minutes[n % 10];
         });
         // Spoken clock hours use yo, shichi and ku, unlike ordinary counting.
         text = Regex.Replace(text, @"(?<![0-9一二三四五六七八九十])([01]?\d|2[0-4])時(?!間)", m =>
@@ -557,6 +557,8 @@ internal static class Romanization
         string original = CorrectReading(text, supplied);
         string a = ComparisonKey(original);
         string b = ComparisonKey(local);
+        if ((a.Contains("ichinin") && b.Contains("hitori") && text.Contains("一人")) ||
+            (a.Contains("ninin") && b.Contains("futari") && text.Contains("二人"))) return local;
         if (a == b)
         {
             // Some catalogs separate every mora. Change only spacing when all

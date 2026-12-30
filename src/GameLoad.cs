@@ -75,6 +75,12 @@ internal sealed class GameLoad
     }
 
     internal int Cap(int requested) { return Limit(requested, Active, load); }
+    internal void Observe(double utilization)
+    {
+        Last = utilization;
+        load = Last < 0 ? 0 : Math.Max(0, Math.Min(4, load + (Last >= 94 ? 2 : Last >= 85 ? 1 : -1)));
+    }
+
     internal void Poll(bool active)
     {
         Active = active;
@@ -82,8 +88,7 @@ internal sealed class GameLoad
         if (sample != null && !sample.IsCompleted) return;
         if (sample != null)
         {
-            Last = sample.Result;
-            load = Math.Max(0, Math.Min(4, load + (Last >= 94 ? 2 : Last >= 85 ? 1 : -1)));
+            Observe(sample.Result);
         }
         sample = Task.Run(() =>
         {
