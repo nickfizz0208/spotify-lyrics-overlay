@@ -12,15 +12,22 @@ internal static class UpdateWorker
 {
     internal const string ExeName = "SpotifyLyricsOverlay.exe";
     internal const string NewName = "candidate.exe";
+#if ISOLATED_TESTS
+    internal const string SettingsKey = @"Software\SpotifyLyricsOverlay.Tests\" + TestIdentity.Id;
+    internal const string RunKey = SettingsKey + @"\Run";
+    internal const string InstanceMutex = @"Local\SpotifyLyricsOverlay.Tests.Instance." + TestIdentity.Id;
+    private const string UpdateMutex = @"Local\SpotifyLyricsOverlay.Tests.Update." + TestIdentity.Id;
+#else
     internal const string SettingsKey = @"Software\SpotifyLyricsOverlay";
     internal const string InstanceMutex = @"Local\SpotifyLyricsOverlay.Instance";
     private const string UpdateMutex = @"Local\SpotifyLyricsOverlay.Update";
+    internal const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+#endif
     private const string Prefix = ".SpotifyLyricsOverlay-update-";
     private const string HelperName = "updater.exe";
     private const string BackupName = "previous.exe";
     private const string Complete = "complete";
     private const string Failure = "failure.txt";
-    internal const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     internal const string RunValue = "SpotifyLyricsOverlay";
 
     internal static string Executable

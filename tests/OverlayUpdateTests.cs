@@ -241,7 +241,7 @@ internal static partial class OverlayUpdateTests
             Assert(UpdateWorker.TryEnter(active), "first process can reserve the single-instance mutex");
             try
             {
-                using (var duplicate = Process.Start(new ProcessStartInfo(executable, "--startup") { UseShellExecute = false }))
+                using (var duplicate = Process.Start(new ProcessStartInfo(executable, "--startup") { UseShellExecute = false, CreateNoWindow = true }))
                     Assert(duplicate.WaitForExit(6000) && duplicate.ExitCode == 0, "second process exits before starting another overlay");
             }
             finally { active.ReleaseMutex(); }
@@ -296,7 +296,7 @@ internal static partial class OverlayUpdateTests
                 Console.Error.WriteLine("target exists=" + File.Exists(target) + " stages=" +
                     Directory.GetDirectories(install, ".SpotifyLyricsOverlay-update-*").Length +
                     " rollback marker=" + File.Exists(Path.Combine(install, "rollback-confirmed")));
-            Assert(complete, (healthy ? "new Windows UI reaches updater readiness" :
+            Assert(complete, (healthy ? "new Windows process reaches updater readiness" :
                 "old process restarts after unhealthy candidate") + (complete ? "" : ": " + details));
             Assert(OverlayRelease.HashFile(target) == (healthy ? newHash : oldHash),
                 healthy ? "separate updater installs the new executable" : "separate updater restores the exact old executable");
@@ -306,6 +306,15 @@ internal static partial class OverlayUpdateTests
         }
         finally
         {
+#if ISOLATED_TESTS
+            // Fixtures exit by themselves. Never enumerate or terminate desktop overlays.
+            var wait = Stopwatch.StartNew();
+            while (File.Exists(target) && wait.ElapsedMilliseconds < 5000)
+            {
+                try { using (File.Open(target, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) break; }
+                catch (IOException) { Thread.Sleep(50); }
+            }
+#else
             foreach (var process in Process.GetProcessesByName("SpotifyLyricsOverlay"))
             {
                 using (process)
@@ -320,6 +329,7 @@ internal static partial class OverlayUpdateTests
                     catch (System.ComponentModel.Win32Exception) { }
                 }
             }
+#endif
         }
     }
 
@@ -757,7 +767,9 @@ internal static partial class OverlayUpdateTests
 
     // These measurements start at ApplyTrack, not the physical Spotify skip.
     // Keep network and player latency out of the Windows renderer benchmark.
-    private static void MeasureSwitchLatency()
+    private static void MeasureSwitchLatency() { MeasureSwitchMode(false); }
+
+    private static void MeasureSwitchMode(bool smart)
     {
         RunWindowsForms(async delegate
         {
@@ -768,6 +780,7 @@ internal static partial class OverlayUpdateTests
                 if (token.WaitHandle.WaitOne(200)) token.ThrowIfCancellationRequested();
                 return SyncedLyrics.Parse("[00:00]Line " + track.Title + "\n[00:10]Next");
             }, key => null);
+            sync.SmartLanguage = sync.QualitySelection = smart;
             using (var window = new Overlay(new IntPtr(1), new string[0], sync))
             {
                 window.Show();
@@ -1819,12 +1832,17 @@ zh|王心凌|月光|245".Split('\n');
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         // Saved lyrics and timing offsets go to a throwaway folder, never the user's.
         SyncedLyrics.StoreRoot = Path.Combine(Path.GetTempPath(), "SpotifyLyricsOverlayTests-" + Guid.NewGuid().ToString("N"));
+#if HOSTED_ACCEPTANCE
+        if (args.Length == 1 && args[0].StartsWith("--accept-", StringComparison.Ordinal))
+            return RunAcceptance(args[0]);
+#endif
         if (args.Length == 1 && args[0] == "--check-karaoke") return CheckLiveKaraoke();
         if (args.Length == 1 && args[0] == "--measure-matrix") return MeasureMatrix();
         if (args.Length == 1 && args[0] == "--measure-catalog") return MeasureLiveCatalog(true);
         if (args.Length == 1 && args[0] == "--measure-languages") return MeasureLiveCatalog(false, true);
         if (args.Length == 1 && args[0] == "--measure-auto") return MeasureLiveCatalog(false);
         if (args.Length == 1 && args[0] == "--check-catalog") return CheckLiveCatalog();
+#if !ISOLATED_TESTS
         if (args.Length == 4 && args[0] == "--check-preview")
         {
             var version = OverlayRelease.CurrentVersion;
@@ -1841,6 +1859,7 @@ zh|王心凌|月光|245".Split('\n');
             finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
             return 0;
         }
+#endif
         if (args.Length == 1 && args[0] == "--check-network") return CheckLiveUpdateNetwork();
         if (args.Length == 1 && args[0] == "--check-lyrics")
         {
@@ -1864,6 +1883,18 @@ zh|王心凌|月光|245".Split('\n');
             });
             return 0;
         }
+#if ISOLATED_TESTS
+        string[] fixtures = { "HealthyVersion.exe", "PreviousVersion.exe", "UnhealthyVersion.exe" };
+        if (!args.SequenceEqual(fixtures.Select(name => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name)),
+            StringComparer.OrdinalIgnoreCase)) throw new ArgumentException("Run Build.ps1 -Test with its isolated fixtures.");
+        var updateMutex = typeof(UpdateWorker).GetField("UpdateMutex",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert(UpdateWorker.SettingsKey.Equals(@"Software\SpotifyLyricsOverlay.Tests\" + TestIdentity.Id) &&
+            ((string)updateMutex.GetRawConstantValue()).EndsWith(TestIdentity.Id, StringComparison.Ordinal) &&
+            UpdateWorker.RunKey.StartsWith(@"Software\SpotifyLyricsOverlay.Tests\" + TestIdentity.Id + @"\",
+            StringComparison.Ordinal) && UpdateWorker.InstanceMutex.EndsWith(TestIdentity.Id, StringComparison.Ordinal),
+            "settings, startup registry and both mutexes use the isolated build identity");
+#endif
         string folder = Path.Combine(Path.GetTempPath(), "Overlay tests " + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try
@@ -1874,11 +1905,17 @@ zh|王心凌|月光|245".Split('\n');
             CheckReplace(folder, windows);
             if (windows)
             {
+#if ISOLATED_TESTS
+                CheckSourceAdapters();
+                CheckPhraseBoundaries();
+                CheckKaraoke();
+#else
                 CheckAllLyrics();
                 CheckTrayMenu();
                 CheckDownloadNotification();
                 CheckUpdateFeedback();
                 CheckPendingNotification();
+#endif
                 CheckWindows(args[0]);
                 CheckProcessTransaction(folder, args[1], args[0], true);
                 CheckProcessTransaction(folder, args[1], args[2], false);
@@ -1889,6 +1926,10 @@ zh|王心凌|月光|245".Split('\n');
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
         finally
         {
+#if ISOLATED_TESTS
+            Registry.CurrentUser.DeleteSubKeyTree(UpdateWorker.SettingsKey, false);
+            if (Directory.Exists(SyncedLyrics.StoreRoot)) Directory.Delete(SyncedLyrics.StoreRoot, true);
+#endif
             try { Directory.Delete(folder, true); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

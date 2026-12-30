@@ -149,10 +149,20 @@ internal sealed partial class SyncedLyrics
         internal string Text, Chinese, Reading;
         internal string Display { get { return display ?? Text; } }
         private string display;
-        internal void PrepareDisplay(bool chinese)
+        internal string ReadingInput, SmartReading;
+        internal bool FilteredReading, SmartReady;
+        internal void PrepareDisplay(bool chinese, bool smart = false, bool japanese = false)
         {
             display = (chinese && !ContainsKana(Text) && !Regex.IsMatch(Text, "[가-힣]")) || StrongChinese(Text)
                 ? Traditional(Text) : null;
+            if (smart)
+            {
+                display = SmartOriginal(Text, japanese);
+                var input = ReadingPart(Text, japanese);
+                FilteredReading = input.Length == 0 || Regex.IsMatch(Text, "[A-Za-z]") ||
+                    (ContainsHan(Text) && Regex.IsMatch(Text, "[가-힣]")) || (ContainsHan(Text) && !ContainsHan(input));
+                if (ReadingInput != input) { ReadingInput = input; SmartReading = null; SmartReady = false; }
+            }
             if (Chinese != null) Chinese = TaiwanTranslation(Chinese);
         }
         internal bool ReadingChecked, ManualReading;
@@ -388,6 +398,7 @@ internal sealed partial class SyncedLyrics
     private async Task Lookup(Track track)
     {
         var request = new CancellationTokenSource();
+        bool qualityMode = QualitySelection;
         lookup = request;
         CancellationToken token = request.Token;
         string key = track.Key;
@@ -536,7 +547,8 @@ internal sealed partial class SyncedLyrics
             {
                 var finished = lyrics;
                 int chosen = VariantFor(key);
-                await Task.Run(() => WriteStored(track, finished, chosen));
+                await Task.Run(() => WriteLyricsFile(track, finished, chosen, DateTime.UtcNow, false,
+                    cancellation: token, qualityMode: qualityMode), token);
             }
         }
         catch (OperationCanceledException) { if (!token.IsCancellationRequested) throw; }
@@ -662,8 +674,12 @@ internal sealed partial class SyncedLyrics
         using (var sha = SHA256.Create())
         {
             string name = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-", "") + ".lrc";
+#if ISOLATED_TESTS
+            return Path.Combine(StoreRoot, "Lyrics", name);
+#else
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "SpotifyLyricsOverlay", "Lyrics", name);
+#endif
         }
     }
 
@@ -740,12 +756,13 @@ internal sealed partial class SyncedLyrics
                     sample.Append(row.Text, 0, Math.Min(row.Text.Length, 8192 - sample.Length));
                 }
             string content = sample.ToString();
+            readingTrack = null;
             lyricFont = ChooseFont(content);
             japaneseSong = ContainsKana(content) || JapaneseArtist(artist);
             if (lyrics != null)
             {
                 bool chinese = !japaneseSong && !Regex.IsMatch(content, "[가-힣]");
-                foreach (var row in lyrics) row.PrepareDisplay(chinese);
+                foreach (var row in lyrics) row.PrepareDisplay(chinese, SmartLanguage, japaneseSong);
             }
         }
         Lines = lyrics;

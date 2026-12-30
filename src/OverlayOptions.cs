@@ -16,7 +16,7 @@ internal sealed partial class SyncedLyrics
         return Spacing[slot] == 1 ? normal : normal + (Spacing[slot] == 0 ? -0.08 : 0.22);
     }
 
-    private const string Corrections = @"Software\SpotifyLyricsOverlay\ReadingOverrides";
+    private const string Corrections = UpdateWorker.SettingsKey + @"\ReadingOverrides";
     private string CorrectionKey(string text) { return Hash(activeTrack + "\n" + text); }
 
     private string SavedReading(string text)

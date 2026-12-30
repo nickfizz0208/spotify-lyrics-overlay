@@ -146,7 +146,7 @@ internal sealed partial class Overlay : Form
     private SyncedLyrics.Word[] shownWords;
     internal TrayMenu MenuView { get { return menu; } }
     private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
-    private const string SettingsKey = @"Software\SpotifyLyricsOverlay";
+    private const string SettingsKey = UpdateWorker.SettingsKey;
     private static readonly float[] TextScales = { 0.8f, 1f, 1.25f };
     private int textSize = 1, shadowStyle = 1, textColor, textOpacity, backOpacity;
     internal static readonly string[] TextColorNames = { "白色", "暖白", "淡黃", "淡藍", "淡粉", "淡綠", "黑色", "深灰", "超深灰", "超淺灰", "自訂" };
@@ -313,6 +313,24 @@ internal sealed partial class Overlay : Form
             UpdateSyncedFrame();
         };
         menu.Lyrics.Add(reading);
+        var language = new ToolStripMenuItem("智慧多語顯示")
+            { Checked = syncedLyrics.SmartLanguage, CheckOnClick = true };
+        language.Click += delegate
+        {
+            syncedLyrics.SmartLanguage = language.Checked;
+            syncedLyrics.RefreshLanguage();
+            RefreshPresentation();
+        };
+        menu.Lyrics.Add(language);
+        var quality = new ToolStripMenuItem("依品質選版")
+            { Checked = syncedLyrics.QualitySelection, CheckOnClick = true };
+        quality.Click += delegate
+        {
+            syncedLyrics.QualitySelection = quality.Checked;
+            SaveAppearance();
+            syncedLyrics.ResetSelectionCache();
+        };
+        menu.Lyrics.Add(quality);
         menu.SettingsModel.DropDownItems.Add("使用說明", null, delegate { ShowHelp(); });
         menu.Resync.Click += delegate { ResyncLyrics(); };
         menu.Quit.Click += delegate { Close(); };
@@ -478,6 +496,8 @@ internal sealed partial class Overlay : Form
                 syncedLyrics.PlayerMode = playerMode == 1 || playerMode == 2 ? playerMode : 0;
                 syncedLyrics.SourceOrder = SyncedLyrics.ParseOrder(key.GetValue("SourceOrder") as string);
                 int provider = key.GetValue("LyricProvider") as int? ?? 0;
+                syncedLyrics.SmartLanguage = object.Equals(key.GetValue("SmartLanguage"), 1);
+                syncedLyrics.QualitySelection = object.Equals(key.GetValue("QualitySelection"), 1);
                 syncedLyrics.Romanize = object.Equals(key.GetValue("Romanize"), 1);
                 int translation = key.GetValue("Translation") as int? ?? SyncedLyrics.ExistingTranslation;
                 if (provider >= 0 && provider < SyncedLyrics.Providers.Length) syncedLyrics.Provider = provider;
@@ -551,6 +571,8 @@ internal sealed partial class Overlay : Form
                 key.SetValue("SourceOrder", string.Join("", syncedLyrics.SourceOrder));
                 key.SetValue("LyricProvider", syncedLyrics.Provider);
                 key.SetValue("Translation", syncedLyrics.Translation);
+                key.SetValue("SmartLanguage", syncedLyrics.SmartLanguage ? 1 : 0);
+                key.SetValue("QualitySelection", syncedLyrics.QualitySelection ? 1 : 0);
                 key.SetValue("Romanize", syncedLyrics.Romanize ? 1 : 0);
                 key.SetValue("TextSize", textSize);
                 key.SetValue("ShadowStyle", shadowStyle);

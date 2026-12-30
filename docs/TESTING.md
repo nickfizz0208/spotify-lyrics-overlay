@@ -53,7 +53,8 @@ Windows 一般測試的 Slide 使用 480 × 220 浮窗來回切換相鄰兩句�
 | 選項 | 產物與判定 |
 |---|---|
 | 無選項 | 建立 `dist\SpotifyLyricsOverlay.exe`。檔案與組件版本為 `VERSION` 加上第四段 0 |
-| `-Test` | 編譯並執行 `OverlayUpdateTests.exe`。另建 `PreviousVersion.exe` 及 `UnhealthyVersion.exe` 模擬舊版與無法正常啟動的新版 |
+| `-Test` | 本機隔離測試。使用 `PreviousVersion.exe`、`HealthyVersion.exe` 和 `UnhealthyVersion.exe` 驗證跨程序升級與回復，不啟動正式浮窗 |
+| `-Test -WindowsIntegration` | 僅限拋棄式 GitHub 託管 Windows runner。另執行完整 WinForms、正式 EXE、登入啟動、單一執行個體和 PR 預覽升級測試 |
 | `-Package` | 將主 EXE 單獨封裝為 `dist\SpotifyLyricsOverlay-win-x64.zip`，另產生 `dist\SHA256SUMS.txt`。單用此選項不含測試 |
 | `-PublishedSmoke` | 編譯 `PublishedUpdateSmoke.exe` 及必要的測試工具。未同時指定 `-Test` 就不會跑一般測試，也不會自行執行公開更新驗證 |
 
@@ -62,7 +63,8 @@ Windows 一般測試的 Slide 使用 480 × 220 浮窗來回切換相鄰兩句�
 - 完整 `-Test` 執行由腳本傳入三個 EXE 路徑。不要直接無參數啟動 `OverlayUpdateTests.exe` 代替完整測試。
 - 檢查本次 `dist\update-tests.log` 和 `dist\update-errors.log`。測試程序需在 150 秒內完成、傳回 0，且有正整數的 `Assertions: N` 摘要。只生成 EXE 或只看到幾行 PASS 都不足以判定成功。
 - 斷言數會隨測試增減。檢查關鍵案例有執行，避免把歷史總數寫成固定門檻。使用獨立建置目錄或核對本次產物時間，避免誤讀舊檔。
-- 一般測試以固定回應及模擬播放進度為主，無須依賴即時曲庫。Windows 測試會使用真實視窗、子程序及暫存檔，並暫時變動目前使用者的登入啟動值後還原。若程序遭強制中斷，檢查是否留下測試程序或異動。
+- 本機 `-Test` 每次編譯會建立一組 GUID，只有測試程式與子程序共用。測試使用 `HKCU\Software\SpotifyLyricsOverlay.Tests\<GUID>\Run`、專用的執行個體與更新 mutex，以及隨機暫存資料夾。強制中斷可能留下測試資料，但不會登錄自動啟動。測試包含來源選擇、分句、KTV、檔案鎖定、跨程序重複啟動和更新回復。
+- CI 先跑隔離測試，再執行 `-Test -WindowsIntegration`。後者會開啟桌面視窗、使用正式 mutex 並暫時改寫 runner 的登入啟動值。兩步分別查看工作日誌，第二次建置會覆寫 dist 測試日誌。手動執行的網路、介面和公開更新工具不屬於本機預設測試。
 - 本機剛連續編譯、啟動大量新 EXE 後，防毒掃描可能拖慢子程序啟動，`old process restarts after unhealthy candidate` 偶爾會在 45 秒等待內逾時（2026-12-25 觀察到數次，重跑通過，同提交的 CI 通過）。重跑前確認沒有殘留的測試程序。
 - `dist/` 內的 `tray-menu.png`、`lyrics-preview.png`、`placement-preview.png`、`karaoke-frames.png` 可用來檢查版面。預覽圖無法證明音畫同步或動畫流暢度。
 
@@ -227,6 +229,16 @@ Linux 可核對差異、連結、來源檔清單、判斷條件與相同提交�
 1. 用含雙語標頭、詞曲署名的簡中舊快取確認首句、繁體、前後行與逐字高亮。另測唱出歌名的首句、日韓文字、手動校正及本機 LRC。
 2. 比較版本途中切歌，確認不能套到新歌。多選提前、復原、修改文字、儲存後重啟，核對原檔不變。替換 LRC 後確認舊修改不會套用。
 3. 在高更新率桌面切換四種動畫與更新率上限，記錄幀間隔、繪圖時間及每幀配置。切入和離開全螢幕遊戲，檢查外觀還原、翻譯與拼音開關、舊版遊戲設定。
+
+## 智慧多語與品質驗收
+
+PR 的 smart-acceptance 在拋棄式 Windows runner 建置固定的 v1.11.0 與當前版本。以舊版序列化的測試設定為基準，開啟實際設定頁，跨程序檢查開關及既有值。比較視窗使用固定來源，檢查單一及多個來源分數。三組 SWITCH 量測均為相同模擬下載延遲 200 ms 的 20 次新曲與 20 次記憶體命中，包含實際 WinForms 顯示。此測試不代表線上查詢、真實人聲誤差或遊戲 FPS。
+
+CheckQualityCache、CheckQualityRequests 使用暫存資料及固定來源，覆蓋雙向重啟讀取、已有自動快取、逾期重抓、磁碟清理、明確重搜、切歌返回、切換途中延遲的查詢與預載，以及未完成的手動選版。
+
+- 固定案例見 CheckSmartLanguageAndQuality。另從設定的歌詞頁切換兩個開關，確認目前播放不中斷，重啟後原有來源、翻譯和拼音設定不變。
+- 同曲依序測中文、純日文漢字、日英、韓中、重複譯文和手動讀音。比較正常及智慧模式的原文索引、空行、譯文和高亮。匯入本機 LRC 時確認不會發出翻譯請求。
+- 進入比較版本，檢查單一來源、相同來源兩版本、不同來源共用時間與錄音剪輯差異。核對百分制分項、證據不足、★ 並列、切歌中止與手動套用。自訂來源順序不可被評分取代。
 
 ## v1.11.0 檢查
 

@@ -16,6 +16,40 @@ permissions:
   contents: read
 
 jobs:
+  smart-acceptance:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 49abd72e7fefe4dc0c23a4a664b9cd7652bdc1aa
+          path: baseline
+          persist-credentials: false
+      - name: Compare v1.11.0 settings, UI and first frame latency
+        shell: powershell
+        run: |
+          .\baseline\Build.ps1 -PublishedSmoke
+          .\Build.ps1 -PublishedSmoke
+          .\tests\VerifySmartAcceptance.ps1
+
+  interrupted-test:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify isolation after forced fixture termination
+        shell: powershell
+        run: |
+          .\Build.ps1 -Test
+          .\tests\VerifyInterruptedTest.ps1
+
   build:
     if: github.event_name != 'push' || github.event.head_commit.message != 'Verify published update'
     runs-on: windows-2022
@@ -26,9 +60,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: 隔離本機測試
+        shell: powershell
+        run: .\Build.ps1 -Test
       - name: 建置、測試及打包
         shell: powershell
-        run: .\Build.ps1 -Test -Package -PublishedSmoke:($env:GITHUB_EVENT_NAME -eq 'pull_request')
+        run: .\Build.ps1 -Test -WindowsIntegration -Package -PublishedSmoke:($env:GITHUB_EVENT_NAME -eq 'pull_request')
       - name: 準備版本更新日誌
         id: notes
         shell: pwsh

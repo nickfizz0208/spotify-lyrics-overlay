@@ -3,12 +3,17 @@ param(
     [switch]$Preview,
     [switch]$BlurLab,
     [switch]$Test,
+    [switch]$WindowsIntegration,
     [switch]$Package,
     [switch]$PublishedSmoke,
     [string]$AuthenticodeCertificateThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
+if ($WindowsIntegration -and !$Test) { throw '-WindowsIntegration requires -Test.' }
+if ($WindowsIntegration -and ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted')) {
+    throw 'Use a disposable GitHub-hosted Windows runner for desktop integration.'
+}
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $compiler = Join-Path $framework 'csc.exe'
 $facadeRoot = Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Runtime'
@@ -108,7 +113,7 @@ using System.Reflection;
         $lab = 'dist\BlurLab.exe'
         & $compiler $options /target:exe "/out:$lab" $references $sources $icon /main:BlurLab 'prototype\BlurLab.cs'
         if ($LASTEXITCODE) { throw 'Blur lab compilation failed' }
-        if ($Test) {
+        if ($WindowsIntegration) {
             & $lab --measure
             if ($LASTEXITCODE) { throw 'Blur lab execution failed' }
         }
@@ -125,17 +130,31 @@ using System.Reflection;
     $testSources = @('tests\OverlayUpdateTests.cs', 'tests\LyricOptionTests.cs', 'tests\PlacementTests.cs', 'tests\KaraokeTests.cs', 'tests\WrapAndPlayerTests.cs')
     if ($Test) {
         $testExe = 'dist\OverlayUpdateTests.exe'
-        & $compiler $options /target:exe "/out:$testExe" $references $testRefs $sources $icon /main:OverlayUpdateTests $testSources
+        $testOptions = @()
+        if (!$WindowsIntegration) {
+            # Compile one identity into the runner and every child, never the distributable.
+            $identity = 'dist\TestIdentity.cs'
+            'internal static class TestIdentity { internal const string Id = "' + [Guid]::NewGuid().ToString('N') + '"; }' |
+                Set-Content -LiteralPath $identity -Encoding ASCII
+            $testOptions = @('/define:ISOLATED_TESTS', $identity)
+        }
+        & $compiler $options /target:exe "/out:$testExe" $references $testRefs $sources $icon /main:OverlayUpdateTests $testSources $testOptions
         if ($LASTEXITCODE) { throw "Test compilation failed with exit code $LASTEXITCODE." }
         $oldVersionInfo = 'dist\PreviousVersion.cs'
         (Get-Content -Raw -LiteralPath $assemblyInfo).Replace('"' + $version, '"0.0.0') |
             Set-Content -LiteralPath $oldVersionInfo -Encoding UTF8
         $fixture = @('src\WindowsHttp.cs', 'src\ReleaseUpdates.cs', 'src\UpdateWorker.cs', 'tests\UpdateProcessFixture.cs')
-        & $compiler $options /target:exe /out:dist\PreviousVersion.exe $references $fixture $oldVersionInfo
+        & $compiler $options /target:exe /out:dist\PreviousVersion.exe $references $fixture $oldVersionInfo $testOptions
         if ($LASTEXITCODE) { throw "Previous version fixture compilation failed: $LASTEXITCODE." }
-        & $compiler $options /target:exe /out:dist\UnhealthyVersion.exe $references $fixture $assemblyInfo
+        & $compiler $options /target:exe /out:dist\UnhealthyVersion.exe $references $fixture $assemblyInfo $testOptions
         if ($LASTEXITCODE) { throw "Unhealthy version fixture compilation failed: $LASTEXITCODE." }
-        $testArgs = $exe,'dist\PreviousVersion.exe','dist\UnhealthyVersion.exe' | ForEach-Object {
+        $candidate = $exe
+        if (!$WindowsIntegration) {
+            $candidate = 'dist\HealthyVersion.exe'
+            & $compiler $options /define:HEALTHY_FIXTURE /target:exe "/out:$candidate" $references $fixture $assemblyInfo $testOptions
+            if ($LASTEXITCODE) { throw 'Healthy fixture compilation failed.' }
+        }
+        $testArgs = $candidate,'dist\PreviousVersion.exe','dist\UnhealthyVersion.exe' | ForEach-Object {
             '"' + (Resolve-Path -LiteralPath $_).Path + '"'
         }
         $testLog = 'dist\update-tests.log'
@@ -157,7 +176,11 @@ using System.Reflection;
         & $compiler $options /target:exe /out:dist\PublishedUpdateSmoke.exe $references $testRefs $smokeSources $smokeInfo /main:PublishedUpdateSmoke 'tests\PublishedUpdateSmoke.cs'
         if ($LASTEXITCODE) { throw "Smoke test compilation failed: $LASTEXITCODE." }
         if (-not $Test) {
-            & $compiler $options /target:exe /out:dist\OverlayUpdateTests.exe $references $testRefs $sources $icon /main:OverlayUpdateTests $testSources
+            $acceptance = @()
+            if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $env:GITHUB_EVENT_NAME -eq 'pull_request') {
+                $acceptance = @('/define:HOSTED_ACCEPTANCE','tests\Acceptance.cs')
+            }
+            & $compiler $options /target:exe /out:dist\OverlayUpdateTests.exe $references $testRefs $sources $icon /main:OverlayUpdateTests $testSources $acceptance
             if ($LASTEXITCODE) { throw "Update test compilation failed: $LASTEXITCODE." }
         }
     }
@@ -173,7 +196,7 @@ using System.Reflection;
         & $compiler $options /target:winexe "/out:$previewExe" $references $icon $previewSources $previewInfo
         if ($LASTEXITCODE) { throw "Preview compilation failed: $LASTEXITCODE." }
         if ((Get-Item $previewExe).VersionInfo.ProductVersion -cne "$version-preview") { throw 'Missing preview identity.' }
-        if ($Test) {
+        if ($WindowsIntegration) {
             & $compiler $options /target:exe /out:dist\PreviewFixture.exe $references $fixture $previewInfo
             if ($LASTEXITCODE) { throw 'Preview fixture compilation failed.' }
             & $testExe --check-preview $previewExe $exe dist\PreviewFixture.exe

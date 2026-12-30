@@ -9,9 +9,82 @@ using System.Threading.Tasks;
 
 internal sealed partial class SyncedLyrics
 {
+    internal bool SmartLanguage;
+
+    internal void RefreshLanguage()
+    {
+        readingTrack = null;
+        DropPreload();
+        if (Lines == null) return;
+        bool chinese = !japaneseSong && !Lines.Any(row => Regex.IsMatch(row.Text, "[가-힣]"));
+        foreach (var row in Lines) row.PrepareDisplay(chinese, SmartLanguage, japaneseSong);
+        Notify();
+    }
+    private Line translationRow;
+    private string translationInput, translationOutput, translationOriginal;
+    private bool translationJapanese;
+
+    internal static string CueLanguage(string text, bool japanese)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        bool kana = ContainsKana(text), korean = Regex.IsMatch(text, "[가-힣]");
+        bool latin = Regex.IsMatch(text, "[A-Za-z]");
+        if (kana || korean)
+            return (kana && korean) || latin || (korean && ContainsHan(text)) ? "auto" : kana ? "ja" : "ko";
+        if (ContainsHan(text))
+        {
+            if (latin) return "auto";
+            return japanese && !StrongChinese(text) ? "ja" : null;
+        }
+        if (latin) return "auto";
+        return Regex.IsMatch(text, @"\p{L}") ? "auto" : null;
+    }
+
+    internal static string UsefulTranslation(Line row, bool japanese)
+    {
+        if (string.IsNullOrWhiteSpace(row.Chinese) || CueLanguage(row.Text, japanese) == null ||
+            !ContainsHan(row.Chinese) || ContainsKana(row.Chinese)) return null;
+        string translated = TaiwanTranslation(row.Chinese);
+        return Compact(TaiwanTranslation(row.Text)) == Compact(translated) ? null : translated;
+    }
+
+    internal static string SmartOriginal(string text, bool japanese)
+    {
+        if (!ContainsHan(text)) return text;
+        if (!ContainsKana(text) && !japanese) return Traditional(text);
+        // Keep ambiguous Japanese kanji intact. Convert only clearly Chinese spans.
+        return Regex.Replace(text, @"[\u3400-\u9fff]+", m => StrongChinese(m.Value) ? Traditional(m.Value) : m.Value);
+    }
+
+    internal static string ReadingPart(string text, bool japanese)
+    {
+        // Keep boundaries between sung phrases. Latin words already appear in the original.
+        var runs = Regex.Matches(text, @"[ぁ-ヺーｦ-ﾟ一-鿿々가-힣0-9]+").Cast<Match>()
+            .Select(m => m.Value).Where(s => ContainsKana(s) || Regex.IsMatch(s, "[가-힣]") ||
+                (japanese && ContainsHan(s) && !StrongChinese(s)))
+            .Select(s => Regex.IsMatch(s, "[가-힣]") && !ContainsKana(s) ?
+                Regex.Replace(s, "[一-鿿]+", " ") : s);
+        return string.Join(" ", runs).Trim();
+    }
+
     internal string CurrentTranslation
     {
-        get { return Translation != OriginalOnly && Lines != null && index >= 0 ? Lines[index].Chinese : null; }
+        get
+        {
+            if (Translation == OriginalOnly || Lines == null || index < 0) return null;
+            var row = Lines[index];
+            if (!SmartLanguage) return row.Chinese;
+            if (translationRow != row || translationInput != row.Chinese || translationOriginal != row.Text ||
+                translationJapanese != japaneseSong)
+            {
+                translationRow = row;
+                translationInput = row.Chinese;
+                translationOriginal = row.Text;
+                translationJapanese = japaneseSong;
+                translationOutput = UsefulTranslation(row, japaneseSong);
+            }
+            return translationOutput;
+        }
     }
 
     // A sparse translation must not be duplicated onto the next rapid cue.
@@ -158,6 +231,7 @@ internal sealed partial class SyncedLyrics
         Func<string[], CancellationToken, string, string[]> translate)
     {
         bool japanese = (Lines == rows && japaneseSong && rows.All(row => row.Source != 0)) || rows.Any(row => row.Source != 0 && ContainsKana(row.Text));
+        Func<string, string> languageFor = text => SmartLanguage ? CueLanguage(text, japanese) : Language(text, japanese);
         int start = index < 0 || index >= rows.Count ? 0 : index;
         var positions = new Dictionary<Line,int>();
         for (int n = 0; n < rows.Count; n++) positions[rows[n]] = n;
@@ -168,11 +242,11 @@ internal sealed partial class SyncedLyrics
             rows[start].Seconds - rows[start-1].Seconds <= 10 && rows[start-1].Text.Length > 0 &&
             !Regex.IsMatch(rows[start-1].Text, @"[。.!?！？]$") &&
             rows[start-1].Text.Length + contextLength < 300 &&
-            Language(rows[start-1].Text, japanese) == Language(rows[start].Text, japanese)) contextLength += rows[--start].Text.Length + 1;
+            languageFor(rows[start-1].Text) == languageFor(rows[start].Text)) contextLength += rows[--start].Text.Length + 1;
         var pending = rows.Skip(start).Concat(rows.Take(start))
             .Where(x => x.Source != 0 && x.Chinese == null && x.Text.Length > 0 && x.Text.Length <= 300)
             .GroupBy(x => PhraseIdentity(x.Text)).Where(group => group.Key.Length > 0 && group.Key.Length <= 300).Take(200)
-            .GroupBy(group => Language(group.Key, japanese)).Where(batch => batch.Key != null);
+            .GroupBy(group => languageFor(group.Key)).Where(batch => batch.Key != null);
 
         int requests = 0;
         foreach (var language in pending)

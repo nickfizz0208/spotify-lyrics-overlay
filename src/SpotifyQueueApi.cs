@@ -18,7 +18,7 @@ internal sealed partial class SyncedLyrics
     internal static class SpotifyQueueApi
     {
         private const string Redirect = "http://127.0.0.1:43819/callback";
-        private const string Key = @"Software\SpotifyLyricsOverlay\SpotifyQueue";
+        private const string Key = UpdateWorker.SettingsKey + @"\SpotifyQueue";
         private static readonly object Gate = new object();
         private static string access;
         private static DateTime expires, retry;
