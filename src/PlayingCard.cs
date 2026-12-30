@@ -74,7 +74,7 @@ internal sealed class PlayingCard : Form
     private readonly ToolTip tip = new ToolTip { ShowAlways = true };
     private Track track;
     private Bitmap cover;
-    private Color coverTint;
+    private CardPalette palette = CardPalette.Neutral, previousPalette = CardPalette.Neutral;
     private bool requested, saving, dragging;
     private volatile int generation;
     private int progress, pressed, hover = -1;
@@ -82,7 +82,6 @@ internal sealed class PlayingCard : Form
     private DateTime checkAt = DateTime.MaxValue, nextRead, retryAfter;
     private Point grab;
     private string status;
-    private static readonly Color Accent = Color.FromArgb(87, 228, 165);
 
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams
@@ -158,7 +157,7 @@ internal sealed class PlayingCard : Form
         using (var g = Graphics.FromImage(frame))
         {
             g.Clear(BackColor);
-            PaintContent(g);
+            previousPalette = PaintContent(g);
         }
         if (outgoing != null) outgoing.Dispose();
         outgoing = frame;
@@ -202,7 +201,7 @@ internal sealed class PlayingCard : Form
             tip.SetToolTip(this, null);
             if (cover != null) cover.Dispose();
             cover = null;
-            coverTint = Color.Empty;
+            palette = CardPalette.Neutral;
         }
         if (!Visible) { Show(); redraw = true; }
         if (library != null && (!Api.CanSave || library.Version != Api.LibraryVersion))
@@ -220,25 +219,67 @@ internal sealed class PlayingCard : Form
         if (redraw || value != progress) { progress = value; Invalidate(); }
     }
 
-    // Sample once per decoded cover. Favor vivid pixels and cap brightness under the text.
-    private static Color CoverTint(Bitmap image)
+    private sealed class CardPalette
     {
-        double red = 0, green = 0, blue = 0, total = 0;
-        for (int y = 0; y < 16; y++)
-            for (int x = 0; x < 16; x++)
-            {
-                Color c = image.GetPixel((2 * x + 1) * image.Width / 32, (2 * y + 1) * image.Height / 32);
-                int chroma = Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B));
-                double weight = c.A * (16 + chroma);
-                red += c.R * weight;
-                green += c.G * weight;
-                blue += c.B * weight;
-                total += weight;
-            }
-        if (total == 0) return Color.Empty;
-        double scale = Math.Min(0.85 / total, 64 / Math.Max(1, 0.21 * red + 0.72 * green + 0.07 * blue));
-        scale = Math.Min(scale, 120 / Math.Max(1, Math.Max(red, Math.Max(green, blue))));
-        return Color.FromArgb(16 + (int)(red * scale), 16 + (int)(green * scale), 18 + (int)(blue * scale));
+        internal readonly ColorBlend Surface;
+        internal readonly Color Ink, Secondary, Accent;
+        internal static readonly CardPalette Neutral = new CardPalette(Color.FromArgb(133, 144, 164), false, true);
+
+        private static Color Mix(Color a, Color b, double t)
+        {
+            return Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t),
+                (int)(a.B + (b.B - a.B) * t));
+        }
+
+        private CardPalette(Color hue, bool light, bool neutral = false)
+        {
+            Color baseTone = light ? Color.FromArgb(244, 246, 249) : Color.FromArgb(31, 29, 29);
+            double strength = neutral ? 0.22 : light ? 0.36 : 0.47;
+            Color left = Mix(baseTone, hue, strength);
+            Color middle = Mix(baseTone, hue, strength * 0.74);
+            Color right = Mix(baseTone, hue, strength * 0.48);
+            Surface = new ColorBlend { Positions = new[] { 0f, 0.46f, 1f }, Colors = new[] { left, middle, right } };
+            Ink = light ? Color.FromArgb(19, 26, 36) : Color.White;
+            Secondary = Mix(Ink, middle, light ? 0.18 : 0.20);
+            Accent = Mix(hue, light ? Color.Black : Color.White, light ? 0.59 : 0.68);
+        }
+
+        internal static CardPalette FromCover(Bitmap image)
+        {
+            // Whites and shadows inform surface brightness, but never dilute the winning hue.
+            var bins = new int[24, 4];
+            int count = 0;
+            double brightness = 0;
+            for (int y = 0; y < 16; y++)
+                for (int x = 0; x < 16; x++)
+                {
+                    Color c = image.GetPixel((2 * x + 1) * image.Width / 32, (2 * y + 1) * image.Height / 32);
+                    if (c.A < 128) continue;
+                    double luma = 0.21 * c.R + 0.72 * c.G + 0.07 * c.B;
+                    brightness += luma;
+                    count++;
+                    int high = Math.Max(c.R, Math.Max(c.G, c.B)), low = Math.Min(c.R, Math.Min(c.G, c.B));
+                    if (luma < 22 || luma > 235 || high - low < 24) continue;
+                    int bin = (int)((c.GetHue() + 7.5) / 15) % 24;
+                    int weight = (int)((high - low) * (0.5 + luma / 255));
+                    bins[bin, 0] += weight;
+                    bins[bin, 1] += weight * c.R;
+                    bins[bin, 2] += weight * c.G;
+                    bins[bin, 3] += weight * c.B;
+                }
+            int best = 0;
+            for (int i = 1; i < 24; i++)
+                if (bins[i, 0] > bins[best, 0]) best = i;
+            if (bins[best, 0] < 128) return Neutral;
+            bool light = brightness / count >= 155;
+            int r = bins[best, 1], g = bins[best, 2], b = bins[best, 3];
+            int floor = Math.Min(r, Math.Min(g, b));
+            double scale = 230.0 / (Math.Max(r, Math.Max(g, b)) - floor);
+            // Limit green/yellow brightness on dark cards so secondary text stays readable.
+            if (!light) scale = Math.Min(scale, 129 / (0.21 * r + 0.72 * g + 0.07 * b - floor));
+            return new CardPalette(Color.FromArgb((int)((r - floor) * scale), (int)((g - floor) * scale),
+                (int)((b - floor) * scale)), light);
+        }
     }
 
     private async void LoadCover(Func<Bitmap> read, int version, int speed)
@@ -268,7 +309,7 @@ internal sealed class PlayingCard : Form
         // Late art dissolves over the same song without fading its text a second time.
         if (outgoing == null || clock.ElapsedMilliseconds > fadeOutMs)
             BeginFade(speed, true);
-        coverTint = CoverTint(image);
+        palette = CardPalette.FromCover(image);
         cover = image;
         Invalidate();
     }
@@ -403,10 +444,10 @@ internal sealed class PlayingCard : Form
         g.FillRectangle(brush, center + 6 * direction - 1, 31, 2, 14);
     }
 
-    private void PaintContent(Graphics g)
+    private CardPalette PaintContent(Graphics g)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (outgoing == null) { DrawContent(g); return; }
+        if (outgoing == null) { DrawContent(g); return palette; }
         long ms = clock.ElapsedMilliseconds;
         bool leaving = ms < fadeOutMs;
         float p = leaving ? (float)ms / fadeOutMs : Math.Min(1f, (float)(ms - fadeOutMs) / fadeInMs);
@@ -426,14 +467,19 @@ internal sealed class PlayingCard : Form
             using (var veil = new SolidBrush(Color.FromArgb((int)(255 * (leaving ? p : 1 - p)), BackColor)))
                 g.FillRectangle(veil, ClientRectangle);
         }
+        if (artOnly) return p < 0.5f ? previousPalette : palette;
+        if (leaving) return p < 0.5f ? previousPalette : CardPalette.Neutral;
+        return p < 0.5f ? CardPalette.Neutral : palette;
     }
 
     private void DrawContent(Graphics g)
     {
         float s = Height / 76f;
-        if (!coverTint.IsEmpty)
-            using (var background = new LinearGradientBrush(ClientRectangle, coverTint, BackColor, LinearGradientMode.Horizontal))
-                g.FillRectangle(background, ClientRectangle);
+        using (var background = new LinearGradientBrush(ClientRectangle, BackColor, BackColor, LinearGradientMode.Horizontal))
+        {
+            background.InterpolationColors = palette.Surface;
+            g.FillRectangle(background, ClientRectangle);
+        }
         int d = Height - (int)(16 * s);
         var art = new Rectangle((Height - d) / 2, (Height - d) / 2, d, d);
         using (var clip = new GraphicsPath())
@@ -449,28 +495,30 @@ internal sealed class PlayingCard : Form
             }
             g.Restore(state);
         }
-        Label(g, track == null ? "等待播放" : track.Title, 80, 12, 193, 27, 16, Color.White, false);
+        Label(g, track == null ? "等待播放" : track.Title, 80, 12, 193, 27, 16, palette.Ink, false);
         Label(g, status ?? (track == null ? "拖曳移動小卡" : track.Artist), 81, 39, 192, 23, 13,
-            status == null ? Color.FromArgb(224, 226, 231) : Accent, false);
+            status == null ? palette.Secondary : palette.Accent, false);
 
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
-        PaintContent(g);
+        CardPalette colors = PaintContent(g);
         float s = Height / 76f;
         g.ScaleTransform(s, s);
-        Brush controls = track == null ? Brushes.Gray : Brushes.White;
-        DrawSkip(g, controls, 294, -1);
-        DrawSkip(g, controls, 366, 1);
-        if (track != null && track.Playing)
+        using (var controls = new SolidBrush(track == null ? colors.Secondary : colors.Ink))
         {
-            g.FillRectangle(controls, 324, 30, 4, 16);
-            g.FillRectangle(controls, 332, 30, 4, 16);
+            DrawSkip(g, controls, 294, -1);
+            DrawSkip(g, controls, 366, 1);
+            if (track != null && track.Playing)
+            {
+                g.FillRectangle(controls, 324, 30, 4, 16);
+                g.FillRectangle(controls, 332, 30, 4, 16);
+            }
+            else g.FillPolygon(controls, new Point[] { new Point(325, 29), new Point(325, 47), new Point(339, 38) });
         }
-        else g.FillPolygon(controls, new Point[] { new Point(325, 29), new Point(325, 47), new Point(339, 38) });
-        using (var pen = new Pen(library != null && !saving ? Accent : Color.Gray, 2))
+        using (var pen = new Pen(library != null && !saving ? colors.Accent : colors.Secondary, 2))
         using (var heart = new GraphicsPath())
         {
             heart.AddBezier(406, 33, 400, 25, 389, 34, 398, 42);
@@ -486,10 +534,10 @@ internal sealed class PlayingCard : Form
             pen.DashStyle = DashStyle.Solid;
             pen.StartCap = pen.EndCap = LineCap.Round;
             g.ResetTransform();
-            pen.Color = Color.FromArgb(108, Color.White);
+            pen.Color = Color.FromArgb(88, colors.Ink);
             pen.Width = 2 * s;
             g.DrawLine(pen, Height / 2, Height - 3 * s, Width - Height / 2, Height - 3 * s);
-            pen.Color = Accent;
+            pen.Color = colors.Accent;
             if (progress > 0) g.DrawLine(pen, Height / 2, Height - 3 * s, Height / 2 + progress, Height - 3 * s);
         }
     }
