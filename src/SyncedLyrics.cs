@@ -541,7 +541,7 @@ internal sealed partial class SyncedLyrics
             if (Translation != OriginalOnly && FillRepeated(lyrics)) Notify();
             int missing = lyrics.Count(x => x.Chinese == null);
             if (Translation == OnlineTranslation && missing > 0 && (download == null || !fromDisk))
-                await TranslateMissing(lyrics, token, TranslateBatch);
+                await TranslateMissing(lyrics, token, TranslateBatch, query);
             if (fromDisk && !replacedIntro && missing == lyrics.Count(x => x.Chinese == null)) return;
             if (UseDisk && lookup == request && latestTrack != null && latestTrack.Key == key)
             {
@@ -805,7 +805,7 @@ internal sealed partial class SyncedLyrics
     }
 
     internal static List<Line> FindLyrics(Track track, CancellationToken token,
-        Func<string, Record> get, Func<string, List<Record>> search, Action instrumental = null)
+        Func<string, Record> get, Func<string, List<Record>> search, Action instrumental = null, bool preferOriginal = true)
     {
         token.ThrowIfCancellationRequested();
         string titleQuery = "track_name=" + Uri.EscapeDataString(track.Title);
@@ -813,6 +813,7 @@ internal sealed partial class SyncedLyrics
         string artist = lead;
         // Keep Spotify's original text for the overlay, cache and imported LRC keys.
         // Query the catalog using the spelling typically paired with the title.
+        bool japaneseOriginal = preferOriginal && JapaneseOriginal(track);
         string alternate = null;
         if (ArtistKey(lead) == "sakanaction")
         {
@@ -820,6 +821,7 @@ internal sealed partial class SyncedLyrics
             artist = japanese ? "サカナクション" : "sakanaction";
             alternate = japanese ? "sakanaction" : "サカナクション";
         }
+        List<Line> reading = null;
         if (track.Length >= 1 && track.Length <= 3600)
         {
             string signature = titleQuery + "&artist_name=" +
@@ -848,19 +850,34 @@ internal sealed partial class SyncedLyrics
                 (string.IsNullOrEmpty(track.Album) || NormalizeMetadata(exact.albumName) == NormalizeMetadata(track.Album)))
                 instrumental();
             var exactLyrics = BestLyrics(new[] { exact }, track.Title, track.Artist, track.Album, track.Length);
-            if (exactLyrics != null) return exactLyrics;
+            if (exactLyrics != null)
+            {
+                if (preferOriginal && ReadingOnly(exactLyrics)) reading = exactLyrics;
+                else if (!japaneseOriginal || !LatinSubstitute(exactLyrics)) return exactLyrics;
+            }
         }
 
         string searchByArtist = "/search?track_name=" + Uri.EscapeDataString(CatalogTitle(track.Title, lead)) + "&artist_name=";
         var candidates = search(searchByArtist + Uri.EscapeDataString(artist));
         token.ThrowIfCancellationRequested();
-        var lyrics = BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length);
+        var lyrics = BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length, japaneseOriginal);
+        if (lyrics != null && reading != null)
+        {
+            // Borrow only verifiable readings, never a translation or a different timeline.
+            foreach (var line in lyrics)
+            {
+                if (line.Reading != null || !ContainsKana(line.Text)) continue;
+                int i = PairedCue(line, lyrics, reading);
+                if (i >= 0 && Compact(Romanization.ReadKana(line.Text)) == Compact(reading[i].Text))
+                    line.Reading = reading[i].Text;
+            }
+        }
         if (lyrics != null) return lyrics;
         if (alternate != null)
         {
             candidates = search(searchByArtist + Uri.EscapeDataString(alternate));
             token.ThrowIfCancellationRequested();
-            return BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length);
+            return BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length, japaneseOriginal);
         }
 
         // A localized artist string can exclude the right recording from both queries.
@@ -869,7 +886,7 @@ internal sealed partial class SyncedLyrics
         if (track.Length < 1 || !SpecificAlbum(album, NormalizeMetadata(track.Title))) return null;
         var byAlbum = search("/search?" + titleQuery + "&album_name=" + Uri.EscapeDataString(track.Album));
         token.ThrowIfCancellationRequested();
-        return MatchLocalizedArtist(byAlbum, track);
+        return MatchLocalizedArtist(byAlbum, track, japaneseOriginal);
     }
 
     internal static T Get<T>(string endpoint)
@@ -953,6 +970,8 @@ internal sealed partial class SyncedLyrics
         if (lead == "bts" && key == "spring day") return "봄날";
         if (lead == "lisa" && key == "gurenge") return NormalizeMetadata("紅蓮華");
         if (lead == "lisa" && key == "homura") return "炎";
+        if (lead == "eve" && (key == "kaikai kitan" || key == "kaikaikitan")) return NormalizeMetadata("廻廻奇譚");
+        if (lead == "gen hoshino" && key == "comedy") return NormalizeMetadata("喜劇");
         if (lead == "king gnu" && key == "hakujitsu") return "白日";
         if (lead == "yoasobi")
         {
@@ -983,13 +1002,13 @@ internal sealed partial class SyncedLyrics
         string clean = SearchTitle(title);
         string key = SongKey(clean, artist);
         if (NameScript(key) == "Latin" || key == NormalizeMetadata(clean)) return clean;
-        foreach (var original in new[] { "夜に駆ける", "新宝島", "怪獣", "感電", "馬と鹿", "紅蓮華" })
+        foreach (var original in new[] { "夜に駆ける", "新宝島", "怪獣", "感電", "馬と鹿", "紅蓮華", "廻廻奇譚", "喜劇" })
             if (key == NormalizeMetadata(original)) return original;
         return key;
     }
 
     private static readonly Dictionary<string,string> LocalNames = new Dictionary<string,string> {
-        { "ronghao li", "李荣浩" },
+        { "gen hoshino", "星野源" }, { "ronghao li", "李荣浩" },
         { "official hige dandism", "Official髭男dism" },
         { "henry lau", "刘宪华" },
         { "kenshi yonezu", "米津玄師" }, { "hikaru utada", "宇多田ヒカル" },
@@ -1028,12 +1047,40 @@ internal sealed partial class SyncedLyrics
         if (name == "official胡子男dism" || name == "official鬍子男dism" || name == "official higedandism") return "official hige dandism";
         if (name == "henry刘宪华" || name == "henry 刘宪华" || name == "헨리") return "henry lau";
         if (name == "金泰妍" || name == "太妍" || name == "泰妍") return "taeyeon";
+        if (name == "hoshino gen" || name == "星野 源") return "gen hoshino";
         if (name == "kaze fujii") return "fujii kaze";
         if (name == "ringo sheena" || name == "shiina ringo") return "sheena ringo";
         if (name == "魚韻" || name == "鱼韵" || name == "サカナクション") return "sakanaction";
         if (name == "米津玄師" || name == "米津玄师" || name == "yonezu kenshi") return "kenshi yonezu";
         if (name == "宇多田ヒカル" || name == "utada hikaru") return "hikaru utada";
         return name;
+    }
+
+    // Only explicit versions and known original recordings carry a language constraint.
+    // An artist or a Latin player title alone cannot establish the sung language.
+    private static bool JapaneseOriginal(Track track)
+    {
+        if (track == null || string.IsNullOrEmpty(track.Title)) return false;
+        string key = SongKey(track.Title, track.Artist);
+        if (key.EndsWith(" japanese version", StringComparison.Ordinal)) return true;
+        string lead = ArtistKey(ArtistSeparator.Split(track.Artist ?? "")[0]);
+        return (lead == "gen hoshino" && key == NormalizeMetadata("喜劇")) ||
+            (lead == "yoasobi" && (key == "アイドル" || key == NormalizeMetadata("夜に駆ける"))) ||
+            (lead == "king gnu" && key == "白日");
+    }
+
+    private static bool LatinSubstitute(List<Line> rows)
+    {
+        // Keep bilingual originals intact, including English passages.
+        if (rows == null) return false;
+        bool latin = false;
+        foreach (var row in rows)
+        {
+            if (string.IsNullOrWhiteSpace(row.Text)) continue;
+            if (ContainsKana(row.Text) || ContainsHan(row.Text) || Regex.IsMatch(row.Text, "[가-힣]")) return false;
+            if (!latin) latin = Regex.IsMatch(row.Text, "[a-zA-Z]");
+        }
+        return latin;
     }
 
     private static bool JapaneseArtist(string artist)
@@ -1060,10 +1107,10 @@ internal sealed partial class SyncedLyrics
         return Regex.IsMatch(name, "[a-z]") ? "Latin" : null;
     }
 
-    private static List<Line> MatchLocalizedArtist(List<Record> candidates, Track track)
+    private static List<Line> MatchLocalizedArtist(List<Record> candidates, Track track, bool japaneseOriginal)
     {
         if (candidates == null) return null;
-        var direct = BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length);
+        var direct = BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length, japaneseOriginal);
         if (direct != null) return direct;
         string song = NormalizeMetadata(track.Title), album = NormalizeMetadata(track.Album);
         var matches = candidates.Where(row => row != null && NormalizeMetadata(row.trackName) == song &&
@@ -1073,10 +1120,11 @@ internal sealed partial class SyncedLyrics
         string source = NameScript(NormalizeMetadata(track.Artist)), target = NameScript(artists[0]);
         if (source == null || target == null || source == target ||
             LocalArtist(ArtistKey(ArtistSeparator.Split(track.Artist ?? "")[0])) != null) return null;
-        return BestLyrics(matches, track.Title, artists[0], track.Album, track.Length);
+        return BestLyrics(matches, track.Title, artists[0], track.Album, track.Length, japaneseOriginal);
     }
 
-    internal static List<Line> BestLyrics(IEnumerable<Record> candidates, string title, string artist, string album, double duration)
+    internal static List<Line> BestLyrics(IEnumerable<Record> candidates, string title, string artist, string album, double duration,
+        bool japaneseOriginal = false)
     {
         if (candidates == null) return null;
         string artistName = ArtistKey(artist), albumName = NormalizeMetadata(album);
@@ -1100,6 +1148,7 @@ internal sealed partial class SyncedLyrics
         double bestScore = -1;
         bool sameAlbum = false, sameArtist = false;
         double bestDelta = 0;
+        bool bestReading = false;
         foreach (var match in matching)
         {
             double delta = duration > 0 ? Math.Abs(match.Record.duration - duration) : 0;
@@ -1109,11 +1158,14 @@ internal sealed partial class SyncedLyrics
             if (lyrics == null || (duration > 0 && lyrics.Last().Seconds > duration + 3)) continue;
             var sung = lyrics.Where(x => !string.IsNullOrWhiteSpace(x.Text)).ToList();
             if (sung.Count == 0) continue;
+            if (japaneseOriginal && LatinSubstitute(sung)) continue;
             if (best == null) bestDelta = delta;
             double span = sung.Last().Seconds - sung[0].Seconds;
             double score = Math.Min(1, span / Math.Max(1, duration)) * 60 +
                 Math.Min(20, sung.Count) + 20 * TimedShare(lyrics) - delta;
-            if (score <= bestScore) continue;
+            bool readingOnly = ReadingOnly(lyrics);
+            if (best != null && (bestReading == readingOnly ? score <= bestScore : readingOnly)) continue;
+            bestReading = readingOnly;
             foreach (var row in lyrics) row.RecordingLength = match.Record.duration;
             best = lyrics;
             bestScore = score;

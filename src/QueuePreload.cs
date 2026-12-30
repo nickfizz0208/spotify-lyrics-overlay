@@ -353,7 +353,7 @@ internal sealed partial class SyncedLyrics
                 prepared = rows.Select(x => x.QueueCopy()).ToList();
                 // Isolate translation callbacks and cue position from the playing song.
                 var worker = new SyncedLyrics { Translation = OnlineTranslation };
-                await worker.TranslateMissing(rows, token, TranslateBatch);
+                await worker.TranslateMissing(rows, token, TranslateBatch, next);
             }
             token.ThrowIfCancellationRequested();
             if (warmup != request || preloadMode != QueueMode()) return;
