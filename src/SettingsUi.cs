@@ -934,16 +934,15 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string[] sizes = { "65%", "78%", "92%" };
         string[] colors = { "跟隨原文", "淺藍", "暖黃", "淡粉" };
         string[] alpha = { "87%", "69%", "50%" };
-        string[] toggle = { "關閉", "開啟" };
         string[][] options = { sizes, colors, alpha, sizes, colors, alpha,
-            new[] { "快速", "標準", "柔和" }, toggle, toggle };
+            new[] { "快速", "標準", "柔和" } };
         for (int i = 0; i < DisplayNames.Length; i++)
         {
             int slot = i;
             if (!DisplayNames[i].Contains(query)) continue;
             string hint = i == 7 ? "長間奏結束前三秒顯示圓點" : i == 8 ? "跟隨原文高亮進度，依拼音寬度估算" :
                 i == 2 || i == 5 ? "再套用整體歌詞透明度" : null;
-            card.AddRow(new Row(DisplayNames[i], hint, new Segmented(options[i], lyrics.Presentation[i], choice =>
+            Func<int, int> choose = choice =>
             {
                 if (lyrics.Presentation[slot] == choice) return choice;
                 RememberAppearance();
@@ -952,7 +951,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 else overlay.RefreshPresentation();
                 if (preview != null) preview.Invalidate();
                 return choice;
-            })));
+            };
+            Control control = slot == 7 || slot == 8
+                ? (Control)new ToggleSwitch(lyrics.Presentation[slot] == 1, on => choose(on ? 1 : 0) == 1)
+                    { AccessibleName = DisplayNames[slot] }
+                : new Segmented(options[slot], lyrics.Presentation[slot], choose);
+            card.AddRow(new Row(DisplayNames[slot], hint, control));
         }
         for (int i = 0; i < SpacingLabels.Length; i++)
         {
@@ -1556,6 +1560,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             Invalidate();
         }
         protected override void OnMouseClick(MouseEventArgs e) { Flip(); }
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData != Keys.Space && keyData != Keys.Enter) return base.ProcessCmdKey(ref msg, keyData);
+            Flip();
+            return true;
+        }
         protected override void DrawContent(PaintEventArgs e)
         {
             var g = e.Graphics;
