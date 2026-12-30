@@ -83,10 +83,10 @@ internal sealed partial class SyncedLyrics
         Track query = QueryFor(track);
         int provider = Provider, translation = Translation;
         using (var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
-        using (var form = new Form { Text = "比較版本 · " + Title, Width = 820, Height = 570,
+        using (var form = new Form { Text = "比較版本 · " + Title, Width = 940, Height = 610,
             StartPosition = FormStartPosition.CenterParent, MinimumSize = new Size(620, 420) })
         {
-            var grid = SongGrid("來源", "首句（秒）", "行數", "逐字", "翻譯", "完整度分數");
+            var grid = SongGrid("來源", "首句（秒）", "行數", "原始逐字", "譯文覆蓋", "品質 / 100", "同步依據");
             grid.ReadOnly = true;
             grid.MultiSelect = false;
             grid.Dock = DockStyle.Top;
@@ -94,14 +94,21 @@ internal sealed partial class SyncedLyrics
             var preview = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical, Font = form.Font };
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50 };
-            var status = new Label { Dock = DockStyle.Top, Height = 32, Text = "正在查詢…　分數依逐字、譯文、曲長和時間分布計算，不代表同步準確率。" };
+            var status = new Label { Dock = DockStyle.Top, Height = 46, Text = "正在查詢…　品質依錄音版本、時間、完整度、原始逐字和譯文評估。" };
             form.Controls.AddRange(new Control[] { preview, grid, status, bar });
             Func<List<Line>> selected = () => grid.CurrentRow == null ? null : grid.CurrentRow.Tag as List<Line>;
+            var ratings = new Dictionary<List<Line>, Quality>();
+            Func<List<Line>,string[]> describe = lines =>
+            {
+                bool japanese = JapaneseArtist(track.Artist) || lines.Any(x => ContainsKana(x.Text));
+                return new[] { ratings[lines].Summary, "" }.Concat(lines.Select(r =>
+                    string.Format("{0,7:F2}    {1}   {2}", r.Seconds, r.Display,
+                        SmartLanguage ? UsefulTranslation(r, japanese) : r.Chinese))).ToArray();
+            };
             grid.SelectionChanged += delegate
             {
                 var rows = selected();
-                preview.Lines = rows == null ? new string[0] : rows.Select(r =>
-                    string.Format("{0,7:F2}    {1}   {2}", r.Seconds, r.Display, r.Chinese)).ToArray();
+                preview.Lines = rows == null ? new string[0] : describe(rows);
             };
             Action<bool> choose = keep =>
             {
@@ -147,17 +154,39 @@ internal sealed partial class SyncedLyrics
                             a.Reading == b.Reading && a.Words == null && b.Words == null).All(same => same)) continue;
                         shown[id] = rows;
                         bool chinese = !JapaneseArtist(track.Artist) && ChineseLyrics(rows);
-                        foreach (var row in rows) row.PrepareDisplay(chinese);
+                        bool japanese = JapaneseArtist(track.Artist) || rows.Any(x => ContainsKana(x.Text));
+                        foreach (var row in rows) row.PrepareDisplay(chinese, SmartLanguage, japanese);
                         var first = rows.FirstOrDefault(r => !string.IsNullOrWhiteSpace(r.Text));
                         if (first == null) continue;
+                        var initial = await Task.Run(() => RateVersion(rows, track.Length, new List<Line>[0], japanese));
+                        if (form.IsDisposed || !StillCurrent(track, expected)) break;
+                        ratings[rows] = initial;
                         int n = grid.Rows.Add(Providers[id] + (pass == 0 ? "" : " ②"), first.Seconds.ToString("F2"), rows.Count,
-                            TimedShare(rows).ToString("P0"), TranslationShare(rows).ToString("P0"),
-                            Math.Max(0, RecordingScore(rows, track.Length)).ToString("F0"));
+                            TimedShare(rows).ToString("P0"), initial.NeedsTranslation ? initial.TranslationCoverage.ToString("P0") : "不適用",
+                            initial.Total, "證據不足");
                         grid.Rows[n].Tag = rows;
-                        if (n == 0) preview.Lines = rows.Select(r => string.Format("{0,7:F2}    {1}   {2}", r.Seconds, r.Display, r.Chinese)).ToArray();
+                        if (n == 0) preview.Lines = describe(rows);
                     }
-                    if (!form.IsDisposed) status.Text = !StillCurrent(track, expected) ? "曲目已變更，請重新開啟。" :
-                        grid.Rows.Count == 0 ? "目前沒有其他可用版本。" : "選取版本預覽。完整度分數不是同步準確率。";
+                    if (form.IsDisposed) return;
+                    if (!StillCurrent(track, expected)) { status.Text = "曲目已變更，請重新開啟。"; return; }
+                    if (grid.Rows.Count == 0) { status.Text = "目前沒有其他可用版本。"; return; }
+                    var versions = ratings.Keys.ToList();
+                    bool artist = JapaneseArtist(track.Artist);
+                    var final = await Task.Run(() => versions.ToDictionary(v => v,
+                        v => RateVersion(v, track.Length, versions, artist)));
+                    if (form.IsDisposed) return;
+                    if (!StillCurrent(track, expected)) { status.Text = "曲目已變更，請重新開啟。"; return; }
+                    ratings = final;
+                    int high = ratings.Values.Max(x => x.Total);
+                    foreach (DataGridViewRow item in grid.Rows)
+                    {
+                        var info = ratings[(List<Line>)item.Tag];
+                        item.Cells[5].Value = info.Total + (info.Total == high && versions.Count > 1 ? " ★" : "");
+                        item.Cells[6].Value = info.References == 0 ? "證據不足" : info.References + " 個來源";
+                        item.Cells[5].ToolTipText = info.Summary;
+                    }
+                    if (selected() != null) preview.Lines = describe(selected());
+                    status.Text = "★ 為目前最高分。同步依跨來源時間比對，並非實測準確率。選取版本可看分項，不會自動套用。";
                 }
                 catch (Exception) { if (!form.IsDisposed) status.Text = "查詢已中止，仍可選擇已取得的版本。"; }
             };
