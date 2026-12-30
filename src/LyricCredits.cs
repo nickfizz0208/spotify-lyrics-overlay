@@ -230,26 +230,33 @@ internal sealed partial class SyncedLyrics
         return false;
     }
 
-    // A "Title - Artist" (or "Artist - Title") header naming the current song.
+    // Compare whole fields, never a prefix of a sung sentence. Only a bounded,
+    // trailing parenthesis can supply an alternate spelling or translated title.
+    private static bool HeaderField(string field, string expected, bool artist)
+    {
+        string key = Compact(expected);
+        if (key.Length == 0) return false;
+        var pair = Regex.Match(field, @"^(.+?)\s*[（(]([^()（）]{1,80})[）)]$");
+        foreach (string name in pair.Success ? new[] { field, pair.Groups[1].Value } : new[] { field })
+        {
+            string value = Compact(name);
+            if (value == key) return true;
+            if (!artist || value.Length == 0) continue;
+            if (ArtistKey(name) == ArtistKey(expected)) return true;
+            // Kana has a deterministic local reading. Do not guess kanji names.
+            if (Regex.IsMatch(value, @"^[ぁ-ゖァ-ヶー]+$") && Compact(Romanization.ReadKana(value)) == key) return true;
+            if (Regex.IsMatch(key, @"^[ぁ-ゖァ-ヶー]+$") && Compact(Romanization.ReadKana(key)) == value) return true;
+        }
+        return false;
+    }
+
     private static bool IsTitleHeader(string text, Track track)
     {
-        if (track == null) return false;
-        string line = Compact(text), title = Compact(track.Title), artist = Compact(track.Artist);
-        if (title.Length == 0 || line.Length == 0) return false;
-        // Extra text after the names, such as "aespa (에스파)", still marks a header.
-        // A line that only repeats the title may be sung, so the artist must be there too.
-        if (artist.Length == 0) return false;
-        if (line.StartsWith(title + artist, StringComparison.Ordinal) ||
-            line.StartsWith(artist + title, StringComparison.Ordinal)) return true;
-        if (!Regex.IsMatch(text, @"\s[-–—]\s")) return false;
-        string plain = Compact(Simplified(Regex.Replace(text, @"[（(][A-Za-z0-9 &.,!?:-]{1,80}[）)]", "")));
-        string song = Compact(Simplified(track.Title)), singer = Compact(Simplified(track.Artist));
-        if (plain == song + singer || plain == singer + song) return true;
-        if (!line.Contains(title)) return false;
-        string alias = LocalArtist(ArtistKey(track.Artist));
-        if (string.IsNullOrEmpty(alias)) return false;
-        string localized = Compact(alias);
-        return line == localized + title || line == title + localized;
+        if (track == null || text.Length > 320) return false;
+        string[] fields = Regex.Split(text.Trim(), @"\s+[-–—－]\s+");
+        if (fields.Length != 2 || Compact(text) == Compact(track.Title)) return false;
+        return (HeaderField(fields[0], track.Title, false) && HeaderField(fields[1], track.Artist, true)) ||
+            (HeaderField(fields[1], track.Title, false) && HeaderField(fields[0], track.Artist, true));
     }
 
     // Require evidence of a title separator or a block of credits before dropping a header.
@@ -351,7 +358,7 @@ internal sealed partial class SyncedLyrics
         var kept = lines.Where((line, i) => !drop[i]).ToList();
         if (kept.Any(x => x.Text.Trim().Length > 0)) return kept;
         // A metadata-only response must not turn back into visible captions.
-        if (lines.All(x => string.IsNullOrWhiteSpace(x.Text) || ExplicitNote(x.Text)))
+        if (lines.All(x => string.IsNullOrWhiteSpace(x.Text) || ExplicitNote(x.Text) || IsTitleHeader(x.Text, track)))
             foreach (var line in lines)
             {
                 line.Text = "";

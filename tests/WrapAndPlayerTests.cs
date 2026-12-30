@@ -217,6 +217,54 @@ internal static partial class OverlayUpdateTests
         }
     }
 
+    private static void CheckTitleHeaders()
+    {
+        var song = new SyncedLyrics.Track { Title = "ただ声一つ", Artist = "Rokudenashi", Duration = 90 };
+        const string header = "ロクデナシ - ただ声一つ (只想说一声)";
+        var rows = SyncedLyrics.Parse("[00:00]" + header + "\n[00:07.25]テスト");
+        rows[0].Reading = "old reading";
+        rows[0].Chinese = "舊標頭";
+        rows[1].Chinese = "測試";
+        rows[1].Reading = "tesuto";
+        var result = SyncedLyrics.StripCredits(rows, song);
+        Assert(result.Count == 1 && result[0] == rows[1] && result[0].Seconds == 7.25 &&
+            result[0].Chinese == "測試" && result[0].Reading == "tesuto", "kana artist and translated title leave timed cue intact");
+        var engine = new SyncedLyrics((t, ct) => null, key => null) { UseDisk = true };
+        engine.Provider = SyncedLyrics.Kugou;
+        List<SyncedLyrics.Line> preview = null;
+        var batch = new SyncedLyrics.CatalogBatch((id, token, publish, skip) =>
+        {
+            publish(rows);
+            return rows;
+        });
+        var fetched = engine.Fetch(song, System.Threading.CancellationToken.None, lines => preview = lines, batch);
+        Assert(preview.Single().Text == "テスト" && fetched.Single().Text == "テスト",
+            "source preview and final selection exclude header before translation");
+        engine.Provider = SyncedLyrics.Automatic;
+        foreach (var row in rows) row.Source = SyncedLyrics.NetEase;
+        int variant;
+        engine.WriteStored(song, rows, 0);
+        var cached = engine.ReadStored(song, out variant);
+        Assert(cached != null && cached.Count == 1 && cached[0].Text == "テスト" && cached[0].Chinese == "測試",
+            "automatic cache retains real translation only");
+        engine.WriteStored(song, rows, 1);
+        cached = engine.ReadStored(song, out variant);
+        Assert(cached != null && variant == 1 && cached.Count == 1 && cached[0].Seconds == 7.25,
+            "old cache drops header without changing manual variant");
+        Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse("[00:00]" + header), song).Single().Text == "",
+            "a header alone cannot become a caption");
+        var demo = new SyncedLyrics.Track { Title = "Blue Window", Artist = "Mika" };
+        foreach (var text in new[] { "Blue Window（藍窗） — ミカ", "ミカ - Blue Window", "Blue Window - Mika (ミカ)" })
+            Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse("[00:00]" + text + "\n[00:03]Cue"), demo).Single().Text == "Cue",
+                "bounded header " + text);
+        foreach (var text in new[] { "Blue Window", "Blue Window Mika says hello", "Mika - Blue Window opens",
+            "Mika: Blue Window", "Wait - Blue Window (藍窗)", "Blue Window - Mikado", "Blue Window - Hello (Mika)", "Blue Window - Mika - wait" })
+            Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse("[00:00]" + text + "\n[00:03]Cue"), demo).Count == 2,
+                "preserve sung title or dialogue " + text);
+        Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse("[00:01]Cue\n[00:05]ミカ - Blue Window\n[00:07]Next"), demo).Count == 3,
+            "never infer headers mid-song");
+    }
+
     private static void CheckCaptionCredits()
     {
         var track = new SyncedLyrics.Track { Title = "Fixture", Artist = "Test", Duration = 60 };
@@ -307,6 +355,7 @@ internal static partial class OverlayUpdateTests
 
     private static void CheckWordSources()
     {
+        CheckTitleHeaders();
         CheckCaptionCredits();
         string krc = "[id:1]NL[1000,2400]<0,500,0>Hel<500,500,0>lo <1000,1400,0>worldNL[4000,900]<0,400,0>Next<400,500,0> one";
         krc = krc.Replace("NL", "\n");
