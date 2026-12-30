@@ -18,7 +18,22 @@ internal static class UpdateProcessFixture
     private static int Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "--update-worker") return UpdateWorker.Run(args, StartBuildOutput);
+#if HEALTHY_FIXTURE
+        if (args.Length == 1 && args[0] == "--startup")
+        {
+            using (var mutex = new Mutex(false, UpdateWorker.InstanceMutex))
+                return UpdateWorker.TryEnter(mutex) ? 8 : 0;
+        }
+        if (args.Length > 0 && args[0] == "--update-ready")
+        {
+            if (!UpdateWorker.ClearDownloadMark(args)) return 7;
+            UpdateWorker.SignalReady(args);
+            Thread.Sleep(2000);
+            return 0;
+        }
+#else
         if (args.Length > 0 && args[0] == "--update-ready") return 7;
+#endif
         if (args.Length > 0 && args[0] == "--update-failed")
         {
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(UpdateWorker.Executable), "rollback-confirmed"), "");

@@ -26,9 +26,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: 隔離本機測試
+        shell: powershell
+        run: .\Build.ps1 -Test
       - name: 建置、測試及打包
         shell: powershell
-        run: .\Build.ps1 -Test -Package -PublishedSmoke:($env:GITHUB_EVENT_NAME -eq 'pull_request')
+        run: .\Build.ps1 -Test -WindowsIntegration -Package -PublishedSmoke:($env:GITHUB_EVENT_NAME -eq 'pull_request')
       - name: 準備版本更新日誌
         id: notes
         shell: pwsh
