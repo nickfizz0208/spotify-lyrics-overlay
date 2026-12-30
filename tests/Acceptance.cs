@@ -54,6 +54,16 @@ internal static partial class OverlayUpdateTests
                 quality.Flip();
                 Assert(source.SmartLanguage && source.QualitySelection, "actual quality switch updates the engine");
             }
+            window.ShowCategory(3);
+            var hover = (SettingsWindow.ToggleSwitch)Descendants(window.Content).OfType<SettingsWindow.Row>()
+                .Single(r => r.Title == "滑鼠懸停時淡化").Control;
+            Assert(hover.On == restart && overlay.DimOnHover == restart,
+                restart ? "hover dimming persisted across restart" : "upgrade defaults hover dimming to off");
+            if (!restart)
+            {
+                hover.Flip();
+                Assert(hover.On && overlay.DimOnHover, "hover switch enables dimming");
+            }
             window.Close();
         }
     }

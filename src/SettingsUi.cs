@@ -597,6 +597,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             })));
         card.AddRow(new Row("自動遊戲模式", "NBA2K27 或已設定的遊戲在前景時暫停滑鼠編輯",
             new ToggleSwitch(overlay.Shortcuts.AutoGameMode, overlay.SetAutoGameMode)));
+        card.AddRow(new Row("滑鼠懸停時淡化", "滑鼠移到歌詞上時，歌詞與底色會一起變淡，移開後恢復",
+            new ToggleSwitch(overlay.DimOnHover, overlay.SetDimOnHover)));
         card.AddRow(new Row("鎖定字幕編輯", "只鎖定調整工具列，歌詞和播放控制照常",
             new ToggleSwitch(overlay.Shortcuts.Locked, on =>
             {
@@ -751,7 +753,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             (Hints.ContainsKey(item.Text) && Hints[item.Text].IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
-        bool lockResult = "鎖定字幕編輯".Contains(query) || "自動遊戲模式".Contains(query);
+        bool lockResult = "滑鼠懸停時淡化".Contains(query) || "鎖定字幕編輯".Contains(query) || "自動遊戲模式".Contains(query);
         bool themeResult = MotionLabels.Any(x => x.Contains(query)) || SpacingLabels.Any(x => x.Contains(query)) || DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
         bool shortcutResult = "快捷鍵".Contains(query);
         var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !themeResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
@@ -934,24 +936,29 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         string[] sizes = { "65%", "78%", "92%" };
         string[] colors = { "跟隨原文", "淺藍", "暖黃", "淡粉" };
         string[] alpha = { "87%", "69%", "50%" };
-        string[] toggle = { "關閉", "開啟" };
         string[][] options = { sizes, colors, alpha, sizes, colors, alpha,
-            new[] { "快速", "標準", "柔和" }, toggle, toggle };
+            new[] { "快速", "標準", "柔和" } };
         for (int i = 0; i < DisplayNames.Length; i++)
         {
             int slot = i;
             if (!DisplayNames[i].Contains(query)) continue;
             string hint = i == 7 ? "長間奏結束前三秒顯示圓點" : i == 8 ? "跟隨原文高亮進度，依拼音寬度估算" :
                 i == 2 || i == 5 ? "再套用整體歌詞透明度" : null;
-            card.AddRow(new Row(DisplayNames[i], hint, new Segmented(options[i], lyrics.Presentation[i], choice =>
+            Func<int, int> choose = choice =>
             {
                 if (lyrics.Presentation[slot] == choice) return choice;
                 RememberAppearance();
                 lyrics.Presentation[slot] = choice;
-                overlay.RefreshPresentation();
+                if (slot == 7) overlay.RefreshCountdown();
+                else overlay.RefreshPresentation();
                 if (preview != null) preview.Invalidate();
                 return choice;
-            })));
+            };
+            Control control = slot == 7 || slot == 8
+                ? (Control)new ToggleSwitch(lyrics.Presentation[slot] == 1, on => choose(on ? 1 : 0) == 1)
+                    { AccessibleName = DisplayNames[slot] }
+                : new Segmented(options[slot], lyrics.Presentation[slot], choose);
+            card.AddRow(new Row(DisplayNames[slot], hint, control));
         }
         for (int i = 0; i < SpacingLabels.Length; i++)
         {
@@ -1555,6 +1562,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             Invalidate();
         }
         protected override void OnMouseClick(MouseEventArgs e) { Flip(); }
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData != Keys.Space && keyData != Keys.Enter) return base.ProcessCmdKey(ref msg, keyData);
+            Flip();
+            return true;
+        }
         protected override void DrawContent(PaintEventArgs e)
         {
             var g = e.Graphics;
