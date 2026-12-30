@@ -718,7 +718,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 blocks.Add(diagnostics);
                 break;
             case 5:
-                blocks.Add(Heading("快捷鍵", "點選右側按鍵即可更改或停用。鎖定只限制字幕編輯。"));
+                blocks.Add(Heading("快捷鍵", overlay.LastMediaHotkey == null ?
+                    "點選右側按鍵即可更改或停用。鎖定只限制字幕編輯。" : "最近媒體快捷鍵 · " + overlay.LastMediaHotkey));
                 blocks.Add(ShortcutCard());
                 foreach (string[] section in HelpDialog.FixedSections)
                 {

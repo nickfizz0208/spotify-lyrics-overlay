@@ -1073,6 +1073,61 @@ internal static partial class OverlayUpdateTests
         Assert(!hooked && registered.Count == 0, "release all shortcut registrations");
     }
 
+#if ISOLATED_TESTS
+    private static void CheckGameHotkeyWindow()
+    {
+        var source = new SyncedLyrics((song, token) => null, key => null);
+        source.StopReading();
+        using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
+        using (var peer = new System.Windows.Forms.Form())
+        {
+            var map = overlay.Shortcuts;
+            for (int i = 1; i <= ShortcutMap.Game; i++) map.Change(i, 0);
+            int calls = 0, last = -1;
+            var pending = new TaskCompletionSource<bool>();
+            overlay.TestMediaCommand = command =>
+            {
+                calls++;
+                last = command;
+                return calls == 1 ? pending.Task : Task.FromResult(command != SyncedLyrics.PreviousTrack);
+            };
+            Func<bool> free = () =>
+            {
+                bool ok = Native.RegisterHotKey(peer.Handle, 81, 0x4007, 0x86);
+                if (ok) Native.UnregisterHotKey(peer.Handle, 81);
+                return ok;
+            };
+            IntPtr old = overlay.Handle;
+            Assert(free() && map.Change(4, 0x786) == null && map.Change(2, 0x785) == null &&
+                map.Start() == "" && !free(), "custom media shortcuts registered");
+            try
+            {
+                map.AutoGameMode = true;
+                map.UpdateForeground("NBA2K27", false);
+                Assert(map.GameMode && !free(), "game mode keeps next track registered");
+                typeof(System.Windows.Forms.Control).GetMethod("RecreateHandle",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(overlay, null);
+                Assert(old != overlay.Handle && !free() && map.ActionFor(4) == 4, "replacement HWND owns the custom shortcut");
+                Action<int, int> press = (id, vk) => SendMessage(overlay.Handle, 0x0312, new IntPtr(id), new IntPtr((vk << 16) | 7));
+                press(4, 0x86);
+                Assert(calls == 1 && last == SyncedLyrics.NextTrack && overlay.LastMediaHotkey.Contains("等待"), "game WM_HOTKEY next");
+                press(2, 0x85);
+                Assert(calls == 2 && last == SyncedLyrics.PreviousTrack && overlay.LastMediaHotkey.Contains("未確認"), "report unconfirmed skip");
+                pending.SetResult(true);
+                System.Windows.Forms.Application.DoEvents();
+                Assert(overlay.LastMediaHotkey.Contains("未確認"), "late response cannot mask a later error");
+                map.UpdateForeground("other", false);
+                press(4, 0x86);
+                Assert(!map.GameMode && calls == 3 && overlay.LastMediaHotkey.Contains("已接受"), "desktop WM_HOTKEY next");
+                map.Change(4, 0);
+                press(4, 0x86);
+                Assert(free() && calls == 3, "disabled shortcut stays inactive");
+            }
+            finally { map.Stop(); }
+        }
+    }
+#endif
+
     private static void CheckNativeShortcut()
     {
         // Reserve F23 on a different window, then attempt to replace F24 with it.
@@ -1186,6 +1241,9 @@ internal static partial class OverlayUpdateTests
             using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
             {
                 CheckNativeShortcut();
+#if ISOLATED_TESTS
+                CheckGameHotkeyWindow();
+#endif
                 var window = overlay.OpenSettings();
                 await System.Threading.Tasks.Task.Delay(30);
                 Assert(window.Visible && window.BackColor == SettingsWindow.Surface && overlay.OpenSettings() == window,

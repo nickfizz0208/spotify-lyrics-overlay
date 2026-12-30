@@ -106,6 +106,7 @@ internal sealed partial class Overlay : Form
 
     protected override void OnHandleDestroyed(EventArgs e)
     {
+        if (Shortcuts != null) Shortcuts.WindowDestroyed();
         refreshWindow = null;
         layer.Dispose();
         System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
@@ -809,6 +810,11 @@ internal sealed partial class Overlay : Form
     protected override void OnHandleCreated(EventArgs args)
     {
         base.OnHandleCreated(args);
+        if (Shortcuts != null)
+        {
+            string failed = Shortcuts.RestoreKeyboard();
+            if (failed.Length != 0) Hint("快捷鍵未恢復", failed + "。請在設定 → 快捷鍵確認。");
+        }
         LyricsFrame.Present(Handle, ClientSize, null);
         retryFrame = shownFrame != null;
     }
@@ -851,6 +857,12 @@ internal sealed partial class Overlay : Form
         }
     }
 
+    internal string LastMediaHotkey { get; private set; }
+    private int mediaSequence;
+#if ISOLATED_TESTS
+    internal Func<int, Task<bool>> TestMediaCommand { get; set; }
+#endif
+
     private async void HandleHotkey(int id)
     {
         if (id == ShortcutMap.Game) { ToggleGameMode(); return; }
@@ -861,7 +873,16 @@ internal sealed partial class Overlay : Form
         if (id == 6) { ShiftLyrics(-SyncedLyrics.OffsetStep); return; }
         if (id < 2 || id > 4) return;
         int command = id == 2 ? SyncedLyrics.PreviousTrack : id == 3 ? SyncedLyrics.TogglePlayback : SyncedLyrics.NextTrack;
-        await syncedLyrics.SendCommand(command);
+        int sequence = ++mediaSequence;
+        string label = DateTime.Now.ToString("HH:mm:ss") + " " + ShortcutMap.Titles[id] + " · ";
+        LastMediaHotkey = label + "已收到，等待播放器";
+#if ISOLATED_TESTS
+        bool sent = await (TestMediaCommand ?? syncedLyrics.SendCommand)(command);
+#else
+        bool sent = await syncedLyrics.SendCommand(command);
+#endif
+        if (sequence == mediaSequence)
+            LastMediaHotkey = label + (sent ? "播放器已接受" : "未確認執行，請檢查播放器");
         if (!IsDisposed) UpdateOverlay();
     }
 
