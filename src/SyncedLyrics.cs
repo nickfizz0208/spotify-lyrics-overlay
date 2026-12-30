@@ -662,8 +662,12 @@ internal sealed partial class SyncedLyrics
         using (var sha = SHA256.Create())
         {
             string name = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-", "") + ".lrc";
+#if ISOLATED_TESTS
+            return Path.Combine(StoreRoot, "Lyrics", name);
+#else
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "SpotifyLyricsOverlay", "Lyrics", name);
+#endif
         }
     }
 
