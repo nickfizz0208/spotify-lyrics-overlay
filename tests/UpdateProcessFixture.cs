@@ -18,6 +18,19 @@ internal static class UpdateProcessFixture
     private static int Main(string[] args)
     {
         if (args.Length > 0 && args[0] == "--update-worker") return UpdateWorker.Run(args, StartBuildOutput);
+#if HEALTHY_FIXTURE && ISOLATED_TESTS
+        // The parent checks the exact process handle and registry value before interrupting us.
+        if (args.Length == 2 && args[0] == "--hold-startup" && args[1] == TestIdentity.Id)
+        {
+            using (var mutex = new Mutex(false, UpdateWorker.InstanceMutex))
+            {
+                if (!UpdateWorker.TryEnter(mutex)) return 8;
+                UpdateWorker.SetStartup(true);
+                Thread.Sleep(30000);
+                return 9;
+            }
+        }
+#endif
 #if HEALTHY_FIXTURE
         if (args.Length == 1 && args[0] == "--startup")
         {

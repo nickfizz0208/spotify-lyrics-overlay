@@ -16,6 +16,20 @@ permissions:
   contents: read
 
 jobs:
+  interrupted-test:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify isolation after forced fixture termination
+        shell: powershell
+        run: |
+          .\Build.ps1 -Test
+          .\tests\VerifyInterruptedTest.ps1
+
   build:
     if: github.event_name != 'push' || github.event.head_commit.message != 'Verify published update'
     runs-on: windows-2022
