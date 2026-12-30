@@ -173,7 +173,8 @@ internal sealed class PlayingCard : Form
             if (content != null) content.Dispose();
             content = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         }
-        using (var g = Graphics.FromImage(content)) DrawCard(g);
+        CardPalette colors = PaintContent(content);
+        using (var g = Graphics.FromImage(content)) DrawCard(g, colors);
         LyricsFrame.PresentLayer(Handle, ClientSize, 255, PaintCapsule, null, cardLayer);
     }
 
@@ -223,12 +224,8 @@ internal sealed class PlayingCard : Form
     {
         if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
         if (!artwork && outgoing != null && !artOnly && clock.ElapsedMilliseconds < fadeOutMs) return;
-        var frame = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
-        using (var g = Graphics.FromImage(frame))
-        {
-            g.Clear(BackColor);
-            previousPalette = PaintContent(g);
-        }
+        var frame = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        previousPalette = PaintContent(frame);
         if (outgoing != null) outgoing.Dispose();
         outgoing = frame;
         artOnly = artwork;
@@ -343,7 +340,8 @@ internal sealed class PlayingCard : Form
             Color left = Mix(baseTone, hue, strength);
             Color middle = Mix(baseTone, hue, strength * 0.74);
             Color right = Mix(baseTone, hue, strength * 0.48);
-            Surface = new ColorBlend { Positions = new[] { 0f, 0.46f, 1f }, Colors = new[] { left, middle, right } };
+            Surface = new ColorBlend { Positions = new[] { 0f, 0.46f, 1f }, Colors = new[] {
+                Color.FromArgb(SurfaceAlpha, left), Color.FromArgb(SurfaceAlpha, middle), Color.FromArgb(SurfaceAlpha, right) } };
             Ink = light ? Color.FromArgb(19, 26, 36) : Color.White;
             Secondary = Mix(Ink, middle, light ? 0.18 : 0.20);
             Accent = Mix(hue, light ? Color.Black : Color.White, light ? 0.59 : 0.68);
@@ -706,33 +704,73 @@ internal sealed class PlayingCard : Form
         g.FillRectangle(brush, center + 6 * direction - 1, 31, 2, 14);
     }
 
-    private CardPalette PaintContent(Graphics g)
+    private const int SurfaceAlpha = 230;
+
+    private CardPalette PaintContent(Bitmap frame)
     {
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        if (outgoing == null) { DrawContent(g); return palette; }
         long ms = clock.ElapsedMilliseconds;
-        bool leaving = ms < fadeOutMs;
+        bool leaving = outgoing != null && ms < fadeOutMs;
+        using (var g = Graphics.FromImage(frame))
+        {
+            g.CompositingMode = CompositingMode.SourceCopy;
+            if (leaving) g.Clear(Color.FromArgb(SurfaceAlpha, BackColor));
+            else DrawContent(g);
+        }
+        if (outgoing == null) return palette;
         float p = leaving ? (float)ms / fadeOutMs : Math.Min(1f, (float)(ms - fadeOutMs) / fadeInMs);
         p = p * p * (3 - 2 * p);
-        if (leaving) g.DrawImage(outgoing, ClientRectangle);
-        else DrawContent(g);
-        if (artOnly)
+        if (outgoing.Size != frame.Size)
         {
-            using (var opacity = new System.Drawing.Imaging.ImageAttributes())
+            var resized = new Bitmap(frame.Width, frame.Height, frame.PixelFormat);
+            using (var g = Graphics.FromImage(resized))
+            using (var wrap = new System.Drawing.Imaging.ImageAttributes())
             {
-                opacity.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = 1 - p });
-                g.DrawImage(outgoing, ClientRectangle, 0, 0, outgoing.Width, outgoing.Height, GraphicsUnit.Pixel, opacity);
+                wrap.SetWrapMode(WrapMode.TileFlipXY);
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImage(outgoing, ClientRectangle, 0, 0, outgoing.Width, outgoing.Height, GraphicsUnit.Pixel, wrap);
             }
+            outgoing.Dispose();
+            outgoing = resized;
         }
-        else
-        {
-            using (var veil = new SolidBrush(Color.FromArgb((int)(255 * (leaving ? p : 1 - p)), BackColor)))
-                g.FillRectangle(veil, ClientRectangle);
-        }
+        // Interpolate premultiplied channels (including alpha) instead of stacking two translucent surfaces.
+        BlendFrame(frame, leaving || artOnly ? outgoing : null, (int)Math.Round(256 * (1 - p)));
         if (artOnly) return p < 0.5f ? previousPalette : palette;
         if (leaving) return p < 0.5f ? previousPalette : CardPalette.Neutral;
         return p < 0.5f ? CardPalette.Neutral : palette;
     }
+
+    private unsafe void BlendFrame(Bitmap frame, Bitmap before, int weight)
+    {
+        if (weight == 0) return;
+        var bits = frame.LockBits(ClientRectangle, System.Drawing.Imaging.ImageLockMode.ReadWrite, frame.PixelFormat);
+        System.Drawing.Imaging.BitmapData old = null;
+        try
+        {
+            if (before != null)
+                old = before.LockBits(ClientRectangle, System.Drawing.Imaging.ImageLockMode.ReadOnly, before.PixelFormat);
+            byte* neutral = stackalloc byte[4];
+            neutral[0] = (byte)((BackColor.B * SurfaceAlpha + 127) / 255);
+            neutral[1] = (byte)((BackColor.G * SurfaceAlpha + 127) / 255);
+            neutral[2] = (byte)((BackColor.R * SurfaceAlpha + 127) / 255);
+            neutral[3] = SurfaceAlpha;
+            for (int y = 0; y < bits.Height; y++)
+            {
+                byte* dst = (byte*)bits.Scan0 + y * bits.Stride;
+                byte* src = old == null ? null : (byte*)old.Scan0 + y * old.Stride;
+                for (int x = 0; x < bits.Width * 4; x++)
+                {
+                    int a = src == null ? neutral[x & 3] : src[x];
+                    dst[x] = (byte)((a * weight + dst[x] * (256 - weight) + 128) >> 8);
+                }
+            }
+        }
+        finally
+        {
+            if (old != null) before.UnlockBits(old);
+            frame.UnlockBits(bits);
+        }
+    }
+
 
     private void DrawContent(Graphics g)
     {
@@ -743,6 +781,7 @@ internal sealed class PlayingCard : Form
             // Overwrite the entire reusable frame so animation cannot accumulate edge alpha.
             g.SmoothingMode = SmoothingMode.None;
             g.FillRectangle(background, ClientRectangle);
+            g.CompositingMode = CompositingMode.SourceOver;
             g.SmoothingMode = SmoothingMode.AntiAlias;
         }
         int d = Height - (int)(16 * s);
@@ -767,9 +806,9 @@ internal sealed class PlayingCard : Form
 
     }
 
-    private void DrawCard(Graphics g)
+    private void DrawCard(Graphics g, CardPalette colors)
     {
-        CardPalette colors = PaintContent(g);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
         float s = Height / 76f;
         g.ScaleTransform(Width / 440f, s);
         if (track != null && hover >= 1 && hover <= 4)
