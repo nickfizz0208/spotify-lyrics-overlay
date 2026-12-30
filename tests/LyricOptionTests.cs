@@ -556,8 +556,56 @@ internal static partial class OverlayUpdateTests
         Assert(SyncedLyrics.Refine(joined, split) == joined, "do not borrow unrelated timings");
     }
 
+    private static async Task CheckCardSave()
+    {
+        const string id = "1234567890123456789012";
+        var track = new SyncedLyrics.Track { Player = SyncedLyrics.SpotifyPlayer, Title = "Sample", Artist = "Test",
+            Album = "Demo", Duration = 180, Anchor = 15 };
+        var item = new Dictionary<string,object> {
+            { "type", "track" }, { "duration_ms", 180000 }, { "name", track.Title }, { "id", id },
+            { "uri", "spotify:track:" + id }, { "album", new Dictionary<string,object> { { "name", track.Album } } },
+            { "artists", new object[] { new Dictionary<string,object> { { "name", track.Artist } } } } };
+        var response = new Dictionary<string,object> { { "item", item }, { "progress_ms", 15000 } };
+        var token = new Dictionary<string,object> { { "scope", "user-read-currently-playing" },
+            { "access_token", "fixture" }, { "expires_in", 3600 } };
+        int reads = 0, writes = 0;
+        Func<string,string,bool,object> request = (url, bearer, put) =>
+        {
+            if (bearer != "fixture") throw new InvalidDataException();
+            if (!put) { reads++; return response; }
+            if (url != "https://api.spotify.com/v1/me/library?uris=spotify%3Atrack%3A" + id) throw new InvalidDataException();
+            writes++;
+            return null;
+        };
+        try
+        {
+            try { SyncedLyrics.SpotifyQueueApi.AcceptLibraryToken(token); }
+            catch (InvalidDataException) { }
+            Assert(!await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => true, request) && reads == 0,
+                "missing modify consent makes no request");
+            token["scope"] += " user-library-modify";
+            SyncedLyrics.SpotifyQueueApi.AcceptLibraryToken(token);
+            track.Player = SyncedLyrics.BrowserPlayer;
+            Assert(!await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => true, request) && reads == 0,
+                "other players cannot save to Spotify");
+            track.Player = SyncedLyrics.SpotifyPlayer;
+            Assert(!await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => reads == 0, request) && writes == 0,
+                "skip while resolving prevents save");
+            item["id"] = "other";
+            Assert(!await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => true, request) && writes == 0, "reject invalid ID");
+            item["id"] = id;
+            track.Album = "Alternate";
+            Assert(!await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => true, request) && writes == 0, "reject different album");
+            track.Album = "Demo";
+            Assert(await SyncedLyrics.SpotifyQueueApi.SaveCurrent(track, () => true, request) && writes == 1,
+                "one explicit PUT for the verified current URI");
+        }
+        finally { SyncedLyrics.SpotifyQueueApi.ForgetLibrary(); }
+    }
+
     private static async Task CheckLanguageBatches()
     {
+        await CheckCardSave();
         var before = Sample("Before", 10, DateTimeOffset.UtcNow);
         var queued = Sample("Queued", 0, DateTimeOffset.UtcNow);
         var replacement = Sample("Replacement", 0, DateTimeOffset.UtcNow);

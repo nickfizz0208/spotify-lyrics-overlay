@@ -589,6 +589,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private Card LockCard()
     {
         var card = new Card();
+        card.AddRow(new Row("目前播放小卡", "拖曳小卡可移動位置，按愛心可授權 Spotify 收藏歌曲",
+            new ToggleSwitch(overlay.CardEnabled, overlay.SetCardEnabled)));
         card.AddRow(new Row("遊戲模式", "暫停滑鼠編輯，鍵盤和托盤仍可調整位置",
             new ToggleSwitch(overlay.Shortcuts.ManualGameMode, on =>
             {
@@ -615,13 +617,19 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             ShowCategory(2);
             return;
         }
-        using (var form = new Form { Text = "連結 Spotify", ClientSize = new Size(470, 172),
+        AuthorizeSpotify(this, false);
+        if (!IsDisposed) ShowCategory(2);
+    }
+
+    internal static void AuthorizeSpotify(Form owner, bool library)
+    {
+        using (var form = new Form { Text = library ? "授權 Spotify 收藏" : "連結 Spotify", ClientSize = new Size(470, 172),
             FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
             MaximizeBox = false, MinimizeBox = false })
         using (var cancel = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(4)))
         {
             var hint = new Label { Left = 16, Top = 14, Width = 440, Height = 58,
-                Text = "輸入 Spotify 開發者應用程式的 Client ID，請勿輸入密鑰。\r\n請先登記 http://127.0.0.1:43819/callback" };
+                Text = (library ? "允許讀取目前播放與寫入收藏，本次授權只留在記憶體。請輸入 Client ID。" : "輸入 Spotify 開發者應用程式的 Client ID，請勿輸入密鑰。") + "\r\n請先登記 http://127.0.0.1:43819/callback" };
             var id = new TextBox { Left = 16, Top = 78, Width = 432 };
             var submit = new Button { Text = "開啟授權頁", Left = 300, Top = 122, Width = 148, Height = 32 };
             form.Controls.AddRange(new Control[] { hint, id, submit });
@@ -631,7 +639,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 submit.Enabled = false;
                 try
                 {
-                    await SyncedLyrics.SpotifyQueueApi.Connect(id.Text.Trim(), cancel.Token);
+                    await SyncedLyrics.SpotifyQueueApi.Connect(id.Text.Trim(), cancel.Token, library);
                     if (!form.IsDisposed) form.Close();
                 }
                 catch (Exception)
@@ -640,9 +648,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                     hint.Text = "連結未完成。請確認 Client ID 和返回網址後，關閉此視窗再重試。";
                 }
             };
-            form.ShowDialog(this);
+            form.ShowDialog(owner);
         }
-        if (!IsDisposed) ShowCategory(2);
     }
 
     internal void ShowCategory(int index)
@@ -751,7 +758,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             (Hints.ContainsKey(item.Text) && Hints[item.Text].IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
-        bool lockResult = "鎖定字幕編輯".Contains(query) || "自動遊戲模式".Contains(query);
+        bool lockResult = "目前播放小卡".Contains(query) || "鎖定字幕編輯".Contains(query) || "自動遊戲模式".Contains(query);
         bool themeResult = MotionLabels.Any(x => x.Contains(query)) || SpacingLabels.Any(x => x.Contains(query)) || DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
         bool shortcutResult = "快捷鍵".Contains(query);
         var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !themeResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
