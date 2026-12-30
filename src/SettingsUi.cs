@@ -589,7 +589,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private Card LockCard()
     {
         var card = new Card();
-        card.AddRow(new Row("目前播放小卡", "拖曳小卡可移動位置，按 ＋ 可授權 Spotify 收藏歌曲",
+        card.AddRow(new Row("目前播放小卡", "拖曳小卡可移動位置，按愛心可授權 Spotify 收藏歌曲",
             new ToggleSwitch(overlay.CardEnabled, overlay.SetCardEnabled)));
         card.AddRow(new Row("遊戲模式", "暫停滑鼠編輯，鍵盤和托盤仍可調整位置",
             new ToggleSwitch(overlay.Shortcuts.ManualGameMode, on =>

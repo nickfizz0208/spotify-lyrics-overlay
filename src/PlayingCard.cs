@@ -107,7 +107,7 @@ internal sealed class PlayingCard : Form
         var area = (position.HasValue ? Screen.FromPoint(position.Value) : Screen.PrimaryScreen).WorkingArea;
         Location = position ?? area.Location;
         using (var graphics = CreateGraphics())
-            ClientSize = new Size((int)(372 * graphics.DpiX / 96), (int)(76 * graphics.DpiY / 96));
+            ClientSize = new Size((int)(440 * graphics.DpiX / 96), (int)(76 * graphics.DpiY / 96));
         int margin = Height / 4;
         Location = Overlay.ClampLocation(position ?? new Point(area.Left + margin, area.Bottom - Height - margin), Size, area);
         Shape();
@@ -132,7 +132,7 @@ internal sealed class PlayingCard : Form
             if (m.Msg == 0x02e0)
             {
                 int dpi = m.WParam.ToInt32() & 0xffff;
-                ClientSize = new Size(372 * dpi / 96, 76 * dpi / 96);
+                ClientSize = new Size(440 * dpi / 96, 76 * dpi / 96);
             }
             Shape();
             Location = Overlay.ClampLocation(Location, Size, Screen.FromControl(this).WorkingArea);
@@ -183,7 +183,15 @@ internal sealed class PlayingCard : Form
     }
 
     private bool Eligible { get { return track != null && track.Player == SyncedLyrics.SpotifyPlayer && track.Length > 0; } }
-    private int Part(int x) { return x >= Width - Height * 3 / 4 ? 2 : x >= Width - Height * 5 / 4 ? 1 : 0; }
+    private static readonly int[] Commands = { SyncedLyrics.PreviousTrack, SyncedLyrics.TogglePlayback, SyncedLyrics.NextTrack };
+    private static readonly string[] Hints = { "上一首", "播放或暫停", "下一首" };
+
+    // Hit testing and painting use the same logical coordinates at every DPI.
+    private int Part(int x)
+    {
+        int logical = x * 76 / Height;
+        return logical < 276 ? 0 : logical < 312 ? 1 : logical < 348 ? 2 : logical < 384 ? 3 : 4;
+    }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
@@ -212,9 +220,9 @@ internal sealed class PlayingCard : Form
         if (part == hover) return;
         hover = part;
         Cursor = part == 0 ? Cursors.SizeAll : Cursors.Hand;
-        tip.SetToolTip(this, part == 2 ? (!Eligible ? "僅支援可確認的 Spotify 歌曲" :
+        tip.SetToolTip(this, part == 4 ? (!Eligible ? "僅支援可確認的 Spotify 歌曲" :
             saved ? "已加入喜愛的歌曲" : Api.CanSave ? "加入喜愛的歌曲" : "授權 Spotify 收藏") :
-            part == 1 ? "播放或暫停" : track == null ? "拖曳移動小卡" : track.Title + " — " + track.Artist);
+            part > 0 ? Hints[part - 1] : track == null ? "拖曳移動小卡" : track.Title + " — " + track.Artist);
     }
 
     protected override async void OnMouseUp(MouseEventArgs e)
@@ -223,7 +231,12 @@ internal sealed class PlayingCard : Form
         Capture = false;
         if (pressed == 0) { moved(Location); return; }
         if (pressed != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
-        if (pressed == 1) { await source.SendCommand(SyncedLyrics.TogglePlayback); return; }
+        if (pressed >= 1 && pressed <= Commands.Length)
+        {
+            await source.SendCommand(Commands[pressed - 1]);
+            return;
+        }
+        if (pressed != 4) return;
         if (!Eligible || saving || saved) return;
         int version = generation;
         saving = true;
@@ -235,7 +248,7 @@ internal sealed class PlayingCard : Form
             {
                 SettingsWindow.AuthorizeSpotify(this, true);
                 if (IsDisposed) { Api.ForgetLibrary(); return; }
-                if (version == generation) status = Api.CanSave ? "已授權，再按 ＋ 收藏" : "尚未授權";
+                if (version == generation) status = Api.CanSave ? "已授權，再按愛心收藏" : "尚未授權";
                 return;
             }
             bool ok = await Api.SaveCurrent(track, () => !IsDisposed && Visible && generation == version && Same(track, source.CardTrack));
@@ -257,6 +270,13 @@ internal sealed class PlayingCard : Form
             saving = false;
             if (!IsDisposed) { hover = -1; tip.SetToolTip(this, null); Invalidate(); }
         }
+    }
+
+    private static void DrawSkip(Graphics g, Brush brush, int center, int direction)
+    {
+        g.FillPolygon(brush, new Point[] { new Point(center - 6 * direction, 31),
+            new Point(center - 6 * direction, 45), new Point(center + 4 * direction, 38) });
+        g.FillRectangle(brush, center + 6 * direction - 1, 31, 2, 14);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -282,24 +302,30 @@ internal sealed class PlayingCard : Form
         Label(g, track == null ? "等待播放" : track.Title, 80, 12, 193, 27, 16, Color.White, false);
         Label(g, status ?? (track == null ? "拖曳移動小卡" : track.Artist), 81, 39, 192, 23, 13,
             status == null ? Color.FromArgb(195, 201, 212) : Accent, false);
+
         g.ScaleTransform(s, s);
+        Brush controls = track == null ? Brushes.Gray : Brushes.White;
+        DrawSkip(g, controls, 294, -1);
+        DrawSkip(g, controls, 366, 1);
         if (track != null && track.Playing)
         {
-            g.FillRectangle(Brushes.White, 289, 30, 4, 16);
-            g.FillRectangle(Brushes.White, 297, 30, 4, 16);
+            g.FillRectangle(controls, 324, 30, 4, 16);
+            g.FillRectangle(controls, 332, 30, 4, 16);
         }
-        else g.FillPolygon(track == null ? Brushes.Gray : Brushes.White,
-            new Point[] { new Point(290, 29), new Point(290, 47), new Point(304, 38) });
-        using (var pen = new Pen(Eligible ? Accent : Color.Gray, 2))
+        else g.FillPolygon(controls, new Point[] { new Point(325, 29), new Point(325, 47), new Point(339, 38) });
+        using (var pen = new Pen(Eligible && !saving ? Accent : Color.Gray, 2))
+        using (var heart = new GraphicsPath())
         {
+            heart.AddBezier(406, 33, 400, 25, 389, 34, 398, 42);
+            heart.AddLine(398, 42, 406, 49);
+            heart.AddLine(406, 49, 414, 42);
+            heart.AddBezier(414, 42, 423, 34, 412, 25, 406, 33);
+            heart.CloseFigure();
+            pen.LineJoin = LineJoin.Round;
+            if (saved)
+                using (var fill = pen.Brush) g.FillPath(fill, heart);
+            g.DrawPath(pen, heart);
             pen.StartCap = pen.EndCap = LineCap.Round;
-            g.DrawEllipse(pen, 321, 24, 28, 28);
-            if (saved) g.DrawLines(pen, new Point[] { new Point(328, 38), new Point(333, 43), new Point(342, 33) });
-            else
-            {
-                g.DrawLine(pen, 329, 38, 341, 38);
-                if (!saving) g.DrawLine(pen, 335, 32, 335, 44);
-            }
             g.ResetTransform();
             pen.Color = Color.FromArgb(66, 69, 77);
             pen.Width = 2 * s;
