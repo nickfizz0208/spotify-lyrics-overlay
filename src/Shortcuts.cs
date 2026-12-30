@@ -156,8 +156,30 @@ internal sealed class ShortcutMap
         return string.Join("、", failed);
     }
 
+    // Windows releases keyboard registrations with their HWND. Mouse editing has a separate lifetime.
+    private bool needsKeyboardRestore;
+
+    internal void WindowDestroyed()
+    {
+        if (!started) return;
+        Array.Clear(ids, 0, ids.Length);
+        needsKeyboardRestore = true;
+    }
+
+    internal string RestoreKeyboard()
+    {
+        if (!started || !needsKeyboardRestore) return "";
+        needsKeyboardRestore = false;
+        var failed = new List<string>();
+        for (int i = 1; i <= Game; i++)
+            if (bindings[i] != 0 && !Mouse(bindings[i]) && !Suspended(i, bindings[i]) &&
+                !Activate(i, bindings[i])) failed.Add(Titles[i]);
+        return string.Join("、", failed);
+    }
+
     internal void Stop()
     {
+        needsKeyboardRestore = false;
         for (int i = 1; i <= Game; i++) Release(i);
         started = false;
     }
