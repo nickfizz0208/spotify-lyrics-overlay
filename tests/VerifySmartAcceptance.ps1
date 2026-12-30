@@ -43,7 +43,9 @@ foreach ($mode in 'settings','restart','comparison','default','smart') {
     if ($LASTEXITCODE) { throw "Failed acceptance mode $mode" }
     if ($mode -in 'settings','restart') {
         $current = @(Get-SettingsSnapshot)
-        if (Compare-Object $baseline $current) { throw 'A v1.11.0 preference changed.' }
+        # The settings pass explicitly enables this new switch before restart.
+        $expected = $baseline + 'DimOnHover|DWord|1'
+        if (Compare-Object $expected $current -CaseSensitive) { throw 'A v1.11.0 preference changed.' }
         if ($null -ne [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$run",'SpotifyLyricsOverlay',$null)) {
             throw 'Startup should remain disabled.'
         }
