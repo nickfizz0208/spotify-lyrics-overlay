@@ -101,7 +101,7 @@ internal sealed partial class Overlay
 
     private bool CurrentCenter { get { return Styled ? activeProfile[23] == 1 : syncedLyrics.Centered; } }
     private Rectangle home;
-    private IntPtr previousWindow;
+    private int previousPid;
     private long nextProfile;
     private int pressure;
     private readonly GameLoad gameLoad = new GameLoad();
@@ -158,6 +158,7 @@ internal sealed partial class Overlay
         {
             if (picker.ShowDialog(owner) != DialogResult.OK) return;
             string name = Path.GetFileNameWithoutExtension(picker.FileName);
+            previousPid = 0;
             ApplyProfile(null);
             int font = 0;
             if (!remove)
@@ -211,21 +212,55 @@ internal sealed partial class Overlay
         shownDots = -1;
     }
 
+    internal bool SetAutoGameMode(bool enabled)
+    {
+        Shortcuts.AutoGameMode = enabled;
+        previousPid = 0;
+        nextProfile = 0;
+        if (!enabled) UpdateGameInput(null, false);
+        else CheckProfile();
+        SaveShortcuts();
+        return enabled;
+    }
+
+    private void UpdateGameInput(string name, bool configured)
+    {
+        bool before = Shortcuts.GameMode;
+        if (!Shortcuts.UpdateForeground(name, configured))
+            Hint("遊戲模式已關閉", "無法恢復滑鼠編輯，請重新指定快捷鍵。");
+        if (before == Shortcuts.GameMode) return;
+        mousePressed = false;
+        editGeneration++;
+        RefreshEditCommands();
+    }
+
     private void CheckProfile()
     {
-        if (profiles.Count == 0 || Stopwatch.GetTimestamp() < nextProfile) return;
-        nextProfile = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 2;
-        IntPtr window = GetForegroundWindow();
-        if (window == previousWindow) return;
-        int pid;
+        if ((!Shortcuts.AutoGameMode && profiles.Count == 0) || Stopwatch.GetTimestamp() < nextProfile) return;
+        nextProfile = Stopwatch.GetTimestamp() + Stopwatch.Frequency / (Shortcuts.AutoGameMode ? 5 : 2);
+        string name;
+        if (!ReadGameWindow(GetForegroundWindow(), ref previousPid, out name)) return;
         int[] values = null;
-        try
-        {
-            if (GetWindowThreadProcessId(window, out pid) != 0)
-                using (var process = Process.GetProcessById(pid)) profiles.TryGetValue(process.ProcessName, out values);
-        }
-        catch (Exception) { window = IntPtr.Zero; }
-        previousWindow = window;
+        if (name != null) profiles.TryGetValue(name, out values);
+        UpdateGameInput(name, values != null);
         ApplyProfile(values);
+    }
+
+    internal static bool ReadGameWindow(IntPtr window, ref int previousPid, out string name)
+    {
+        int pid;
+        name = null;
+        if (GetWindowThreadProcessId(window, out pid) != 0)
+        {
+            if (pid == previousPid && pid != 0) return false;
+            try
+            {
+                using (var process = Process.GetProcessById(pid)) name = process.ProcessName;
+            }
+            catch (Exception) { pid = 0; name = null; }
+        }
+        else pid = 0;
+        previousPid = pid;
+        return true;
     }
 }

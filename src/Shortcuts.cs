@@ -25,7 +25,19 @@ internal sealed class ShortcutMap
     private bool hooked, started;
     internal bool Locked { get; private set; }
     internal int this[int action] { get { return bindings[action]; } }
-    internal bool GameMode { get; private set; }
+    internal bool ManualGameMode { get; private set; }
+    internal bool AutoGameMode { get; set; }
+    internal bool ForegroundGame { get; private set; }
+    internal bool GameMode { get { return ManualGameMode || ForegroundGame; } }
+
+    internal bool UpdateForeground(string processName, bool configured)
+    {
+        bool enabled = AutoGameMode && !string.IsNullOrEmpty(processName) &&
+            (configured || string.Equals(processName, "NBA2K27", StringComparison.OrdinalIgnoreCase));
+        bool before = GameMode;
+        ForegroundGame = enabled;
+        return before == GameMode || !Mouse(bindings[Edit]) || RefreshEdit();
+    }
     private bool Suspended(int action, int value)
     {
         return action == Edit && (Locked || (GameMode && Mouse(value)));
@@ -111,7 +123,9 @@ internal sealed class ShortcutMap
 
     internal void Load(RegistryKey root)
     {
-        GameMode = object.Equals(root.GetValue("GameMode"), 1);
+        ForegroundGame = false;
+        AutoGameMode = object.Equals(root.GetValue("AutoGameMode"), 1);
+        ManualGameMode = object.Equals(root.GetValue("GameMode"), 1);
         Locked = object.Equals(root.GetValue("EditLocked"), 1);
         using (var key = root.OpenSubKey("Shortcuts"))
         {
@@ -126,7 +140,8 @@ internal sealed class ShortcutMap
 
     internal void Save(RegistryKey root)
     {
-        root.SetValue("GameMode", GameMode ? 1 : 0);
+        root.SetValue("AutoGameMode", AutoGameMode ? 1 : 0);
+        root.SetValue("GameMode", ManualGameMode ? 1 : 0);
         root.SetValue("EditLocked", Locked ? 1 : 0);
         using (var key = root.CreateSubKey("Shortcuts"))
             for (int i = 1; i <= Game; i++) key.SetValue(Names[i], bindings[i]);
@@ -194,7 +209,7 @@ internal sealed class ShortcutMap
 
     internal bool SetGameMode(bool enabled)
     {
-        GameMode = enabled;
+        ManualGameMode = enabled;
         return !Mouse(bindings[Edit]) || RefreshEdit();
     }
 
