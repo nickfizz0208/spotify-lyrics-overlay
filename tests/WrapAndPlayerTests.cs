@@ -624,6 +624,12 @@ internal static partial class OverlayUpdateTests
         Assert(back != null && back.Count == 2 && back[0].Text == "Hello world" && back[0].Chinese == "你好世界" &&
             back[0].Source == SyncedLyrics.Kugou && back[0].Words.Length == 2 && back[0].Words[1].Until == 11 &&
             back[0].Words[1].Start == 1.5 && chosen == 2, "saved lyrics keep text, translation, word timing and the chosen version");
+        var segmentTrack = Sample("Two segment timing", 1, now, 120);
+        var adjusted = SyncedLyrics.Parse("[00:03]one\n[01:30]two");
+        foreach (var line in adjusted) { line.Source = SyncedLyrics.NetEase; line.RatePivot = 60; line.RateChange = .008; }
+        store.WriteStored(segmentTrack, adjusted, 0);
+        var reread = store.ReadStored(segmentTrack, out chosen);
+        Assert(reread != null && Math.Abs(store.Calibrated(90, reread)-90.24) < .001, "disk restores second segment clock");
         var duplicateTrack = Sample("Duplicate", 1, now, 120);
         store.WriteStored(duplicateTrack, new List<SyncedLyrics.Line> { lines[0], lines[0], lines[1] }, 0);
         Assert(store.ReadStored(duplicateTrack, out chosen).Count == 2, "collapse exact cache duplicates without removing a refrain");

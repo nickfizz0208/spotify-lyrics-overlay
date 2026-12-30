@@ -152,7 +152,7 @@ internal static class UpdateWorker
                 using (var gate = new Mutex(false, UpdateMutex))
                 {
                     bool entered;
-                    try { entered = gate.WaitOne(TimeSpan.FromSeconds(55)); }
+                    try { entered = gate.WaitOne(TimeSpan.FromSeconds(160)); }
                     catch (AbandonedMutexException) { entered = true; }
                     if (!entered) return;
                     gate.ReleaseMutex();
@@ -329,8 +329,12 @@ internal static class UpdateWorker
                     keepBackup = File.Exists(Path.Combine(stage, BackupName));
                     if (!keepBackup)
                     {
-                        try { using (launch(target, "--update-failed " + args[1])) { } }
-                        catch (Exception) { }
+                        try { StartRestored(target, args[1], launch); }
+                        catch (Exception restartError)
+                        {
+                            RecordFailure(stage, restartError);
+                            if (launch == (Func<string, string, Process>)Start) SaveDiagnostic(restartError);
+                        }
                     }
                 }
                 return 1;
@@ -339,6 +343,30 @@ internal static class UpdateWorker
             {
                 if (!keepBackup) MarkComplete(stage);
                 gate.ReleaseMutex();
+            }
+        }
+    }
+
+    // Antivirus and the just-exited image can briefly hold an NTFS file lock.
+    // Never retry after a process has actually started or a security prompt was declined.
+    internal static bool RetryFileLock(int code, int attempt)
+    {
+        return attempt < 8 && (code == 32 || code == 33 || code == 1224);
+    }
+
+    private static void StartRestored(string target, string id, Func<string,string,Process> launch)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using (launch(target, "--update-failed " + id)) { }
+                return;
+            }
+            catch (System.ComponentModel.Win32Exception error)
+            {
+                if (!RetryFileLock(error.NativeErrorCode, attempt)) throw;
+                Thread.Sleep(250);
             }
         }
     }
@@ -370,9 +398,13 @@ internal static class UpdateWorker
                 // the rejected candidate's Windows download mark into it.
                 if (Environment.OSVersion.Platform == PlatformID.Win32NT)
                 {
-                    if (!MoveFileEx(backup, target, 0x1 | 0x8))
-                        throw new IOException("無法回復舊程式，已保留備份。",
-                            new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()));
+                    for (int attempt = 0; !MoveFileEx(backup, target, 0x1 | 0x8); attempt++)
+                    {
+                        int code = Marshal.GetLastWin32Error();
+                        if (!RetryFileLock(code, attempt)) throw new IOException("無法回復舊程式，已保留備份。",
+                            new System.ComponentModel.Win32Exception(code));
+                        Thread.Sleep(250);
+                    }
                 }
                 else if (File.Exists(target)) File.Replace(backup, target, null);
                 else File.Move(backup, target);
