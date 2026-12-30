@@ -107,18 +107,35 @@ internal sealed class PlayingCard : Form
     private int cardDpi = 96, percent;
     private Point preferred;
 
+    // Only an unplaced card avoids the taskbar. A saved point belongs to the full monitor.
+    private bool placed;
+
+    private static Size CardSize(int dpi, int value, Rectangle bounds)
+    {
+        double scale = Math.Min(dpi * value / 9600.0, Math.Min(bounds.Width / 440.0, bounds.Height / 76.0));
+        return new Size((int)Math.Round(440 * scale), (int)Math.Round(76 * scale));
+    }
+
     internal void ResizeCard(int value)
     {
         ClearHover();
         SetTimeX(-1);
         percent = value;
-        double scale = cardDpi * value / 9600.0;
-        var size = new Size((int)Math.Round(440 * scale), (int)Math.Round(76 * scale));
+        var screen = Screen.FromPoint(dragging ? Cursor.Position : preferred);
+        var area = placed || dragging ? screen.Bounds : screen.WorkingArea;
+        FitCard(area);
+        Location = Overlay.ClampLocation(dragging ? Location : preferred, Size, area);
+        Invalidate();
+    }
+
+    private void FitCard(Rectangle area)
+    {
+        Size size = CardSize(cardDpi, percent, area);
+        if (ClientSize == size) return;
+        if (dragging && Width > 0 && Height > 0)
+            grab = new Point(grab.X * size.Width / Width, grab.Y * size.Height / Height);
         progress = (int)(progressFraction * (size.Width - size.Height));
         ClientSize = size;
-        if (Visible && !dragging)
-            Location = Overlay.ClampLocation(preferred, Size, Screen.FromPoint(preferred).WorkingArea);
-        Invalidate();
     }
 
     internal PlayingCard(SyncedLyrics lyrics, Point? position, Action<Point> remember, int scale = 100)
@@ -132,11 +149,13 @@ internal sealed class PlayingCard : Form
         StartPosition = FormStartPosition.Manual;
         SetStyle(ControlStyles.Opaque, true);
         BackColor = Color.FromArgb(25, 27, 33);
-        var area = (position.HasValue ? Screen.FromPoint(position.Value) : Screen.PrimaryScreen).WorkingArea;
-        Location = position ?? area.Location;
+        placed = position.HasValue;
+        var area = placed ? Screen.FromPoint(position.Value).Bounds : Screen.PrimaryScreen.WorkingArea;
+        preferred = position ?? area.Location;
+        Location = area.Location;
         using (var graphics = CreateGraphics())
             cardDpi = (int)Math.Round(graphics.DpiX);
-        ResizeCard(scale);
+        FitCard(area);
         int margin = Height / 4;
         preferred = position ?? new Point(area.Left + margin, area.Bottom - Height - margin);
         Location = Overlay.ClampLocation(preferred, Size, area);
@@ -180,14 +199,9 @@ internal sealed class PlayingCard : Form
         {
             if (m.Msg == 0x02e0)
             {
-                int dpi = m.WParam.ToInt32() & 0xffff;
-                if (dragging) grab = new Point(grab.X * dpi / cardDpi, grab.Y * dpi / cardDpi);
-                else preferred = Location;
-                cardDpi = dpi;
-                ResizeCard(percent);
+                cardDpi = m.WParam.ToInt32() & 0xffff;
             }
-            Invalidate();
-            Location = Overlay.ClampLocation(Location, Size, Screen.FromControl(this).WorkingArea);
+            ResizeCard(percent);
         }
         if (m.Msg == 0x21) m.Result = (IntPtr)3; // MA_NOACTIVATE
     }
@@ -564,8 +578,10 @@ internal sealed class PlayingCard : Form
         if (scrubbing != null) { Preview(e.X); return; }
         if (dragging)
         {
-            Point p = Cursor.Position;
-            Location = Overlay.ClampLocation(new Point(p.X - grab.X, p.Y - grab.Y), Size, Screen.FromPoint(p).WorkingArea);
+            Point p = PointToScreen(e.Location);
+            var area = Screen.FromPoint(p).Bounds;
+            FitCard(area);
+            Location = Overlay.ClampLocation(new Point(p.X - grab.X, p.Y - grab.Y), Size, area);
             return;
         }
         if (!ClientRectangle.Contains(e.Location)) { ClearHover(); SetTimeX(-1); return; }
@@ -611,7 +627,7 @@ internal sealed class PlayingCard : Form
             return;
         }
         Capture = false;
-        if (pressed == 0) { preferred = Location; moved(Location); return; }
+        if (pressed == 0) { placed = true; preferred = Location; moved(Location); return; }
         if (OnBar(e.Location) || pressed != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
         if (pressed >= 1 && pressed <= Commands.Length)
         {
