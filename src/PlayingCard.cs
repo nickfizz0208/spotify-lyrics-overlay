@@ -11,6 +11,16 @@ internal sealed partial class Overlay
 {
     private PlayingCard playingCard;
     private Point? cardPosition;
+    internal int CardScale = 100;
+
+    internal void SetCardScale(int percent)
+    {
+        if (CardScale == percent) return;
+        CardScale = percent;
+        if (playingCard != null && !playingCard.IsDisposed) playingCard.ResizeCard(percent);
+        SaveCard();
+    }
+
     internal bool CardEnabled { get { return syncedLyrics.WantArtwork; } }
 
     private void LoadCard()
@@ -20,6 +30,8 @@ internal sealed partial class Overlay
             using (var key = Registry.CurrentUser.OpenSubKey(SettingsKey + @"\PlayingCard"))
             {
                 if (key == null) return;
+                object scale = key.GetValue("Scale");
+                if (scale is int && (int)scale >= 70 && (int)scale <= 150) CardScale = (int)scale;
                 syncedLyrics.WantArtwork = object.Equals(key.GetValue("Enabled"), 1);
                 if (key.GetValue("X") is int && key.GetValue("Y") is int)
                     cardPosition = new Point((int)key.GetValue("X"), (int)key.GetValue("Y"));
@@ -35,6 +47,7 @@ internal sealed partial class Overlay
             using (var key = Registry.CurrentUser.CreateSubKey(SettingsKey + @"\PlayingCard"))
             {
                 key.SetValue("Enabled", CardEnabled ? 1 : 0);
+                key.SetValue("Scale", CardScale);
                 if (cardPosition.HasValue)
                 {
                     key.SetValue("X", cardPosition.Value.X);
@@ -62,7 +75,7 @@ internal sealed partial class Overlay
     private void RefreshCard()
     {
         if (playingCard == null || playingCard.IsDisposed)
-            playingCard = new PlayingCard(syncedLyrics, cardPosition, p => { cardPosition = p; SaveCard(); });
+            playingCard = new PlayingCard(syncedLyrics, cardPosition, p => { cardPosition = p; SaveCard(); }, CardScale);
         playingCard.UpdateTrack(syncedLyrics.CardTrack, Styled ? activeProfile[21] : syncedLyrics.Presentation[6]);
     }
 }
@@ -78,6 +91,7 @@ internal sealed class PlayingCard : Form
     private bool requested, saving, dragging;
     private volatile int generation;
     private int progress, pressed, hover = -1;
+    private double progressFraction;
     private Api.LibraryState library, pressedState;
     private DateTime checkAt = DateTime.MaxValue, nextRead, retryAfter;
     private Point grab;
@@ -90,8 +104,24 @@ internal sealed class PlayingCard : Form
         get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x00080000 | 0x80 | 0x08; return cp; }
     }
 
-    internal PlayingCard(SyncedLyrics lyrics, Point? position, Action<Point> remember)
+    private int cardDpi = 96, percent;
+    private Point preferred;
+
+    internal void ResizeCard(int value)
     {
+        percent = value;
+        double scale = cardDpi * value / 9600.0;
+        var size = new Size((int)Math.Round(440 * scale), (int)Math.Round(76 * scale));
+        progress = (int)(progressFraction * (size.Width - size.Height));
+        ClientSize = size;
+        if (Visible && !dragging)
+            Location = Overlay.ClampLocation(preferred, Size, Screen.FromPoint(preferred).WorkingArea);
+        Invalidate();
+    }
+
+    internal PlayingCard(SyncedLyrics lyrics, Point? position, Action<Point> remember, int scale = 100)
+    {
+        percent = scale;
         transition.Tick += AdvanceFade;
         source = lyrics;
         moved = remember;
@@ -103,9 +133,11 @@ internal sealed class PlayingCard : Form
         var area = (position.HasValue ? Screen.FromPoint(position.Value) : Screen.PrimaryScreen).WorkingArea;
         Location = position ?? area.Location;
         using (var graphics = CreateGraphics())
-            ClientSize = new Size((int)(440 * graphics.DpiX / 96), (int)(76 * graphics.DpiY / 96));
+            cardDpi = (int)Math.Round(graphics.DpiX);
+        ResizeCard(scale);
         int margin = Height / 4;
-        Location = Overlay.ClampLocation(position ?? new Point(area.Left + margin, area.Bottom - Height - margin), Size, area);
+        preferred = position ?? new Point(area.Left + margin, area.Bottom - Height - margin);
+        Location = Overlay.ClampLocation(preferred, Size, area);
     }
 
     private readonly LyricsFrame.Layer cardLayer = new LyricsFrame.Layer();
@@ -147,7 +179,10 @@ internal sealed class PlayingCard : Form
             if (m.Msg == 0x02e0)
             {
                 int dpi = m.WParam.ToInt32() & 0xffff;
-                ClientSize = new Size(440 * dpi / 96, 76 * dpi / 96);
+                if (dragging) grab = new Point(grab.X * dpi / cardDpi, grab.Y * dpi / cardDpi);
+                else preferred = Location;
+                cardDpi = dpi;
+                ResizeCard(percent);
             }
             Invalidate();
             Location = Overlay.ClampLocation(Location, Size, Screen.FromControl(this).WorkingArea);
@@ -233,8 +268,9 @@ internal sealed class PlayingCard : Form
         if (Eligible && !saving && Api.CanSave && DateTime.UtcNow >= checkAt &&
             DateTime.UtcNow >= nextRead && DateTime.UtcNow >= retryAfter) CheckHeart(null);
         if (track != null && !requested && track.Artwork != null) LoadCover(track.Artwork, generation, speed);
-        int value = track == null || track.Length <= 0 ? 0 :
-            (int)(Math.Max(0, Math.Min(1, track.PositionAt(DateTimeOffset.UtcNow) / track.Length)) * (Width - Height));
+        progressFraction = track == null || track.Length <= 0 ? 0 :
+            Math.Max(0, Math.Min(1, track.PositionAt(DateTimeOffset.UtcNow) / track.Length));
+        int value = (int)(progressFraction * (Width - Height));
         if (redraw || value != progress) { progress = value; Invalidate(); }
     }
 
@@ -340,7 +376,7 @@ internal sealed class PlayingCard : Form
     // Hit testing and painting use the same logical coordinates at every DPI.
     private int Part(int x)
     {
-        int logical = x * 76 / Height;
+        int logical = x * 440 / Width;
         return logical < 276 ? 0 : logical < 312 ? 1 : logical < 348 ? 2 : logical < 384 ? 3 : 4;
     }
 
@@ -383,7 +419,7 @@ internal sealed class PlayingCard : Form
     {
         if (e.Button != MouseButtons.Left) return;
         Capture = false;
-        if (pressed == 0) { moved(Location); return; }
+        if (pressed == 0) { preferred = Location; moved(Location); return; }
         if (pressed != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
         if (pressed >= 1 && pressed <= Commands.Length)
         {
@@ -525,7 +561,7 @@ internal sealed class PlayingCard : Form
     {
         CardPalette colors = PaintContent(g);
         float s = Height / 76f;
-        g.ScaleTransform(s, s);
+        g.ScaleTransform(Width / 440f, s);
         using (var controls = new SolidBrush(track == null ? colors.Secondary : colors.Ink))
         {
             DrawSkip(g, controls, 294, -1);

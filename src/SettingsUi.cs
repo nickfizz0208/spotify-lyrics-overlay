@@ -592,6 +592,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         var card = new Card();
         card.AddRow(new Row("目前播放小卡", "拖曳小卡可移動位置，按愛心可授權查詢、加入或取消收藏",
             new ToggleSwitch(overlay.CardEnabled, overlay.SetCardEnabled)));
+        card.AddRow(new Row("小卡大小", "70% 至 150%，預設 100%", new CardScaleSlider(overlay)));
         card.AddRow(new Row("遊戲模式", "暫停滑鼠編輯，鍵盤和托盤仍可調整位置",
             new ToggleSwitch(overlay.Shortcuts.ManualGameMode, on =>
             {
@@ -762,7 +763,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             (Hints.ContainsKey(item.Text) && Hints[item.Text].IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
-        bool lockResult = "目前播放小卡".Contains(query) || "滑鼠懸停時淡化".Contains(query) ||
+        bool lockResult = "小卡大小".Contains(query) || "目前播放小卡".Contains(query) || "滑鼠懸停時淡化".Contains(query) ||
             "鎖定字幕編輯".Contains(query) || "自動遊戲模式".Contains(query);
         bool themeResult = MotionLabels.Any(x => x.Contains(query)) || SpacingLabels.Any(x => x.Contains(query)) || DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
         bool shortcutResult = "快捷鍵".Contains(query);
@@ -1427,6 +1428,66 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             Cursor = Cursors.Hand;
         }
         protected static int TextWidth(string text, Font font) { return TextRenderer.MeasureText(text, font).Width; }
+    }
+
+    internal sealed class CardScaleSlider : Painted
+    {
+        private readonly Overlay owner;
+        internal CardScaleSlider(Overlay overlay)
+        {
+            owner = overlay;
+            AccessibleName = "小卡大小";
+            AccessibleRole = AccessibleRole.Slider;
+            TabStop = true;
+        }
+
+        private int LabelWidth { get { return TextWidth("150%", Font) + 8; } }
+        private int Span { get { return Math.Max(1, Width - LabelWidth - 18); } }
+        public override Size GetPreferredSize(Size proposed) { return new Size(190 + LabelWidth, 34); }
+        private void Set(int value)
+        {
+            owner.SetCardScale(Math.Max(70, Math.Min(150, value)));
+            Invalidate();
+        }
+        private void Slide(int x) { Set(70 + (int)Math.Round((x - 9) * 80.0 / Span)); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left || e.X > Width - LabelWidth) return;
+            Focus();
+            Capture = true;
+            Slide(e.X);
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (Capture && e.Button == MouseButtons.Left) Slide(e.X);
+        }
+        protected override void OnMouseUp(MouseEventArgs e) { Capture = false; }
+        protected override bool IsInputKey(Keys key)
+        {
+            return key == Keys.Left || key == Keys.Right || base.IsInputKey(key);
+        }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right)
+            {
+                Set(owner.CardScale + (e.KeyCode == Keys.Left ? -1 : 1));
+                e.Handled = true;
+            }
+            else base.OnKeyDown(e);
+        }
+        protected override void DrawContent(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int x = 9 + (int)Math.Round(Span * (owner.CardScale - 70) / 80.0);
+            int y = Height / 2;
+            using (var pen = new Pen(Muted, 3)) g.DrawLine(pen, 9, y, 9 + Span, y);
+            using (var pen = new Pen(Accent, 4)) g.DrawLine(pen, 9, y, x, y);
+            using (var brush = new SolidBrush(Accent)) g.FillEllipse(brush, x - 7, y - 7, 14, 14);
+            if (Focused) using (var pen = new Pen(Ink)) g.DrawEllipse(pen, x - 8, y - 8, 16, 16);
+            SettingsGlass.DrawText(g, owner.CardScale + "%", Font, new Rectangle(Width - LabelWidth, 0, LabelWidth, Height),
+                Ink, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
     }
 
     internal sealed class Segmented : Painted
