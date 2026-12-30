@@ -146,7 +146,7 @@ internal sealed partial class Overlay : Form
     private SyncedLyrics.Word[] shownWords;
     internal TrayMenu MenuView { get { return menu; } }
     private int shownSyncedLine = SyncedLyrics.Hidden, slideDirection;
-    private const string SettingsKey = @"Software\SpotifyLyricsOverlay";
+    private const string SettingsKey = UpdateWorker.SettingsKey;
     private static readonly float[] TextScales = { 0.8f, 1f, 1.25f };
     private int textSize = 1, shadowStyle = 1, textColor, textOpacity, backOpacity;
     internal static readonly string[] TextColorNames = { "白色", "暖白", "淡黃", "淡藍", "淡粉", "淡綠", "黑色", "深灰", "超深灰", "超淺灰", "自訂" };
