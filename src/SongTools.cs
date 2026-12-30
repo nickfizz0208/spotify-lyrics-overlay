@@ -105,7 +105,8 @@ internal sealed partial class SyncedLyrics
                     string.Format("{0,7:F2}    {1}   {2}", r.Seconds, r.Display,
                         SmartLanguage ? UsefulTranslation(r, japanese) : r.Chinese))).ToArray();
             };
-            grid.SelectionChanged += delegate
+            // SelectionChanged fires before CurrentRow moves to the clicked cell.
+            grid.CurrentCellChanged += delegate
             {
                 var rows = selected();
                 preview.Lines = rows == null ? new string[0] : describe(rows);

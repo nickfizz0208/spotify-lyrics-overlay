@@ -88,7 +88,16 @@ internal static partial class OverlayUpdateTests
                     detail.Contains(single ? "證據不足" : "1 個來源比對"), "grid and preview agree on independent timing evidence");
                 Assert(rated.Cells[5].Value.ToString() == (single ? "85" : "100 ★") &&
                     detail.Contains("原始逐字 15/15") && detail.Contains("翻譯 10/10"),
-                    "visible quality score and breakdown " + rated.Cells[5].Value);
+                    "visible quality score and breakdown " + rated.Cells[5].Value + " " + detail.Split('\n')[0]);
+                if (!single)
+                {
+                    var plain = grid.Rows.Cast<DataGridViewRow>().Single(r => r != rated);
+                    grid.CurrentCell = plain.Cells[0];
+                    var preview = dialog.Controls.OfType<TextBox>().Single();
+                    Assert(preview.Text.Contains("原始逐字 0/15"), "switch to plain recording updates breakdown immediately");
+                    grid.CurrentCell = rated.Cells[0];
+                    Assert(preview.Text.Contains("原始逐字 15/15"), "switch back to timed recording restores breakdown");
+                }
                 return;
             }
             throw new TimeoutException("Comparison grid did not finish.");
