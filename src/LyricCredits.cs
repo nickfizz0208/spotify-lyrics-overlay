@@ -40,16 +40,22 @@ internal sealed partial class SyncedLyrics
         return CreditLabel.IsMatch(text) || NoticeLine.IsMatch(text);
     }
 
-    // Song-structure tags copied from annotation sites: "[Chorus: Roy Blair]",
-    // "[Verse 1]", "(Bridge)", "【副歌】". A whole-line tag is never sung.
+    // Require a specific role plus a delimiter or an explicit byline. Never match names alone.
+    private const string Attribution =
+        @"(?:(?:翻[譯译訳]者?|[譯译訳]者|中[譯译]|和訳|作[詞词曲]|[編编]曲|[製制]作人?|歌[詞词](?:提供者?|貢獻者|贡献者)|" +
+        @"번역(?:자)?|작사|작곡|편곡|제작|프로듀서|가사\s*제공|translator|translation|lyrics?|composer|arranger|producer|lyrics?\s+provider)\s*[:：]|" +
+        @"(?:translat(?:ed|ion)|lyrics?(?:\s+provided)?|words|written|composed|arranged|produced|music|lrc)\s+by\b\s*[:：]?)\s*[^\]】)）\r\n]{1,120}";
+    private static readonly Regex Byline = new Regex(@"^\s*" + Attribution + @"\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // Only bracketed structure labels are treated as cues rather than singing.
     private const string SectionWords =
         @"(?:verse|chorus|pre-?chorus|post-?chorus|hook|bridge|intro|outro|refrain|interlude|" +
         @"instrumental|break(?:down)?|drop|spoken|rap|ad-?libs?|part|主歌|副歌|間奏|间奏|前奏|尾奏|橋段|桥段|導歌|导歌|" +
-        @"說唱|说唱|合唱|獨白|独白)(?![a-z])";
+        @"說唱|说唱|合唱|獨白|独白|サビ|[A-C]メロ|イントロ|アウトロ|후렴|간주|전주|純音樂|纯音乐)(?![a-z])";
     // The section word must be followed by an optional number and then the closing
     // bracket or a colon, so sung asides like "(break it down)" are not tags.
-    private const string Bracketed = @"[\[【(（]\s*" + SectionWords +
-        @"\s*\d{0,2}(?:\s*[x×]\s*\d{1,2})?\s*(?:[:：\-–][^\]】)）]*)?[\]】)）]";
+    private const string Bracketed = @"[\[【(（]\s*(?:" + Attribution + "|" + SectionWords +
+        @"\s*\d{0,2}(?:\s*[x×]\s*\d{1,2})?\s*(?:[:：\-–][^\]】)）]*)?)[\]】)）]";
     private static readonly Regex SectionTag = new Regex(@"^\s*" + Bracketed + @"\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex LeadingTag = new Regex(@"^\s*" + Bracketed + @"\s*",
@@ -64,6 +70,20 @@ internal sealed partial class SyncedLyrics
     internal static bool IsSectionTag(string text)
     {
         return SectionTag.IsMatch(text);
+    }
+
+    private static string CleanExtra(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        while (true)
+        {
+            var lead = LeadingTag.Match(value);
+            if (lead.Success) { value = value.Substring(lead.Length); continue; }
+            var tail = TrailingTag.Match(value);
+            if (!tail.Success) break;
+            value = value.Substring(0, tail.Index);
+        }
+        return string.IsNullOrWhiteSpace(value) || Byline.IsMatch(value) || NoticeLine.IsMatch(value) ? null : value;
     }
 
     // Who sings the line, when it is one of this song's artists: "[Roy Blair] ..."
@@ -154,9 +174,7 @@ internal sealed partial class SyncedLyrics
         return line == localized + title || line == title + localized;
     }
 
-    // A header directly followed by credits, however it is spelled: any
-    // "Something - Someone" line, or simply the first line of the song, since a
-    // sung line is never followed straight away by the credits.
+    // Require evidence of a title separator or a block of credits before dropping a header.
     private static bool IsHeaderBeforeCredits(List<Line> lines, int i)
     {
         bool first = true;
@@ -164,7 +182,13 @@ internal sealed partial class SyncedLyrics
             if (lines[j].Text.Trim().Length > 0) { first = false; break; }
         if (!first && lines[i].Text.IndexOf(" - ", StringComparison.Ordinal) < 0) return false;
         for (int j = i + 1; j < lines.Count; j++)
-            if (lines[j].Text.Trim().Length > 0) return IsCreditLine(lines[j].Text);
+            if (lines[j].Text.Trim().Length > 0)
+            {
+                if (!IsCreditLine(lines[j].Text)) return false;
+                // An isolated credit can follow a real sung first line.
+                return lines[i].Text.Contains(" - ") || (j + 1 < lines.Count && IsCreditLine(lines[j + 1].Text) &&
+                    (ExplicitNote(lines[j + 1].Text) || lines[i].Text.Contains(" -")));
+            }
         return false;
     }
 
@@ -177,8 +201,15 @@ internal sealed partial class SyncedLyrics
             (trimmed.IndexOf('/') >= 0 || trimmed.IndexOf('、') >= 0);
     }
 
-    // Remove credit lines only from the leading and trailing runs, so a sung line
-    // in the middle of a song is never dropped. Blank timing markers are kept.
+    // Inside a verse, preserve ambiguous role-like speech such as "作曲 : this is sung".
+    private static bool ExplicitNote(string text)
+    {
+        if (IsSectionTag(text)) return true;
+        if (!Byline.IsMatch(text)) return false;
+        return !CreditLabel.IsMatch(text) || Regex.IsMatch(text, @"[:：]\s*[^\s:：]+$");
+    }
+
+    // Only infer ambiguous role lists at the edges. Preserve blank timing markers.
     internal static List<Line> StripCredits(List<Line> lines, Track track)
     {
         if (lines == null || lines.Count == 0) return lines;
@@ -190,14 +221,19 @@ internal sealed partial class SyncedLyrics
                 line.Words = null;
                 line.Chinese = null;
             }
-            // A copyright notice from the translation file must not appear as a translation.
-            if (line.Chinese != null && NoticeLine.IsMatch(line.Chinese)) line.Chinese = null;
+            line.Chinese = CleanExtra(line.Chinese);
+            if (!line.ManualReading)
+            {
+                string reading = CleanExtra(line.Reading);
+                if (reading != line.Reading) line.ReadingEnds = null;
+                line.Reading = reading;
+            }
         }
         var drop = new bool[lines.Count];
         // Dropped rather than blanked, so the previous line stays until the next one.
         for (int i = 0; i < lines.Count; i++)
         {
-            if (IsSectionTag(lines[i].Text)) drop[i] = true;
+            if (ExplicitNote(lines[i].Text)) drop[i] = true;
             else if (lines[i].Text.Trim().Length > 0) TrimAnnotations(lines[i], track);
         }
         Func<int, bool> credit = i => IsCreditLine(lines[i].Text) || IsTitleHeader(lines[i].Text, track) ||
@@ -227,7 +263,16 @@ internal sealed partial class SyncedLyrics
         }
         if (!drop.Any(x => x)) return lines;
         var kept = lines.Where((line, i) => !drop[i]).ToList();
-        return kept.Any(x => x.Text.Trim().Length > 0) ? kept : lines;
+        if (kept.Any(x => x.Text.Trim().Length > 0)) return kept;
+        // A metadata-only response must not turn back into visible captions.
+        if (lines.All(x => string.IsNullOrWhiteSpace(x.Text) || ExplicitNote(x.Text)))
+            foreach (var line in lines)
+            {
+                line.Text = "";
+                line.Words = null;
+                line.Chinese = line.Reading = null;
+            }
+        return lines;
     }
 
     private static bool NeighbourIsCredit(List<Line> lines, int i, int step, Func<int, bool> credit)

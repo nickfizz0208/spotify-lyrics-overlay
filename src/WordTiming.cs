@@ -214,11 +214,11 @@ internal sealed partial class SyncedLyrics
             if (other.Chinese == null && other.Reading == null) continue;
             string key = Compact(row.Text);
             if (key.Length == 0 || key != Compact(other.Text)) continue;
-            if (translations && row.Chinese == null) row.Chinese = other.Chinese;
+            if (translations && row.Chinese == null) row.Chinese = CleanExtra(other.Chinese);
             if ((row.Reading == null || row.ReadingChecked) && other.Reading != null && !other.ReadingChecked)
             {
                 row.ReadingEnds = null;
-                row.Reading = other.Reading;
+                row.Reading = CleanExtra(other.Reading);
                 row.ReadingChecked = false;
             }
         }
@@ -279,7 +279,7 @@ internal sealed partial class SyncedLyrics
         {
             if (row.Chinese != null || row.Text.Trim().Length == 0) continue;
             int match = PairedCue(row, b, a);
-            if (match >= 0) row.Chinese = a[match].Chinese;
+            if (match >= 0) row.Chinese = CleanExtra(a[match].Chinese);
         }
         return timed;
     }

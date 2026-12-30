@@ -306,7 +306,7 @@ internal sealed partial class SyncedLyrics
         // Older caches may include a localized artist/title header. Never
         // modify the cache file or the original import.
         if (rows != null && track.Length > 0 && rows.Last().Seconds > track.Length + 3) return null;
-        if (rows != null && rows.Count > 1) rows = StripCredits(rows, track);
+        if (rows != null) rows = StripCredits(rows, track);
         return rows;
     }
 

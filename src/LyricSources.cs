@@ -366,8 +366,8 @@ internal sealed partial class SyncedLyrics
         {
             int i = PairedCue(line, lines, readings);
             if (i < 0) continue;
-            string value = readings[i].Text.Trim();
-            if (value.Length > 0 && value.Length <= 1024 && Regex.IsMatch(value, "[a-zA-Z]") &&
+            string value = CleanExtra(readings[i].Text.Trim());
+            if (!string.IsNullOrEmpty(value) && value.Length <= 1024 && Regex.IsMatch(value, "[a-zA-Z]") &&
                 !ContainsHan(value) && !ContainsKana(value) && !Regex.IsMatch(value, "[가-힣]") &&
                 (ContainsHan(line.Text) || ContainsKana(line.Text) || Regex.IsMatch(line.Text, "[가-힣]")))
                 line.Reading = value;

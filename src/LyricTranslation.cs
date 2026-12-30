@@ -112,9 +112,9 @@ internal sealed partial class SyncedLyrics
             if (line.Text.Length == 0) continue;
             int i = PairedCue(line, lines, translated);
             if (i < 0) continue;
-            var row = translated[i];
-            if (row.Text != line.Text && ContainsHan(row.Text) && !ContainsKana(row.Text))
-                line.Chinese = TaiwanTranslation(row.Text);
+            string text = CleanExtra(translated[i].Text);
+            if (!string.IsNullOrEmpty(text) && text != line.Text && ContainsHan(text) && !ContainsKana(text))
+                line.Chinese = TaiwanTranslation(text);
         }
     }
 
@@ -357,7 +357,7 @@ internal sealed partial class SyncedLyrics
                 {
                     string text = (result[j] ?? "").Trim();
                     if (text == batch[j] || !ContainsHan(text)) continue;
-                    foreach (var line in groups[first + j]) line.Chinese = TaiwanTranslation(text);
+                    foreach (var line in groups[first + j]) line.Chinese = CleanExtra(TaiwanTranslation(text));
                 }
                 Notify();
             }
