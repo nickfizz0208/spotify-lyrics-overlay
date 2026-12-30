@@ -9,6 +9,12 @@ internal sealed partial class SyncedLyrics
     internal void ResetSelectionCache()
     {
         DropPreload();
+        // A user-requested next version belongs to both modes. Let it finish once.
+        if (lookup != null && VariantFor(activeTrack) == 0)
+        {
+            CancelLookup();
+            if (HasLyrics) Remember(activeTrack, Lines, DateTime.UtcNow);
+        }
         // Do not interrupt the current cue or discard a manually applied version.
         foreach (var key in cache.Keys.Where(k => k != activeTrack && VariantFor(k) == 0).ToArray())
             cache.Remove(key);

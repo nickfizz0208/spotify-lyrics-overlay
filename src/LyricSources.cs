@@ -649,8 +649,13 @@ internal sealed partial class SyncedLyrics
         var rows = FetchVariant(batch, token, variant);
         if (rows == null && variant > 0)
         {
-            // Past the last version: start again from the first.
-            RememberVariant(key, 0);
+            // A late miss must not clear a more recent user choice.
+            token.ThrowIfCancellationRequested();
+            lock (variants)
+            {
+                if (VariantFor(key) != variant) return null;
+                RememberVariant(key, 0);
+            }
             rows = FetchVariant(batch, token, 0);
         }
         return StripCredits(rows, track);

@@ -398,6 +398,7 @@ internal sealed partial class SyncedLyrics
     private async Task Lookup(Track track)
     {
         var request = new CancellationTokenSource();
+        bool qualityMode = QualitySelection;
         lookup = request;
         CancellationToken token = request.Token;
         string key = track.Key;
@@ -546,7 +547,8 @@ internal sealed partial class SyncedLyrics
             {
                 var finished = lyrics;
                 int chosen = VariantFor(key);
-                await Task.Run(() => WriteStored(track, finished, chosen));
+                await Task.Run(() => WriteLyricsFile(track, finished, chosen, DateTime.UtcNow, false,
+                    cancellation: token, qualityMode: qualityMode), token);
             }
         }
         catch (OperationCanceledException) { if (!token.IsCancellationRequested) throw; }

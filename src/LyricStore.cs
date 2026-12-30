@@ -205,10 +205,11 @@ internal sealed partial class SyncedLyrics
         else searches[song] = new[] { title, artist };
         SaveSearches();
         string key = latestTrack.Key;
+        DropPreload();
+        CancelLookup();
         RememberVariant(key, 0);
         lock (skipDisk) skipDisk.Add(key);
         cache.Remove(key);
-        CancelLookup();
         retryAfter = DateTime.MinValue;
         SetTrack(latestTrack, null);
         return true;
@@ -237,10 +238,11 @@ internal sealed partial class SyncedLyrics
     {
         if (latestTrack == null || (Lines != null && Lines.Count > 0 && Lines[0].Source == 0)) return false;
         string key = latestTrack.Key;
+        DropPreload();
+        CancelLookup();
         RememberVariant(key, VariantFor(key) + 1);
         lock (skipDisk) skipDisk.Add(key);
         cache.Remove(key);
-        CancelLookup();
         retryAfter = DateTime.MinValue;
         SetTrack(latestTrack, null);
         return true;
@@ -248,10 +250,10 @@ internal sealed partial class SyncedLyrics
 
     // ---- On-disk lyrics ----
 
-    private string CachePath(Track track, bool legacy = false)
+    private string CachePath(Track track, bool quality)
     {
         return Path.Combine(StoreRoot, "Cache", Hash(track.Key + "\n" + Provider + "\n" + Translation +
-            (!legacy && QualitySelection && Provider == Automatic && SourceOrder.SequenceEqual(AutomaticOrder) ? "\nquality" : "") +
+            (quality && Provider == Automatic && SourceOrder.SequenceEqual(AutomaticOrder) ? "\nquality" : "") +
             (Provider == Automatic && !SourceOrder.SequenceEqual(AutomaticOrder) ? "\n" + string.Join("", SourceOrder) : "")) + ".lyrics.gz");
     }
 
@@ -280,13 +282,23 @@ internal sealed partial class SyncedLyrics
     {
         variant = 0;
         lock (skipDisk) if (skipDisk.Contains(track.Key)) return null;
-        var rows = ReadLyricsFile(CachePath(track), false, out variant);
-        if (rows == null && variant == 0 && QualitySelection && Provider == Automatic && SourceOrder.SequenceEqual(AutomaticOrder))
+        bool quality = QualitySelection;
+        string path = CachePath(track, quality);
+        long fetched = 0;
+        var rows = ReadLyricsFile(path, false, out variant, timestamp: ticks => fetched = ticks);
+        // Automatic results stay separate. A manual choice is shared in both directions,
+        // including caches written by previews before the two modes shared a preference.
+        if (Provider == Automatic && SourceOrder.SequenceEqual(AutomaticOrder))
         {
-            // Keep the user's explicitly chosen version, even if its cache needs refreshing.
-            int manual;
-            var previous = ReadLyricsFile(CachePath(track, true), false, out manual);
-            if (manual > 0) { rows = previous; variant = manual; }
+            string alternate = CachePath(track, !quality);
+            int other;
+            long otherFetched = 0;
+            var previous = ReadLyricsFile(alternate, false, out other, timestamp: ticks => otherFetched = ticks, manualOnly: true);
+            if (other > 0 && (variant == 0 || otherFetched > fetched || (otherFetched == fetched && quality)))
+            {
+                rows = previous;
+                variant = other;
+            }
         }
         // Older caches may include a localized artist/title header. Never
         // modify the cache file or the original import.
@@ -314,32 +326,57 @@ internal sealed partial class SyncedLyrics
         return rows;
     }
 
-    private List<Line> ReadLyricsFile(string path, bool correction, out int variant, Action<string> identity = null, bool local = false)
+    private static StoredLyrics DecodeStored(string path)
+    {
+        if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return null;
+        StoredLyrics stored;
+        using (var file = File.OpenRead(path))
+        using (var unzip = new GZipStream(file, CompressionMode.Decompress))
+        using (var reader = new StreamReader(unzip, Encoding.UTF8))
+        {
+            const int limit = 4 * 1024 * 1024;
+            var buffer = new char[8192];
+            var json = new StringBuilder();
+            int read;
+            while ((read = reader.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                if (json.Length + read >= limit) return null;
+                json.Append(buffer, 0, read);
+            }
+            stored = new JavaScriptSerializer { MaxJsonLength = limit }
+                .Deserialize<StoredLyrics>(json.ToString());
+        }
+        if (stored == null || stored.Format != CacheFormat || stored.Lines == null || stored.Lines.Count == 0) return null;
+        return stored;
+    }
+
+    private List<Line> ReadLyricsFile(string path, bool correction, out int variant, Action<string> identity = null, bool local = false,
+        Action<long> timestamp = null, bool manualOnly = false)
     {
         variant = 0;
         try
         {
-            if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return null;
-            StoredLyrics stored;
-            using (var file = File.OpenRead(path))
-            using (var unzip = new GZipStream(file, CompressionMode.Decompress))
-            using (var reader = new StreamReader(unzip, Encoding.UTF8))
+            if (!File.Exists(path))
             {
-                const int limit = 4 * 1024 * 1024;
-                var buffer = new char[8192];
-                var json = new StringBuilder();
-                int read;
-                while ((read = reader.Read(buffer, 0, buffer.Length)) != 0)
+                if (!correction && File.Exists(path + ".choice") && new FileInfo(path + ".choice").Length <= 48)
                 {
-                    if (json.Length + read >= limit) return null;
-                    json.Append(buffer, 0, read);
+                    string[] saved = File.ReadAllText(path + ".choice").Split(':');
+                    long ticks;
+                    int number;
+                    if (saved.Length == 2 && long.TryParse(saved[0], out ticks) && int.TryParse(saved[1], out number) && number > 0)
+                    {
+                        variant = number;
+                        if (timestamp != null) timestamp(ticks);
+                    }
                 }
-                stored = new JavaScriptSerializer { MaxJsonLength = limit }
-                    .Deserialize<StoredLyrics>(json.ToString());
+                return null;
             }
-            if (stored == null || stored.Format != CacheFormat || stored.Lines == null || stored.Lines.Count == 0) return null;
+            var stored = DecodeStored(path);
+            if (stored == null) return null;
+            if (timestamp != null) timestamp(stored.Fetched);
             if (identity != null) identity(stored.Recording);
             variant = Math.Max(0, stored.Variant);
+            if (manualOnly && variant == 0) return null;
             if (!correction && DateTime.UtcNow - new DateTime(stored.Fetched, DateTimeKind.Utc) > CacheLifetime) return null;
             var lines = new List<Line>();
             foreach (var row in stored.Lines)
@@ -440,10 +477,12 @@ internal sealed partial class SyncedLyrics
         return true;
     }
 
-    private bool WriteLyricsFile(Track track, List<Line> lines, int variant, DateTime fetched, bool correction, string localIdentity = null)
+    private bool WriteLyricsFile(Track track, List<Line> lines, int variant, DateTime fetched, bool correction, string localIdentity = null,
+        System.Threading.CancellationToken cancellation = default(System.Threading.CancellationToken), bool? qualityMode = null)
     {
+        bool quality = qualityMode ?? QualitySelection;
         string path = localIdentity != null ? LocalRevisionPath(track, localIdentity) :
-            correction ? CorrectionPath(track) : CachePath(track);
+            correction ? CorrectionPath(track) : CachePath(track, quality);
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -476,9 +515,28 @@ internal sealed partial class SyncedLyrics
                 File.Delete(temporary);
                 return false;
             }
-            if (File.Exists(path)) File.Replace(temporary, path, null);
-            else File.Move(temporary, path);
-            lock (skipDisk) skipDisk.Remove(track.Key);
+            lock (skipDisk)
+            {
+                if (cancellation.IsCancellationRequested || (!correction && variant == 0 && quality != QualitySelection))
+                {
+                    File.Delete(temporary);
+                    return false;
+                }
+                if (File.Exists(path)) File.Replace(temporary, path, null);
+                else File.Move(temporary, path);
+                bool reset = skipDisk.Remove(track.Key);
+                if (!correction)
+                {
+                    File.Delete(path + ".choice");
+                    if (reset && Provider == Automatic && SourceOrder.SequenceEqual(AutomaticOrder))
+                    {
+                        // Explicit re-search or cycling past the last version supersedes both caches.
+                        string alternate = CachePath(track, !quality);
+                        File.Delete(alternate);
+                        File.Delete(alternate + ".choice");
+                    }
+                }
+            }
             if (!correction) PruneStored(Path.GetDirectoryName(path));
             return true;
         }
@@ -515,6 +573,19 @@ internal sealed partial class SyncedLyrics
             try
             {
                 long size = old.Length;
+                // Evict the lyrics, not the explicit version. Keep only the timestamp
+                // and ordinal in Cache so clearing the cache also clears the preference.
+                try
+                {
+                    var item = DecodeStored(old.FullName);
+                    if (item != null && item.Variant > 0)
+                        File.WriteAllText(old.FullName + ".choice", item.Fetched + ":" + item.Variant);
+                }
+                catch (InvalidDataException) { }
+                catch (ArgumentException) { }
+                catch (InvalidOperationException) { }
+                catch (FormatException) { }
+                catch (OverflowException) { }
                 old.Delete();
                 bytes -= size;
                 count--;

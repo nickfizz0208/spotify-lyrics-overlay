@@ -164,8 +164,154 @@ internal static partial class OverlayUpdateTests
         Assert(source.Lines == final && source.LineIndex == 1, "switch by playback time at the next boundary");
     }
 
+    private static void CheckQualityCache()
+    {
+        var now = DateTimeOffset.UtcNow;
+        Func<bool, SyncedLyrics> engine = mode => new SyncedLyrics { QualitySelection = mode };
+        Func<string, List<SyncedLyrics.Line>> make = label => new List<SyncedLyrics.Line> {
+            new SyncedLyrics.Line { Text = label, Seconds = 1, Source = SyncedLyrics.NetEase } };
+        var failures = new List<string>();
+        foreach (bool quality in new[] { false, true })
+        foreach (bool existing in new[] { false, true })
+        foreach (bool expired in new[] { false, true })
+        {
+            var key = Sample("quality-cache-" + quality + existing + expired, 2, now, 120);
+            if (existing) engine(!quality).WriteStored(key, make("auto candidate"), 0);
+            engine(quality).WriteStored(key, make("user choice"), 2, DateTime.UtcNow.AddDays(expired ? -31 : 0));
+            int chosen;
+            var rows = engine(!quality).ReadStored(key, out chosen);
+            string condition = "quality=" + quality + " existing=" + existing + " expired=" + expired;
+            if (chosen != 2 || (expired ? rows != null : rows == null || rows[0].Text != "user choice"))
+                failures.Add(condition + " got " + chosen);
+            else Assert(true, "manual version across restart and mode switch " + condition);
+        }
+        Assert(failures.Count == 0, "manual cache matrix " + string.Join(", ", failures));
+        // Use the real request, version-cycle and preload entry points with controlled sources.
+        Task.Run((Func<Task>)CheckQualityRequests).GetAwaiter().GetResult();
+    }
+
+    private static async Task CheckQualityRequests()
+    {
+        var now = DateTimeOffset.UtcNow;
+        Func<string, List<SyncedLyrics.Line>> make = label => new List<SyncedLyrics.Line> {
+            new SyncedLyrics.Line { Text = label, Seconds = 1, Source = SyncedLyrics.Kugou, RecordingLength = 180 } };
+        foreach (bool initial in new[] { false, true })
+        {
+            var song = Sample("quality-cycle-" + initial, 2, now);
+            int calls = 0, version;
+            var live = new SyncedLyrics((track, token) => make("take " + (++calls)), key => null)
+                { QualitySelection = initial, UseDisk = true, Karaoke = false };
+            await live.ApplyTrack(song);
+            Assert(live.NextVersion(), "request another recording from the playing song");
+            await live.ApplyTrack(song);
+            var restarted = new SyncedLyrics { QualitySelection = !initial };
+            var restored = restarted.ReadStored(song, out version);
+            Assert(version == 1 && restored != null && restored[0].Text == "take 2" && calls == 2,
+                "NextVersion persists through opposite-mode restart " + initial);
+            live.QualitySelection = !initial;
+            live.ResetSelectionCache();
+            await live.ApplyTrack(Sample("away " + initial, 14, now.AddSeconds(1), 212));
+            await live.ApplyTrack(song);
+            Assert(live.VariantFor(song.Key) == 1 && calls == 3, "switching away and back reuses manual result");
+            Assert(live.SetSearch("new search", "Artist"), "explicit re-search resets choice");
+            await live.ApplyTrack(song);
+            var other = new SyncedLyrics { QualitySelection = initial };
+            Assert(other.ReadStored(song, out version) == null && version == 0 && calls == 4,
+                "explicit search cannot resurrect a previous mode's manual result");
+
+            using (var started = new ManualResetEventSlim())
+            using (var release = new ManualResetEventSlim())
+            {
+                int fetches = 0;
+                var pick = Sample("pending manual " + initial, 1, now);
+                var manual = new SyncedLyrics((track, token) =>
+                {
+                    Interlocked.Increment(ref fetches);
+                    started.Set();
+                    if (!release.Wait(10000)) throw new TimeoutException();
+                    return make("explicit");
+                }, key => null) { UseDisk = true, QualitySelection = initial, Karaoke = false };
+                manual.Remember(pick.Key, make("before"), DateTime.UtcNow);
+                await manual.ApplyTrack(pick);
+                Assert(manual.NextVersion(), "begin hand-picked lookup");
+                var waiting = manual.ApplyTrack(pick);
+                try
+                {
+                    Assert(started.Wait(5000), "manual fetch held across mode change");
+                    manual.QualitySelection = !initial;
+                    manual.ResetSelectionCache();
+                }
+                finally { release.Set(); }
+                await waiting;
+                var saved = restarted.ReadStored(pick, out version);
+                Assert(fetches == 1 && saved != null && version == 1 && saved[0].Text == "explicit",
+                    "user-requested version completes once across a mode switch");
+            }
+
+            foreach (bool preload in new[] { false, true })
+            using (var entered = new ManualResetEventSlim())
+            using (var resume = new ManualResetEventSlim())
+            {
+                var next = Sample("late quality " + initial + preload, 2, now);
+                int hits = 0;
+                var pending = new SyncedLyrics((track, token) =>
+                {
+                    Interlocked.Increment(ref hits);
+                    entered.Set();
+                    if (!resume.Wait(10000)) throw new TimeoutException();
+                    return make("stale");
+                }, key => null) { UseDisk = true, QualitySelection = initial, Karaoke = false };
+                var old = preload ? pending.WarmQueue(song, next) : pending.ApplyTrack(next);
+                try
+                {
+                    Assert(entered.Wait(5000), "controlled lookup or preload started");
+                    pending.QualitySelection = !initial;
+                    pending.ResetSelectionCache();
+                    restarted.WriteStored(next, make("manual"), 3);
+                }
+                finally { resume.Set(); }
+                await old;
+                await pending.ApplyTrack(next);
+                Assert(pending.Lines != null && pending.Lines[0].Text == "manual" && hits == 1 &&
+                    pending.VariantFor(next.Key) == 3 && restarted.ReadStored(next, out version)[0].Text == "manual" &&
+                    version == 3, "late result cannot overwrite a manual choice or refetch after mode change " + initial + preload);
+            }
+        }
+
+        var oldTrack = Sample("pruned manual cache", 2, now);
+        var writer = new SyncedLyrics { QualitySelection = true };
+        var dir = Path.Combine(SyncedLyrics.StoreRoot, "Cache");
+        var existingFiles = Directory.GetFiles(dir, "*.lyrics.gz");
+        writer.WriteStored(oldTrack, make("aged"), 4, DateTime.UtcNow.AddDays(-31));
+        var file = Directory.GetFiles(dir, "*.lyrics.gz").Except(existingFiles).Single();
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-31));
+        SyncedLyrics.MaintainCache(SyncedLyrics.StoreRoot);
+        int chosen;
+        Assert(!File.Exists(file) && new SyncedLyrics().ReadStored(oldTrack, out chosen) == null && chosen == 4,
+            "pruning expired payload retains only the manual ordinal for refresh");
+        var marker = file + ".choice";
+        var clearTrack = Sample("clear marker", 2, now);
+        writer.WriteStored(clearTrack, make("manual"), 2);
+        var justAdded = Directory.GetFiles(dir, "*.lyrics.gz").Except(existingFiles).Single();
+        File.SetLastWriteTimeUtc(justAdded, DateTime.UtcNow.AddDays(-31));
+        SyncedLyrics.MaintainCache(SyncedLyrics.StoreRoot);
+        File.Delete(justAdded + ".choice");
+        Assert(File.Exists(marker) && new SyncedLyrics().ReadStored(clearTrack, out chosen) == null && chosen == 0,
+            "clearing cached payload and choice removes preference only for that recording");
+        int refresh = 0;
+        var reader = new SyncedLyrics((track, token) => { refresh++; return make("renewed"); }, key => null)
+            { UseDisk = true, Karaoke = false };
+        await reader.WarmQueue(Sample("before", 1, now), oldTrack);
+        Assert(refresh == 0, "expired manual choice cannot be speculatively replaced by an automatic preload");
+        await reader.ApplyTrack(oldTrack);
+        Assert(refresh == 1 && reader.VariantFor(oldTrack.Key) == 4 &&
+            writer.ReadStored(oldTrack, out chosen)[0].Text == "renewed" && chosen == 4,
+            "refresh keeps the expired ordinal across a mode switch");
+    }
+
     private static void CheckSmartLanguageAndQuality()
     {
+        CheckQualityCache();
         var zh = new SyncedLyrics.Line { Text = "我们在这里", Chinese = "我們在這裡" };
         zh.PrepareDisplay(false, true, true);
         Assert(zh.Display == "我們在這裡" && zh.Text == "我们在这里" &&
