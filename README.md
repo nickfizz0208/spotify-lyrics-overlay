@@ -6,6 +6,10 @@
 
 [查看 GitHub Releases 和校驗碼](https://github.com/nickfizz0208/spotify-lyrics-overlay/releases) · [原本的下載入口（舊版 ZIP）](https://raw.githubusercontent.com/nickfizz0208/spotify-lyrics-overlay/main/downloads/Spotify-Lyrics-Transparent-Overlay.zip)
 
+## v1.12.1 遊戲模式與托盤選單
+
+在「設定 → 浮窗」開啟「自動遊戲模式」，切出遊戲就能恢復原本的編輯方式。托盤右鍵選單以「歌詞」、「浮窗」、「程式」分組，長歌名與歌手可顯示兩行。從「浮窗 → 透明度」分別調整底色與歌詞。
+
 ## v1.12.0 智慧多語顯示與歌詞品質
 
 在「設定 → 歌詞」個別開啟兩個新選項。兩者預設關閉，不會改動原有播放偏好。
