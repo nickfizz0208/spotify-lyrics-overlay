@@ -109,6 +109,7 @@ internal sealed class PlayingCard : Form
 
     internal void ResizeCard(int value)
     {
+        SetTimeX(-1);
         percent = value;
         double scale = cardDpi * value / 9600.0;
         var size = new Size((int)Math.Round(440 * scale), (int)Math.Round(76 * scale));
@@ -239,6 +240,11 @@ internal sealed class PlayingCard : Form
 
     protected override void OnVisibleChanged(EventArgs e)
     {
+        if (!Visible)
+        {
+            SetTimeX(-1);
+            if (scrubbing != null) CancelPreview();
+        }
         base.OnVisibleChanged(e);
         UpdateAnimation();
     }
@@ -266,6 +272,7 @@ internal sealed class PlayingCard : Form
         bool changed = !Same(track, next);
         bool redraw = changed || (next != null && track.Playing != next.Playing);
         if (changed && Visible) BeginFade(speed, false);
+        if (changed || next == null || track.Length != next.Length) SetTimeX(-1);
         track = next;
         if (scrubbing != null && !CanSeek(scrubbing)) CancelPreview();
         if (changed)
@@ -410,6 +417,63 @@ internal sealed class PlayingCard : Form
     private double previewFraction;
     private bool seekPending;
 
+    private int timeX = -1;
+
+    private void SetTimeX(int x)
+    {
+        if (timeX == x) return;
+        timeX = x;
+        Invalidate();
+    }
+
+    private double FractionAt(int x)
+    {
+        return Math.Max(0, Math.Min(1, (x - Height / 2.0) / (Width - Height)));
+    }
+
+    private static string TimeLabel(double seconds)
+    {
+        var time = TimeSpan.FromSeconds(Math.Floor(seconds));
+        return time.ToString(seconds >= 3600 ? @"h\:mm\:ss" : @"mm\:ss");
+    }
+
+    private string PreviewTime()
+    {
+        if (timeX < 0 || track == null || !(track.Length > 0 && track.Length < 86400)) return null;
+        double fraction = scrubbing == null ? FractionAt(timeX) : previewFraction;
+        return TimeLabel(track.Length * fraction) + " / " + TimeLabel(track.Length);
+    }
+
+    // Paint inside the existing alpha surface: no popup HWND, focus or extra hit area.
+    private void DrawTime(Graphics g, float scale)
+    {
+        string label = PreviewTime();
+        if (label == null) return;
+        using (var font = new Font("Segoe UI", Math.Max(10f, 13 * scale), FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var format = new StringFormat(StringFormatFlags.NoWrap))
+        using (var bubble = new GraphicsPath())
+        using (var background = new SolidBrush(Color.FromArgb(238, 18, 21, 26)))
+        {
+            format.Alignment = format.LineAlignment = StringAlignment.Center;
+            float h = Math.Max(16, 19 * scale), y = Height - 7 * scale - h;
+            float w = g.MeasureString(label, font).Width + 14 * scale;
+            float inset = Height / 3f;
+            float x = Math.Max(inset, Math.Min(Width - inset - w, timeX - w / 2));
+            bubble.AddArc(x, y, h, h, 90, 180);
+            bubble.AddArc(x + w - h, y, h, h, 270, 180);
+            bubble.CloseFigure();
+            g.FillPath(background, bubble);
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.DrawString(label, font, Brushes.White, new RectangleF(x, y, w, h), format);
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        if (scrubbing == null) SetTimeX(-1);
+        base.OnMouseLeave(e);
+    }
+
     private bool OnBar(Point p)
     {
         return p.Y >= Height - Math.Max(9, Height * 12 / 76) && p.X >= Height / 2 && p.X <= Width - Height / 2;
@@ -425,13 +489,15 @@ internal sealed class PlayingCard : Form
     private void Preview(int x)
     {
         if (!CanSeek(scrubbing)) { CancelPreview(); return; }
-        previewFraction = scrubbing.Seek.Clamp((x - Height / 2.0) / (Width - Height));
+        previewFraction = scrubbing.Seek.Clamp(FractionAt(x));
+        timeX = Math.Max(0, Math.Min(Width, x));
         Invalidate();
     }
 
     private void CancelPreview()
     {
         scrubbing = null;
+        timeX = -1;
         Capture = false;
         Invalidate();
     }
@@ -448,6 +514,7 @@ internal sealed class PlayingCard : Form
             Preview(e.X);
             return;
         }
+        SetTimeX(-1);
         grab = e.Location;
         pressed = Part(e.X);
         pressedState = library;
@@ -461,7 +528,7 @@ internal sealed class PlayingCard : Form
         if (!Capture)
         {
             dragging = false;
-            if (scrubbing != null) { scrubbing = null; Invalidate(); }
+            if (scrubbing != null) { scrubbing = null; SetTimeX(-1); }
         }
         base.OnMouseCaptureChanged(e);
     }
@@ -477,13 +544,15 @@ internal sealed class PlayingCard : Form
         }
         if (OnBar(e.Location))
         {
+            SetTimeX(track != null && track.Length > 0 ? e.X : -1);
             int bar = CanSeek(source.CardTrack) ? 5 : 6;
             if (hover == bar) return;
             hover = bar;
             Cursor = bar == 5 ? Cursors.Hand : Cursors.Default;
-            tip.SetToolTip(this, bar == 5 ? "點擊或拖曳調整播放進度" : "目前無法調整播放進度");
+            tip.SetToolTip(this, null);
             return;
         }
+        SetTimeX(-1);
         int part = Part(e.X);
         if (part == hover) return;
         hover = part;
@@ -704,6 +773,7 @@ internal sealed class PlayingCard : Form
             int filled = scrubbing == null ? progress : (int)(previewFraction * (Width - Height));
             if (filled > 0) g.DrawLine(pen, Height / 2, Height - 3 * s, Height / 2 + filled, Height - 3 * s);
         }
+        if (timeX >= 0) DrawTime(g, s);
     }
 
     private void Label(Graphics g, string text, int x, int y, int w, int h, int size, Color color, bool center)
