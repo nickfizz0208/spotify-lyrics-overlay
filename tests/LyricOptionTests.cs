@@ -759,6 +759,17 @@ internal static partial class OverlayUpdateTests
         Assert(groups.Length == 2 && groups[0].Until == 4 && groups[0].Start == 0 && groups[0].End == 2 &&
             KaraokeMask.ReadingWords(compound, compound.Words, "stale") == null,
             "group indivisible Japanese compound and invalidate stale mapping");
+        Assert(Romanization.ConvertLine("8分後",true).Replace(" ","").StartsWith("happun") &&
+            Romanization.ConvertLine("明日(あした)",true) == "ashita", "Japanese minutes and explicit parenthesized readings");
+        Assert(Romanization.ConvertLine("음악 리듬",false) == "eumang nideum", "cross-word nasalization before Korean rieul");
+        var mixedCn = new SyncedLyrics.Line { Text = "我们听见了" };
+        mixedCn.PrepareDisplay(false);
+        Assert(mixedCn.Display == "我們聽見了" && mixedCn.Text == "我们听见了" &&
+            !SyncedLyrics.StrongChinese("夢を見た"), "convert Chinese cues in bilingual tracks without changing Japanese");
+        Assert(SyncedLyrics.TaiwanTranslation("给我打电话") == "打電話給我", "natural telephone phrasing");
+        Assert(GameLoad.Limit(0,true,2) == 90 && GameLoad.Limit(144,true,4) == 60 &&
+            GameLoad.Limit(60,true,2) == 60 && GameLoad.Limit(165,false,4) == 165,
+            "GPU pressure respects manual limits and restores on leaving game");
         var cleanRows = SyncedLyrics.Parse("[00:05]甲乙丙丁\n[00:08]下一句\n[00:10]\n[00:20]末段");
         Assert(SyncedLyrics.DisplayIndex(cleanRows, 4.9, 30, 1) == SyncedLyrics.Hidden &&
             SyncedLyrics.DisplayIndex(cleanRows, 4.5, 30, 2) == 0 &&

@@ -151,7 +151,8 @@ internal sealed partial class SyncedLyrics
         private string display;
         internal void PrepareDisplay(bool chinese)
         {
-            display = chinese ? Traditional(Text) : null;
+            display = (chinese && !ContainsKana(Text) && !Regex.IsMatch(Text, "[가-힣]")) || StrongChinese(Text)
+                ? Traditional(Text) : null;
             if (Chinese != null) Chinese = TaiwanTranslation(Chinese);
         }
         internal bool ReadingChecked, ManualReading;

@@ -6,6 +6,7 @@ using System.Drawing.Imaging;
 
 internal static class LyricsFrame
 {
+    [ThreadStatic] private static BitmapData transitionBits;
     [ThreadStatic] private static PointF[] slotCorners;
     [ThreadStatic] private static ColorMatrix slotOpacity;
     [ThreadStatic] private static int[] inkLeft, inkRight;
@@ -473,8 +474,10 @@ internal static class LyricsFrame
         int top = Math.Max(0, (int)Math.Floor(Math.Max(y, clip.Top)));
         int bottom = Math.Min(size.Height, (int)Math.Ceiling(Math.Min(y + height * scale, clip.Bottom)));
         if (left >= right || top >= bottom || height <= 0 || scale <= 0) return;
+        if (opacity <= 0) return;
+        if (transitionBits == null) transitionBits = new BitmapData();
         var bits = frame.LockBits(new Rectangle(0, start, width, height), ImageLockMode.ReadOnly,
-            PixelFormat.Format32bppPArgb);
+            PixelFormat.Format32bppPArgb, transitionBits);
         try
         {
             int weight = (int)(opacity * 256 + 0.5f);

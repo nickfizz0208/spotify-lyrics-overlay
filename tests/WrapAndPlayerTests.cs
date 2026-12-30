@@ -1326,8 +1326,13 @@ internal static partial class OverlayUpdateTests
                     .SequenceEqual(new[] { "底色透明度", "歌詞透明度", "毛玻璃透明度", "拼音不透明度", "譯文不透明度" }), "opacity search follows settings order");
                 if (window.GlassActive)
                 {
+                    // Let the parent finish layout after the shortcut dialog closes.
+                    // Read both the unfocused field and the active native edit surface.
+                    await Task.Delay(80);
+                    window.Refresh();
                     field.Update();
                     CheckOpaque(field, "painted search text");
+                    field.Focus();
                     SendMessage(field.Handle, 0x0102, new IntPtr('A'), IntPtr.Zero); // drawn without WM_PAINT
                     CheckOpaque(field, "typed search text");
                 }
