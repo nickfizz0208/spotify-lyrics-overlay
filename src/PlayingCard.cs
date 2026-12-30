@@ -63,7 +63,7 @@ internal sealed partial class Overlay
     {
         if (playingCard == null || playingCard.IsDisposed)
             playingCard = new PlayingCard(syncedLyrics, cardPosition, p => { cardPosition = p; SaveCard(); });
-        playingCard.UpdateTrack(syncedLyrics.CardTrack);
+        playingCard.UpdateTrack(syncedLyrics.CardTrack, Styled ? activeProfile[21] : syncedLyrics.Presentation[6]);
     }
 }
 
@@ -90,6 +90,7 @@ internal sealed class PlayingCard : Form
 
     internal PlayingCard(SyncedLyrics lyrics, Point? position, Action<Point> remember)
     {
+        transition.Tick += AdvanceFade;
         source = lyrics;
         moved = remember;
         FormBorderStyle = FormBorderStyle.None;
@@ -139,10 +140,52 @@ internal sealed class PlayingCard : Form
             a.Artist == b.Artist && a.Album == b.Album && Math.Round(a.Length) == Math.Round(b.Length));
     }
 
-    internal void UpdateTrack(Track next)
+    private readonly Timer transition = new Timer { Interval = 16 };
+    private readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
+    private Bitmap outgoing;
+    private int fadeOutMs, fadeInMs;
+    private bool artOnly;
+
+    // Flatten the visible content before replacing it. Rapid skips never queue previous tracks.
+    private void BeginFade(int speed, bool artwork)
+    {
+        if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+        if (!artwork && outgoing != null && !artOnly && clock.ElapsedMilliseconds < fadeOutMs) return;
+        var frame = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        using (var g = Graphics.FromImage(frame))
+        {
+            g.Clear(BackColor);
+            PaintContent(g);
+        }
+        if (outgoing != null) outgoing.Dispose();
+        outgoing = frame;
+        artOnly = artwork;
+        // A slow thumbnail never holds up the title. Fade in the placeholder after this bounded lead.
+        fadeOutMs = artwork ? 0 : speed == 0 ? 65 : speed == 2 ? 140 : 100;
+        fadeInMs = speed == 0 ? 90 : speed == 2 ? 196 : 140;
+        clock.Restart();
+        transition.Start();
+    }
+
+    private void AdvanceFade(object sender, EventArgs args)
+    {
+        if (clock.ElapsedMilliseconds >= fadeOutMs + fadeInMs) EndFade();
+        Invalidate();
+    }
+
+    private void EndFade()
+    {
+        transition.Stop();
+        clock.Reset();
+        if (outgoing != null) outgoing.Dispose();
+        outgoing = null;
+    }
+
+    internal void UpdateTrack(Track next, int speed)
     {
         bool changed = !Same(track, next);
         bool redraw = changed || (next != null && track.Playing != next.Playing);
+        if (changed && Visible) BeginFade(speed, false);
         track = next;
         if (changed)
         {
@@ -157,7 +200,7 @@ internal sealed class PlayingCard : Form
             coverTint = Color.Empty;
         }
         if (!Visible) { Show(); redraw = true; }
-        if (track != null && !requested && track.Artwork != null) LoadCover(track.Artwork, generation);
+        if (track != null && !requested && track.Artwork != null) LoadCover(track.Artwork, generation, speed);
         int value = track == null || track.Length <= 0 ? 0 :
             (int)(Math.Max(0, Math.Min(1, track.PositionAt(DateTimeOffset.UtcNow) / track.Length)) * (Width - Height));
         if (redraw || value != progress) { progress = value; Invalidate(); }
@@ -184,14 +227,33 @@ internal sealed class PlayingCard : Form
         return Color.FromArgb(16 + (int)(red * scale), 16 + (int)(green * scale), 18 + (int)(blue * scale));
     }
 
-    private async void LoadCover(Func<Bitmap> read, int version)
+    private async void LoadCover(Func<Bitmap> read, int version, int speed)
     {
         requested = true;
         Bitmap image;
-        try { image = await Task.Run(read); }
+        try { image = await Task.Run(read).ConfigureAwait(false); }
         catch (Exception) { return; }
         if (image == null) return;
-        if (IsDisposed || version != generation) { image.Dispose(); return; }
+        // A WinForms timer must be started on the card's message loop, even if the
+        // caller had no WinForms synchronization context. Keep ownership until accepted.
+        try
+        {
+            Invoke(new Action(delegate
+            {
+                if (Disposing || IsDisposed || version != generation) return;
+                ApplyCover(image, speed);
+                image = null;
+            }));
+        }
+        catch (InvalidOperationException) { } // Window closed during decode.
+        finally { if (image != null) image.Dispose(); }
+    }
+
+    private void ApplyCover(Bitmap image, int speed)
+    {
+        // Late art dissolves over the same song without fading its text a second time.
+        if (outgoing == null || clock.ElapsedMilliseconds > fadeOutMs)
+            BeginFade(speed, true);
         coverTint = CoverTint(image);
         cover = image;
         Invalidate();
@@ -294,10 +356,33 @@ internal sealed class PlayingCard : Form
         g.FillRectangle(brush, center + 6 * direction - 1, 31, 2, 14);
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    private void PaintContent(Graphics g)
     {
-        var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (outgoing == null) { DrawContent(g); return; }
+        long ms = clock.ElapsedMilliseconds;
+        bool leaving = ms < fadeOutMs;
+        float p = leaving ? (float)ms / fadeOutMs : Math.Min(1f, (float)(ms - fadeOutMs) / fadeInMs);
+        p = p * p * (3 - 2 * p);
+        if (leaving) g.DrawImage(outgoing, ClientRectangle);
+        else DrawContent(g);
+        if (artOnly)
+        {
+            using (var opacity = new System.Drawing.Imaging.ImageAttributes())
+            {
+                opacity.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = 1 - p });
+                g.DrawImage(outgoing, ClientRectangle, 0, 0, outgoing.Width, outgoing.Height, GraphicsUnit.Pixel, opacity);
+            }
+        }
+        else
+        {
+            using (var veil = new SolidBrush(Color.FromArgb((int)(255 * (leaving ? p : 1 - p)), BackColor)))
+                g.FillRectangle(veil, ClientRectangle);
+        }
+    }
+
+    private void DrawContent(Graphics g)
+    {
         float s = Height / 76f;
         if (!coverTint.IsEmpty)
             using (var background = new LinearGradientBrush(ClientRectangle, coverTint, BackColor, LinearGradientMode.Horizontal))
@@ -321,6 +406,13 @@ internal sealed class PlayingCard : Form
         Label(g, status ?? (track == null ? "拖曳移動小卡" : track.Artist), 81, 39, 192, 23, 13,
             status == null ? Color.FromArgb(224, 226, 231) : Accent, false);
 
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        PaintContent(g);
+        float s = Height / 76f;
         g.ScaleTransform(s, s);
         Brush controls = track == null ? Brushes.Gray : Brushes.White;
         DrawSkip(g, controls, 294, -1);
@@ -364,7 +456,13 @@ internal sealed class PlayingCard : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && !IsDisposed) { tip.Dispose(); if (cover != null) cover.Dispose(); }
+        if (disposing && !IsDisposed)
+        {
+            EndFade();
+            transition.Dispose();
+            tip.Dispose();
+            if (cover != null) cover.Dispose();
+        }
         base.Dispose(disposing);
     }
 }
