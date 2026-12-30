@@ -389,21 +389,23 @@ internal sealed partial class Overlay : Form
     // The tray delegates to the same selection handler used by the settings page.
     private void AddOpacity(string title, int initial, Action<int> change)
     {
-        var shortcut = new ToolStripMenuItem(title) { Tag = "\uE790" };
+        var options = menu.OpacityMenu.DropDownItems;
+        options.Add(new TrayMenu.SectionCaption(title));
+        var choices = new System.Collections.Generic.List<ToolStripMenuItem>();
         var model = AppearanceMenu(title, Array.ConvertAll(TextOpacities, p => p + "%"), initial, index =>
         {
             change(index);
-            for (int i = 0; i < shortcut.DropDownItems.Count; i++)
-                ((ToolStripMenuItem)shortcut.DropDownItems[i]).Checked = i == index;
+            for (int i = 0; i < choices.Count; i++)
+                choices[i].Checked = i == index;
         });
         foreach (ToolStripMenuItem item in model.DropDownItems)
         {
             var choice = item;
-            shortcut.DropDownItems.Add(new ToolStripMenuItem(choice.Text, null, delegate { choice.PerformClick(); })
+            choices.Add(new ToolStripMenuItem(choice.Text, null, delegate { choice.PerformClick(); })
                 { Checked = choice.Checked });
         }
         menu.Appearance.Add(model);
-        menu.Items.Insert(menu.Items.IndexOf(menu.Settings), shortcut);
+        options.AddRange(choices.ToArray());
     }
 
     private ToolStripMenuItem AppearanceMenu(string label, string[] values, int selected, Action<int> select,
@@ -653,7 +655,7 @@ internal sealed partial class Overlay : Form
 
     private void RefreshEditCommands()
     {
-        menu.GameMode.Checked = Shortcuts.GameMode;
+        menu.GameMode.Checked = Shortcuts.ManualGameMode;
         menu.GameMode.ToolTipText = Shortcuts.Describe(ShortcutMap.Game);
         if (tray != null) tray.Icon = Shortcuts.GameMode ? gameIcon : trayIcon;
         menu.LockEdit.Checked = Shortcuts.Locked;
@@ -687,7 +689,7 @@ internal sealed partial class Overlay : Form
     {
         mousePressed = false;
         editGeneration++;
-        if (!Shortcuts.SetGameMode(!Shortcuts.GameMode))
+        if (!Shortcuts.SetGameMode(!Shortcuts.ManualGameMode))
             Hint("遊戲模式已關閉", "無法恢復滑鼠編輯，請重新指定快捷鍵。");
         SaveShortcuts();
         RefreshEditCommands();
@@ -977,7 +979,8 @@ internal sealed partial class Overlay : Form
                 delay = Math.Min(delay, syncedLyrics.HighlightDelay((KaraokeMask)shownFrame.Tag, now, Shortcuts.GameMode || gameLoad.Cap(0) != 0));
             }
         }
-        timer.Interval = syncedLyrics.WakeDelay(delay, now);
+        int wake = syncedLyrics.WakeDelay(delay, now);
+        timer.Interval = Shortcuts.AutoGameMode ? Math.Min(wake, 250) : wake;
     }
 
     internal void ImportLyrics()
@@ -1204,7 +1207,7 @@ internal sealed partial class Overlay : Form
         int originalTranslation = syncedLyrics.Translation;
         bool wasVisible = Visible;
         ApplyProfile(null);
-        previousWindow = IntPtr.Zero;
+        previousPid = 0;
         adjusting = true;
         bool applied = false;
         try
