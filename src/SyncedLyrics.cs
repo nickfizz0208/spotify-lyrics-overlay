@@ -805,7 +805,7 @@ internal sealed partial class SyncedLyrics
     }
 
     internal static List<Line> FindLyrics(Track track, CancellationToken token,
-        Func<string, Record> get, Func<string, List<Record>> search, Action instrumental = null)
+        Func<string, Record> get, Func<string, List<Record>> search, Action instrumental = null, bool preferOriginal = true)
     {
         token.ThrowIfCancellationRequested();
         string titleQuery = "track_name=" + Uri.EscapeDataString(track.Title);
@@ -820,6 +820,7 @@ internal sealed partial class SyncedLyrics
             artist = japanese ? "サカナクション" : "sakanaction";
             alternate = japanese ? "sakanaction" : "サカナクション";
         }
+        List<Line> reading = null;
         if (track.Length >= 1 && track.Length <= 3600)
         {
             string signature = titleQuery + "&artist_name=" +
@@ -848,13 +849,28 @@ internal sealed partial class SyncedLyrics
                 (string.IsNullOrEmpty(track.Album) || NormalizeMetadata(exact.albumName) == NormalizeMetadata(track.Album)))
                 instrumental();
             var exactLyrics = BestLyrics(new[] { exact }, track.Title, track.Artist, track.Album, track.Length);
-            if (exactLyrics != null) return exactLyrics;
+            if (exactLyrics != null)
+            {
+                if (!preferOriginal || !ReadingOnly(exactLyrics)) return exactLyrics;
+                reading = exactLyrics;
+            }
         }
 
         string searchByArtist = "/search?track_name=" + Uri.EscapeDataString(CatalogTitle(track.Title, lead)) + "&artist_name=";
         var candidates = search(searchByArtist + Uri.EscapeDataString(artist));
         token.ThrowIfCancellationRequested();
         var lyrics = BestLyrics(candidates, track.Title, track.Artist, track.Album, track.Length);
+        if (lyrics != null && reading != null)
+        {
+            // Borrow only verifiable readings, never a translation or a different timeline.
+            foreach (var line in lyrics)
+            {
+                if (line.Reading != null || !ContainsKana(line.Text)) continue;
+                int i = PairedCue(line, lyrics, reading);
+                if (i >= 0 && Compact(Romanization.ReadKana(line.Text)) == Compact(reading[i].Text))
+                    line.Reading = reading[i].Text;
+            }
+        }
         if (lyrics != null) return lyrics;
         if (alternate != null)
         {
@@ -953,6 +969,7 @@ internal sealed partial class SyncedLyrics
         if (lead == "bts" && key == "spring day") return "봄날";
         if (lead == "lisa" && key == "gurenge") return NormalizeMetadata("紅蓮華");
         if (lead == "lisa" && key == "homura") return "炎";
+        if (lead == "eve" && (key == "kaikai kitan" || key == "kaikaikitan")) return NormalizeMetadata("廻廻奇譚");
         if (lead == "king gnu" && key == "hakujitsu") return "白日";
         if (lead == "yoasobi")
         {
@@ -983,7 +1000,7 @@ internal sealed partial class SyncedLyrics
         string clean = SearchTitle(title);
         string key = SongKey(clean, artist);
         if (NameScript(key) == "Latin" || key == NormalizeMetadata(clean)) return clean;
-        foreach (var original in new[] { "夜に駆ける", "新宝島", "怪獣", "感電", "馬と鹿", "紅蓮華" })
+        foreach (var original in new[] { "夜に駆ける", "新宝島", "怪獣", "感電", "馬と鹿", "紅蓮華", "廻廻奇譚" })
             if (key == NormalizeMetadata(original)) return original;
         return key;
     }
@@ -1100,6 +1117,7 @@ internal sealed partial class SyncedLyrics
         double bestScore = -1;
         bool sameAlbum = false, sameArtist = false;
         double bestDelta = 0;
+        bool bestReading = false;
         foreach (var match in matching)
         {
             double delta = duration > 0 ? Math.Abs(match.Record.duration - duration) : 0;
@@ -1113,7 +1131,9 @@ internal sealed partial class SyncedLyrics
             double span = sung.Last().Seconds - sung[0].Seconds;
             double score = Math.Min(1, span / Math.Max(1, duration)) * 60 +
                 Math.Min(20, sung.Count) + 20 * TimedShare(lyrics) - delta;
-            if (score <= bestScore) continue;
+            bool readingOnly = ReadingOnly(lyrics);
+            if (best != null && (bestReading == readingOnly ? score <= bestScore : readingOnly)) continue;
+            bestReading = readingOnly;
             foreach (var row in lyrics) row.RecordingLength = match.Record.duration;
             best = lyrics;
             bestScore = score;

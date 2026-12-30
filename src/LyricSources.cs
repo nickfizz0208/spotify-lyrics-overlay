@@ -310,11 +310,12 @@ internal sealed partial class SyncedLyrics
         string title = CatalogTitle(track.Title, artist);
         string query = title + " " + (lead == "sakanaction" ? "サカナクション" : artist);
         // Japanese titles keep their kanji; Chinese ones are searched in Simplified.
-        if (!ContainsKana(query) && !JapaneseArtist(artist)) query = Simplified(query);
+        bool japaneseTitle = JapaneseArtist(artist) || (lead == "eve" && title == "廻廻奇譚");
+        if (!ContainsKana(query) && !japaneseTitle) query = Simplified(query);
         var found = SearchCatalog(source, query, token, send).ToList();
         string alternate = LocalArtist(lead);
         if (!found.Any(x => Matches(source, x, track, artist)) &&
-            (alternate != null || (title != track.Title && JapaneseArtist(artist)) ||
+            (alternate != null || (title != track.Title && japaneseTitle) ||
                 Regex.IsMatch(track.Title, @"(Korean|Japanese|English|Chinese) Ver", RegexOptions.IgnoreCase)))
         {
             token.ThrowIfCancellationRequested();
@@ -611,16 +612,23 @@ internal sealed partial class SyncedLyrics
         }
     }
 
-    private List<Line> Fetch(Track track, CancellationToken token, Action<List<Line>> publish, CatalogBatch batch)
+    private bool DefaultOriginal(Track track)
+    {
+        return Provider == Automatic && track.Identity == null && SourceOrder.SequenceEqual(AutomaticOrder);
+    }
+
+    internal List<Line> Fetch(Track track, CancellationToken token, Action<List<Line>> publish, CatalogBatch batch)
     {
         string key = track.Identity ?? track.Key;
         int variant = VariantFor(key);
         if (Provider == Automatic && variant == 0)
         {
+            bool preferOriginal = DefaultOriginal(track);
             int shown = 0;
             Action<int, List<Line>> preview = (source, lines) =>
             {
-                if (token.IsCancellationRequested || Volatile.Read(ref shown) != 0) return;
+                if (token.IsCancellationRequested || Volatile.Read(ref shown) != 0 ||
+                    (preferOriginal && ReadingOnly(lines))) return;
                 // KRC and MatchTiming can still mutate the provider's rows.
                 var snapshot = lines.Select(x => new Line { Source = source, Text = x.Text,
                     Seconds = x.Seconds, Chinese = x.Chinese, Reading = x.Reading, RecordingLength = x.RecordingLength, Words = x.Words }).ToList();
@@ -629,7 +637,10 @@ internal sealed partial class SyncedLyrics
                     publish(clean);
             };
             var best = FastSelection(Translation, token, (id, ct) =>
-                batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke, SourceOrder, track.Length,
+            {
+                var candidate = batch.Read(id, ct, lines => preview(id, lines));
+                return preferOriginal && ReadingOnly(candidate) ? null : candidate;
+            }, preview, Romanize, Karaoke, SourceOrder, track.Length,
                 QualitySelection && track.Identity == null && offset == 0, JapaneseArtist(track.Artist));
             return StripCredits(best, track);
         }
@@ -799,7 +810,8 @@ internal sealed partial class SyncedLyrics
                 }
             };
             var rows = id == Lrclib && skip == 0
-                ? FindLyrics(track, token, Get<Record>, Get<List<Record>>, instrumental)
+                ? FindLyrics(track, token, Get<Record>, Get<List<Record>>, instrumental,
+                    DefaultOriginal(track) && VariantFor(track.Key) == 0)
                 : ProviderLyrics(id, track, token, send, skip, preview);
             token.ThrowIfCancellationRequested();
             if (rows != null) foreach (var row in rows) row.Source = id;

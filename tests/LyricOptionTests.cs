@@ -164,6 +164,86 @@ internal static partial class OverlayUpdateTests
         Assert(source.Lines == final && source.LineIndex == 1, "switch by playback time at the next boundary");
     }
 
+    private static void CheckJapaneseOriginal()
+    {
+        var song = new SyncedLyrics.Track { Artist = "Eve", Title = "Kaikai Kitan", Album = "Fixture", Duration = 120 };
+        Func<string, string, SyncedLyrics.Record> record = (title, text) => new SyncedLyrics.Record {
+            artistName = song.Artist, trackName = title, albumName = song.Album, duration = song.Length, syncedLyrics = text };
+        var latin = record(song.Title, "[00:01]neko ga iru\n[00:04]inu mo iru\n[00:09]sora wa aoi");
+        var original = record("廻廻奇譚", "[00:01]ねこがいる\n[00:04]いぬもいる\n[00:09]そらはあおい");
+        Assert(SyncedLyrics.CatalogTitle(song.Title, song.Artist) == original.trackName &&
+            !SyncedLyrics.SameRecordingTitle(song.Title, original.trackName + " (TV Size)", song.Artist, song.Length) &&
+            !SyncedLyrics.SameRecordingTitle(song.Title, original.trackName, "Other", song.Length),
+            "localized alias is artist-specific and preserves edits");
+        int searches = 0;
+        var rows = SyncedLyrics.FindLyrics(song, CancellationToken.None, path => latin, path => {
+            searches++;
+            return new List<SyncedLyrics.Record> { latin, original };
+        });
+        Assert(searches == 1 && rows != null && rows[0].Text == "ねこがいる" &&
+            rows[0].Reading == "neko ga iru" && rows[0].Chinese == null, "reading-only exact hit yields to aligned original");
+        var shifted = record(original.trackName, "[00:02]ねこがいる\n[00:04]ほしがみえる");
+        var mismatch = SyncedLyrics.FindLyrics(song, CancellationToken.None, path => latin,
+            path => new List<SyncedLyrics.Record> { shifted });
+        Assert(mismatch.All(line => line.Reading == null), "reject unrelated or shifted readings");
+        foreach (var line in rows) line.Source = SyncedLyrics.Lrclib;
+        var engine = new SyncedLyrics { Translation = SyncedLyrics.OnlineTranslation };
+        var roman = SyncedLyrics.Parse(latin.syncedLyrics);
+        foreach (var line in roman) line.Source = SyncedLyrics.Lrclib;
+        int calls = 0;
+        engine.TranslateMissing(roman, CancellationToken.None, (input, token, language) => { calls++; return null; }).GetAwaiter().GetResult();
+        Assert(calls == 0, "no English translation request for romaji");
+        foreach (bool quality in new[] { false, true })
+        {
+            var auto = new SyncedLyrics { QualitySelection = quality };
+            Func<bool, SyncedLyrics.CatalogBatch> create = haveOriginal => new SyncedLyrics.CatalogBatch((id, token, preview, skip) =>
+            {
+                if (id == SyncedLyrics.NetEase && haveOriginal)
+                {
+                    var native = SyncedLyrics.Parse(original.syncedLyrics);
+                    foreach (var line in native) { line.Source = id; line.RecordingLength = song.Length; }
+                    return native;
+                }
+                if (id != SyncedLyrics.Lrclib) return null;
+                if (preview != null) preview(roman);
+                return roman;
+            });
+            int invalid = 0;
+            Action<List<SyncedLyrics.Line>> show = lines => {
+                if (lines[0].Text != "ねこがいる") Interlocked.Increment(ref invalid);
+            };
+            Assert(auto.Fetch(song, CancellationToken.None, show, create(false)) == null && invalid == 0,
+                "no false original or preview when only readings exist");
+            var picked = auto.Fetch(song, CancellationToken.None, show, create(true));
+            Assert(picked != null && picked[0].Text == "ねこがいる" && invalid == 0,
+                "automatic Japanese across providers, quality=" + quality);
+        }
+        var manual = SyncedLyrics.FindLyrics(song, CancellationToken.None, path => latin,
+            path => { throw new Exception("manual lookup replaced"); }, preferOriginal: false);
+        Assert(manual[0].Text == roman[0].Text, "explicit source keeps its exact result");
+        var local = SyncedLyrics.Parse("[00:01]Local test");
+        var imported = new SyncedLyrics((track, token) => { throw new Exception("unexpected fetch"); }, key => local);
+        Task.Run(() => imported.ApplyTrack(song)).GetAwaiter().GetResult();
+        Assert(imported.Lines == local, "local LRC wins");
+
+        int variant;
+        engine.WriteStored(song, roman, 0);
+        Assert(engine.ReadStored(song, out variant) == null, "quarantine only automatic reading cache");
+        engine.WriteStored(song, rows, 0);
+        Assert(engine.ReadStored(song, out variant)[0].Text == "ねこがいる", "replacement survives cache reload");
+        engine.WriteStored(song, roman, 2);
+        Assert(engine.ReadStored(song, out variant) != null && variant == 2, "keep explicit variant");
+        engine.Provider = SyncedLyrics.Lrclib;
+        engine.WriteStored(song, roman, 0);
+        Assert(engine.ReadStored(song, out variant) != null, "keep manual provider");
+        foreach (var text in new[] { "[00:01]the cat is here\n[00:04]we see a blue sky", "[00:01]고양이가 있어요\n[00:04]하늘이 파래요" })
+        {
+            var plain = record(song.Title, text);
+            var kept = SyncedLyrics.FindLyrics(song, CancellationToken.None, path => plain, path => { throw new Exception("unexpected lookup"); });
+            Assert(kept != null && kept[0].Text == text.Split('\n')[0].Substring(7), "native English or Korean exact hit");
+        }
+    }
+
     private static void CheckQualityCache()
     {
         var now = DateTimeOffset.UtcNow;
@@ -311,6 +391,7 @@ internal static partial class OverlayUpdateTests
 
     private static void CheckSmartLanguageAndQuality()
     {
+        CheckJapaneseOriginal();
         CheckQualityCache();
         var zh = new SyncedLyrics.Line { Text = "我们在这里", Chinese = "我們在這裡" };
         zh.PrepareDisplay(false, true, true);

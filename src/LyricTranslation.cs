@@ -184,6 +184,39 @@ internal sealed partial class SyncedLyrics
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern int LCMapString(int locale, int flags, string input, int length, StringBuilder buffer, int size);
 
+    // A Latin title or artist is not language evidence. Require repeated Japanese
+    // grammar and kana-like syllables across cues before treating a file as readings.
+    private static readonly Regex RomanMarker = new Regex(@"^(?:wa|ga|wo|ni|mo|kara|kedo|demo|iru|aru|desu|suru|kimi|boku|watashi|kono|sono|ano|nani|koto|dake|nara|sore|kore|koko|soko|zutto|mou|mada|shite|naru|nai)$");
+    private static readonly Regex RomanSound = new Regex(@"^(?:(?>(?:[kstp]?(?:sh|ch|ts|[bdfghjkmnprstwyz]y?))?[aeiouāīūēō]|n))+$");
+
+    private static bool ReadingOnly(List<Line> rows)
+    {
+        if (rows == null || rows.Count < 2) return false;
+        int words = 0, sounds = 0, cues = 0;
+        var markers = new HashSet<string>();
+        foreach (var row in rows)
+        {
+            string text = row.Text;
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            if (ContainsKana(text) || ContainsHan(text) || Regex.IsMatch(text, "[가-힣]")) return false;
+            if (words >= 160) continue;
+            // More than 32 misses cannot meet 80% in a sample of at most 160 words.
+            if (words - sounds > 32) return false;
+            bool marker = false;
+            foreach (string word in Regex.Split(text.ToLowerInvariant(), @"[^\p{L}]+"))
+            {
+                if (word.Length == 0) continue;
+                if (words >= 160) break;
+                words++;
+                if (word.Length > 64 || !RomanSound.IsMatch(word)) continue;
+                sounds++;
+                if (RomanMarker.IsMatch(word)) { markers.Add(word); marker = true; }
+            }
+            if (marker) cues++;
+        }
+        return words >= 5 && sounds * 5 >= words * 4 && cues >= 2 && markers.Count >= 3;
+    }
+
     private static string Language(string text, bool japaneseSong)
     {
         if (StrongChinese(text)) return null;
@@ -230,6 +263,7 @@ internal sealed partial class SyncedLyrics
     internal async Task TranslateMissing(List<Line> rows, CancellationToken token,
         Func<string[], CancellationToken, string, string[]> translate)
     {
+        if (ReadingOnly(rows)) return;
         bool japanese = (Lines == rows && japaneseSong && rows.All(row => row.Source != 0)) || rows.Any(row => row.Source != 0 && ContainsKana(row.Text));
         Func<string, string> languageFor = text => SmartLanguage ? CueLanguage(text, japanese) : Language(text, japanese);
         int start = index < 0 || index >= rows.Count ? 0 : index;
