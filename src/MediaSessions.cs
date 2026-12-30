@@ -279,7 +279,7 @@ internal sealed partial class SyncedLyrics
         string title = properties.Title.Trim(), artist = properties.Artist.Trim();
         CleanMetadata(player, ref title, ref artist);
         double duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;
-        return new Track
+        var song = new Track
         {
             Artwork = WantArtwork ? Artwork(properties) : null,
             Title = title, Artist = artist,
@@ -291,6 +291,70 @@ internal sealed partial class SyncedLyrics
             Rate = playback.PlaybackRate.GetValueOrDefault(1),
             Player = player,
         };
+        if (WantArtwork && song.Length > 0)
+        {
+            try
+            {
+                song.Seek = Range(session, playback, timeline);
+                if (song.Seek != null) song.Seek.Send = target => SeekCurrent(song, session, target);
+            }
+            catch (Exception) { song.Seek = null; }
+        }
+        return song;
+    }
+
+    internal sealed class SeekRange
+    {
+        internal object Session;
+        internal long Start, End, Min, Max;
+        internal Func<long, bool> Send;
+        internal double Clamp(double fraction)
+        {
+            return Math.Max((Min - Start) / (double)(End - Start),
+                Math.Min((Max - Start) / (double)(End - Start), fraction));
+        }
+        internal long Target(double fraction)
+        {
+            return Math.Max(Min, Math.Min(Max, Start + (long)Math.Round(Clamp(fraction) * (End - Start))));
+        }
+    }
+
+    private static SeekRange Range(GlobalSystemMediaTransportControlsSession session,
+        GlobalSystemMediaTransportControlsSessionPlaybackInfo playback,
+        GlobalSystemMediaTransportControlsSessionTimelineProperties timeline)
+    {
+        if (playback == null || playback.Controls == null || !playback.Controls.IsPlaybackPositionEnabled) return null;
+        long start = timeline.StartTime.Ticks, end = timeline.EndTime.Ticks;
+        long min = Math.Max(start, timeline.MinSeekTime.Ticks), max = Math.Min(end, timeline.MaxSeekTime.Ticks);
+        if (max <= min || end - start <= 0 || end - start >= TimeSpan.TicksPerDay) return null;
+        return new SeekRange { Session = session, Start = start, End = end, Min = min, Max = max };
+    }
+
+    private bool SeekCurrent(Track song, GlobalSystemMediaTransportControlsSession session, long target)
+    {
+        if (session != watched) return false;
+        var properties = Await(session.TryGetMediaPropertiesAsync());
+        if (properties == null) return false;
+        string title = (properties.Title ?? "").Trim(), artist = (properties.Artist ?? "").Trim();
+        CleanMetadata(song.Player, ref title, ref artist);
+        if (title != song.Title || artist != song.Artist || (properties.AlbumTitle ?? "").Trim() != song.Album) return false;
+        var range = Range(session, session.GetPlaybackInfo(), session.GetTimelineProperties());
+        var current = CardTrack;
+        if (range == null || range.Start != song.Seek.Start || range.End != song.Seek.End ||
+            current == null || current.Key != song.Key || current.Seek == null || current.Seek.Session != session ||
+            session != watched || stopped || Volatile.Read(ref wakePosted) != 0) return false;
+        return Await(session.TryChangePlaybackPositionAsync(Math.Max(range.Min, Math.Min(range.Max, target))));
+    }
+
+    internal async Task<bool> SeekCard(Track song, double fraction)
+    {
+        try
+        {
+            var range = song.Seek;
+            return await Task.Run(() => range.Send(range.Target(fraction)));
+        }
+        catch (Exception) { return false; }
+        finally { nextRead = DateTime.MinValue; }
     }
 
     // Send a transport command to the player whose lyrics are on screen.

@@ -177,6 +177,7 @@ internal sealed partial class SyncedLyrics
     internal sealed class Track
     {
         internal Func<System.Drawing.Bitmap> Artwork;
+        internal SeekRange Seek;
         internal string Title, Artist, Album;
         internal double Position, Duration;
         internal DateTimeOffset Updated;

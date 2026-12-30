@@ -243,6 +243,7 @@ internal sealed class PlayingCard : Form
         bool redraw = changed || (next != null && track.Playing != next.Playing);
         if (changed && Visible) BeginFade(speed, false);
         track = next;
+        if (scrubbing != null && !CanSeek(scrubbing)) CancelPreview();
         if (changed)
         {
             generation++;
@@ -380,9 +381,48 @@ internal sealed class PlayingCard : Form
         return logical < 276 ? 0 : logical < 312 ? 1 : logical < 348 ? 2 : logical < 384 ? 3 : 4;
     }
 
+    private Track scrubbing;
+    private double previewFraction;
+    private bool seekPending;
+
+    private bool OnBar(Point p)
+    {
+        return p.Y >= Height - Math.Max(9, Height * 12 / 76) && p.X >= Height / 2 && p.X <= Width - Height / 2;
+    }
+
+    private bool CanSeek(Track current)
+    {
+        return !seekPending && current != null && current.Length > 0 && current.Seek != null &&
+            Same(track, current) && track.Seek != null && track.Seek.Session == current.Seek.Session &&
+            track.Seek.Start == current.Seek.Start && track.Seek.End == current.Seek.End;
+    }
+
+    private void Preview(int x)
+    {
+        if (!CanSeek(scrubbing)) { CancelPreview(); return; }
+        previewFraction = scrubbing.Seek.Clamp((x - Height / 2.0) / (Width - Height));
+        Invalidate();
+    }
+
+    private void CancelPreview()
+    {
+        scrubbing = null;
+        Capture = false;
+        Invalidate();
+    }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
+        if (OnBar(e.Location))
+        {
+            pressed = -1;
+            if (!CanSeek(source.CardTrack)) return;
+            scrubbing = track;
+            Capture = true;
+            Preview(e.X);
+            return;
+        }
         grab = e.Location;
         pressed = Part(e.X);
         pressedState = library;
@@ -393,16 +433,30 @@ internal sealed class PlayingCard : Form
 
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
-        if (!Capture) dragging = false;
+        if (!Capture)
+        {
+            dragging = false;
+            if (scrubbing != null) { scrubbing = null; Invalidate(); }
+        }
         base.OnMouseCaptureChanged(e);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (scrubbing != null) { Preview(e.X); return; }
         if (dragging)
         {
             Point p = Cursor.Position;
             Location = Overlay.ClampLocation(new Point(p.X - grab.X, p.Y - grab.Y), Size, Screen.FromPoint(p).WorkingArea);
+            return;
+        }
+        if (OnBar(e.Location))
+        {
+            int bar = CanSeek(source.CardTrack) ? 5 : 6;
+            if (hover == bar) return;
+            hover = bar;
+            Cursor = bar == 5 ? Cursors.Hand : Cursors.Default;
+            tip.SetToolTip(this, bar == 5 ? "點擊或拖曳調整播放進度" : "目前無法調整播放進度");
             return;
         }
         int part = Part(e.X);
@@ -418,9 +472,21 @@ internal sealed class PlayingCard : Form
     protected override async void OnMouseUp(MouseEventArgs e)
     {
         if (e.Button != MouseButtons.Left) return;
+        if (scrubbing != null)
+        {
+            var song = scrubbing;
+            Preview(e.X);
+            double fraction = previewFraction;
+            CancelPreview();
+            if (e.Y < 0 || e.Y >= Height || !CanSeek(song) || !CanSeek(source.CardTrack)) return;
+            seekPending = true;
+            try { await source.SeekCard(song, fraction); }
+            finally { seekPending = false; }
+            return;
+        }
         Capture = false;
         if (pressed == 0) { preferred = Location; moved(Location); return; }
-        if (pressed != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
+        if (OnBar(e.Location) || pressed != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
         if (pressed >= 1 && pressed <= Commands.Length)
         {
             await source.SendCommand(Commands[pressed - 1]);
@@ -593,7 +659,8 @@ internal sealed class PlayingCard : Form
             pen.Width = 2 * s;
             g.DrawLine(pen, Height / 2, Height - 3 * s, Width - Height / 2, Height - 3 * s);
             pen.Color = colors.Accent;
-            if (progress > 0) g.DrawLine(pen, Height / 2, Height - 3 * s, Height / 2 + progress, Height - 3 * s);
+            int filled = scrubbing == null ? progress : (int)(previewFraction * (Width - Height));
+            if (filled > 0) g.DrawLine(pen, Height / 2, Height - 3 * s, Height / 2 + filled, Height - 3 * s);
         }
     }
 
