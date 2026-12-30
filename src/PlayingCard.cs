@@ -76,7 +76,7 @@ internal sealed partial class Overlay
     {
         if (playingCard == null || playingCard.IsDisposed)
             playingCard = new PlayingCard(syncedLyrics, cardPosition, p => { cardPosition = p; SaveCard(); }, CardScale);
-        playingCard.UpdateTrack(syncedLyrics.CardTrack, Styled ? activeProfile[21] : syncedLyrics.Presentation[6]);
+        playingCard.UpdateTrack(syncedLyrics.CardTrack, Styled ? activeProfile[21] : syncedLyrics.Presentation[6], Shortcuts.GameMode);
     }
 }
 
@@ -109,6 +109,7 @@ internal sealed class PlayingCard : Form
 
     internal void ResizeCard(int value)
     {
+        ClearHover();
         SetTimeX(-1);
         percent = value;
         double scale = cardDpi * value / 9600.0;
@@ -242,6 +243,7 @@ internal sealed class PlayingCard : Form
     {
         if (!Visible)
         {
+            ClearHover();
             SetTimeX(-1);
             if (scrubbing != null) CancelPreview();
         }
@@ -267,10 +269,14 @@ internal sealed class PlayingCard : Form
         outgoing = null;
     }
 
-    internal void UpdateTrack(Track next, int speed)
+    private bool gameMode;
+
+    internal void UpdateTrack(Track next, int speed, bool game = false)
     {
         bool changed = !Same(track, next);
         bool redraw = changed || (next != null && track.Playing != next.Playing);
+        if (gameMode != game || redraw) ClearHover();
+        gameMode = game;
         if (changed && Visible) BeginFade(speed, false);
         if (changed || next == null || track.Length != next.Length) SetTimeX(-1);
         track = next;
@@ -283,8 +289,6 @@ internal sealed class PlayingCard : Form
             requested = false;
             pressed = -1;
             status = null;
-            hover = -1;
-            tip.SetToolTip(this, null);
             if (cover != null) cover.Dispose();
             cover = null;
             palette = CardPalette.Neutral;
@@ -294,8 +298,7 @@ internal sealed class PlayingCard : Form
         if (library != null && (!Api.CanSave || library.Version != Api.LibraryVersion))
         {
             library = null;
-            hover = -1;
-            tip.SetToolTip(this, null);
+            ClearHover();
             redraw = true;
         }
         if (Eligible && !saving && Api.CanSave && DateTime.UtcNow >= checkAt &&
@@ -404,7 +407,28 @@ internal sealed class PlayingCard : Form
 
     private bool Eligible { get { return track != null && track.Player == SyncedLyrics.SpotifyPlayer && track.Length > 0; } }
     private static readonly int[] Commands = { SyncedLyrics.PreviousTrack, SyncedLyrics.TogglePlayback, SyncedLyrics.NextTrack };
-    private static readonly string[] Hints = { "上一首", "播放或暫停", "下一首" };
+    private void ClearHover()
+    {
+        if (hover < 0) return;
+        hover = -1;
+        tip.SetToolTip(this, null);
+        Invalidate();
+    }
+
+    private string TrackHint()
+    {
+        if (track == null) return null;
+        float s = Height / 76f;
+        using (var g = CreateGraphics())
+        using (var title = new Font("Microsoft JhengHei UI", 16 * s, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var artist = new Font("Microsoft JhengHei UI", 13 * s, FontStyle.Regular, GraphicsUnit.Pixel))
+        {
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            if (status == null && g.MeasureString(track.Title, title).Width <= 193 * s &&
+                g.MeasureString(track.Artist, artist).Width <= 192 * s) return null;
+            return track.Title + " — " + track.Artist;
+        }
+    }
 
     // Hit testing and painting use the same logical coordinates at every DPI.
     private int Part(int x)
@@ -470,6 +494,7 @@ internal sealed class PlayingCard : Form
 
     protected override void OnMouseLeave(EventArgs e)
     {
+        ClearHover();
         if (scrubbing == null) SetTimeX(-1);
         base.OnMouseLeave(e);
     }
@@ -507,6 +532,7 @@ internal sealed class PlayingCard : Form
         if (e.Button != MouseButtons.Left) return;
         if (OnBar(e.Location))
         {
+            ClearHover();
             pressed = -1;
             if (!CanSeek(source.CardTrack)) return;
             scrubbing = track;
@@ -542,11 +568,13 @@ internal sealed class PlayingCard : Form
             Location = Overlay.ClampLocation(new Point(p.X - grab.X, p.Y - grab.Y), Size, Screen.FromPoint(p).WorkingArea);
             return;
         }
+        if (!ClientRectangle.Contains(e.Location)) { ClearHover(); SetTimeX(-1); return; }
         if (OnBar(e.Location))
         {
             SetTimeX(track != null && track.Length > 0 ? e.X : -1);
             int bar = CanSeek(source.CardTrack) ? 5 : 6;
             if (hover == bar) return;
+            ClearHover();
             hover = bar;
             Cursor = bar == 5 ? Cursors.Hand : Cursors.Default;
             tip.SetToolTip(this, null);
@@ -556,11 +584,15 @@ internal sealed class PlayingCard : Form
         int part = Part(e.X);
         if (part == hover) return;
         hover = part;
+        Invalidate();
         Cursor = part == 0 ? Cursors.SizeAll : Cursors.Hand;
-        tip.SetToolTip(this, part == 4 ? (!Eligible ? "僅支援可確認的 Spotify 歌曲" :
-            saving ? "確認收藏中" : !Api.CanSave ? "授權 Spotify 收藏" : library == null ? "查詢這首歌的收藏狀態" :
-            library.Saved ? "取消收藏這首歌" : "加入喜愛的歌曲") :
-            part > 0 ? Hints[part - 1] : track == null ? "拖曳移動小卡" : track.Title + " — " + track.Artist);
+        string hint = part == 0 ? TrackHint() : null;
+        if (part == 4 && track != null)
+        {
+            if (!Eligible) hint = "僅支援可確認的 Spotify 歌曲";
+            else if (!Api.CanSave) hint = "授權 Spotify 收藏";
+        }
+        tip.SetToolTip(this, hint);
     }
 
     protected override async void OnMouseUp(MouseEventArgs e)
@@ -614,8 +646,7 @@ internal sealed class PlayingCard : Form
         nextRead = DateTime.UtcNow.AddSeconds(2);
         saving = true;
         status = null;
-        hover = -1;
-        tip.SetToolTip(this, null);
+        ClearHover();
         Invalidate();
         try
         {
@@ -648,7 +679,7 @@ internal sealed class PlayingCard : Form
         finally
         {
             saving = false;
-            if (!IsDisposed) { hover = -1; tip.SetToolTip(this, null); Invalidate(); }
+            if (!IsDisposed) { ClearHover(); Invalidate(); }
         }
     }
 
@@ -725,6 +756,12 @@ internal sealed class PlayingCard : Form
         CardPalette colors = PaintContent(g);
         float s = Height / 76f;
         g.ScaleTransform(Width / 440f, s);
+        if (track != null && hover >= 1 && hover <= 4)
+        {
+            int center = hover == 4 ? 406 : 294 + (hover - 1) * 36;
+            using (var highlight = new SolidBrush(Color.FromArgb(38, colors.Ink)))
+                g.FillEllipse(highlight, center - 16, 22, 32, 32);
+        }
         // Use the gap between the label and previous-track glyph without changing hit testing.
         if (track != null && track.Playing)
         {
