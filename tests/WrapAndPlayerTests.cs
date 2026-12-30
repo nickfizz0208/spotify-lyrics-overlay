@@ -1044,6 +1044,9 @@ internal static partial class OverlayUpdateTests
     [System.Runtime.InteropServices.DllImport("gdi32.dll")]
     private static extern bool BitBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, int operation);
 
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool GdiFlush();
+
     // Reads the window's own pixels: a screenshot can look right while alpha is zero.
     private static void CheckOpaque(System.Windows.Forms.Control control, string label)
     {
@@ -1057,6 +1060,7 @@ internal static partial class OverlayUpdateTests
             try
             {
                 Assert(BitBlt(memory, 0, 0, width, height, source, 0, 0, 0x00CC0020), "read " + label);
+                GdiFlush(); // Complete the GDI copy before reading DIB memory.
                 for (int i = 0; i < width * height; i++)
                 {
                     var color = Color.FromArgb(System.Runtime.InteropServices.Marshal.ReadInt32(pixels, i * 4));
@@ -1072,7 +1076,7 @@ internal static partial class OverlayUpdateTests
                 g.ReleaseHdc(source);
             }
         }
-        Assert(clear == 0 && bright > 0, label + " must be opaque on glass; non-opaque=" + clear + " bright=" + bright);
+        Assert(clear == 0 && bright > 0, label + " must be opaque on glass; non-opaque=" + clear + " bright=" + bright + " visible=" + control.Visible + " size=" + control.ClientSize);
     }
 
     private static void CheckSettingsWindow()

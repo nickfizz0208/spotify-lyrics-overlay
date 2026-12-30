@@ -76,6 +76,13 @@ internal static partial class OverlayUpdateTests
         SyncedLyrics.FindLyrics(piece, CancellationToken.None, path => info,
             path => new List<SyncedLyrics.Record>(), () => instrumental = true);
         Assert(!instrumental, "do not classify a different recording as instrumental");
+        var health = new SyncedLyrics();
+        health.RecordSuccess(SyncedLyrics.NetEase, 100, 1);
+        Assert(health.ComparisonOrder()[0] == SyncedLyrics.NetEase, "healthy provider leads comparison only");
+        health.RecordFailure(SyncedLyrics.NetEase, new WebException("timeout", WebExceptionStatus.Timeout));
+        health.RecordFailure(SyncedLyrics.NetEase, new WebException("timeout", WebExceptionStatus.Timeout));
+        Assert(health.ComparisonOrder().Last() == SyncedLyrics.NetEase && health.BlockedUntil(SyncedLyrics.NetEase) > DateTime.UtcNow.AddSeconds(8),
+            "escalate consecutive outages without changing automatic source priority");
         source.RecordFailure(SyncedLyrics.Kugou, new RequestStatusException((HttpStatusCode)429, "120"));
         source.RecordFailure(SyncedLyrics.Kugou, new RequestStatusException((HttpStatusCode)429, "30"));
         Assert(source.BlockedUntil(SyncedLyrics.Kugou) >= now.AddSeconds(119) &&
@@ -461,6 +468,21 @@ internal static partial class OverlayUpdateTests
         Func<int,double,List<SyncedLyrics.Line>> clockSeries = (id, rate) => Enumerable.Range(0,16)
             .Select(n => new SyncedLyrics.Line { Source = id, RecordingLength = 180,
                 Seconds = (10 + 10*n) * (1+rate), Text = "point"+(char)('a'+n) }).ToList();
+        var hinge = clockSeries(1,0);
+        foreach (var point in hinge) point.Seconds += Math.Max(0, point.Seconds-90)*.008;
+        var leftClock = clockSeries(2,0);
+        var rightClock = clockSeries(3,0);
+        var segmentClock = new SyncedLyrics();
+        Assert(!SyncedLyrics.FitSegments(hinge,new[]{leftClock,leftClock},180) &&
+            SyncedLyrics.FitSegments(hinge,new[]{leftClock,rightClock},180) &&
+            Math.Abs(segmentClock.Calibrated(60,hinge)-60)<.001 &&
+            Math.Abs(segmentClock.Calibrated(150,hinge)-150.48)<.001, "two clocks support continuous second-half drift");
+        rightClock[7].Seconds += 1;
+        Assert(!SyncedLyrics.FitSegments(clockSeries(1,0), new[]{leftClock,rightClock},180),
+            "reject a splice when fitting two segments");
+        var nearAlbum = new Dictionary<string,object>{{"duration",180.4},{"album_name","Morning"}};
+        Assert(SyncedLyrics.RecordingDistance(SyncedLyrics.Kugou, nearAlbum,
+            new SyncedLyrics.Track{Album="Morning",Duration=180}) < 0, "album resolves close catalog durations");
         var drift = clockSeries(1,.005);
         var refA = clockSeries(2,0);
         var refB = clockSeries(3,0);

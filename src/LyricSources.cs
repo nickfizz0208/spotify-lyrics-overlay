@@ -188,6 +188,17 @@ internal sealed partial class SyncedLyrics
         return SameRecordingTitle(track.Title, title, track.Artist, track.Length);
     }
 
+    internal static double RecordingDistance(int source, object song, Track track)
+    {
+        string album = source == Kugou ? Str(song, "album_name") :
+            Str(song, source == NetEase ? "al" : "album", "name");
+        double distance = Math.Abs(Duration(source, song) - track.Length);
+        // Album agreement may break a near tie, never override a materially different duration.
+        if (!string.IsNullOrWhiteSpace(track.Album) && !string.IsNullOrWhiteSpace(album) &&
+            NormalizeMetadata(album) == NormalizeMetadata(track.Album)) distance -= .8;
+        return distance;
+    }
+
     private static bool Matches(int source, object song, Track track, string artist)
     {
         if (!SameTitle(source, song, track)) return false;
@@ -322,7 +333,7 @@ internal sealed partial class SyncedLyrics
             }
         }
         var matched = found.Where(song => Matches(source, song, track, artist))
-            .OrderBy(song => Math.Abs(Duration(source, song) - track.Length)).ToList();
+            .OrderBy(song => RecordingDistance(source, song, track)).ToList();
         if (matched.Count == 0) matched = CrossScriptMatches(source, found, track, artist);
         var candidates = matched.Skip(skip).Take(2);
         foreach (var song in candidates)
@@ -572,6 +583,8 @@ internal sealed partial class SyncedLyrics
                         MatchTiming(selected, other);
                         FillExtras(selected, other, translation != OriginalOnly);
                     }
+                if (!custom && completed.Length >= 3 && FitSegments(selected, completed.Select(id => jobs[id].Result), duration))
+                    return selected;
                 if (correction != 0 && !selected.Any(x => x.Words != null))
                     foreach (var row in selected) row.AutomaticOffset = correction;
                 else if (correction == 0 && !custom && completed.Length >= 3)
@@ -689,8 +702,10 @@ internal sealed partial class SyncedLyrics
         }
     }
 
-    private readonly DateTime[] cooldowns = new DateTime[Providers.Length];
-    private readonly SemaphoreSlim[] slots = Providers.Select(x => new SemaphoreSlim(2, 2)).ToArray();
+    private int[] outageCount = new int[Providers.Length];
+    private double[] serviceCosts = new double[Providers.Length];
+    private DateTime[] cooldowns = new DateTime[Providers.Length];
+    private SemaphoreSlim[] slots = Providers.Select(x => new SemaphoreSlim(2, 2)).ToArray();
 
     internal DateTime BlockedUntil(int id)
     {
@@ -710,9 +725,34 @@ internal sealed partial class SyncedLyrics
         DateTime now = DateTime.UtcNow;
         DateTime until;
         if (code == 429 || !string.IsNullOrEmpty(after)) until = RetryUntil(after, now);
-        else if (error.Status == WebExceptionStatus.Timeout || code >= 500) until = now.AddSeconds(5);
+        else if (error.Status == WebExceptionStatus.Timeout || error.Status == WebExceptionStatus.ConnectFailure ||
+            error.Status == WebExceptionStatus.NameResolutionFailure || code >= 500)
+        {
+            lock (cooldowns)
+            {
+                int failures = outageCount[id] = Math.Min(5, outageCount[id] + 1);
+                until = now.AddSeconds(Math.Min(60, 5 << (failures - 1)));
+            }
+        }
         else return;
         lock (cooldowns) if (until > cooldowns[id]) cooldowns[id] = until;
+    }
+
+    internal void RecordSuccess(int id, double elapsed, double quality)
+    {
+        lock (cooldowns)
+        {
+            outageCount[id] = 0;
+            double cost = Math.Max(1, elapsed) / Math.Max(.25, Math.Min(1, quality));
+            serviceCosts[id] = serviceCosts[id] == 0 ? cost : .7 * serviceCosts[id] + .3 * cost;
+        }
+    }
+
+    // Optimize the manual comparison order only. Automatic and custom priorities remain authoritative.
+    internal int[] ComparisonOrder()
+    {
+        lock (cooldowns) return SourceOrder.OrderBy(id => cooldowns[id] > DateTime.UtcNow)
+            .ThenBy(id => serviceCosts[id] == 0 ? 1500 : serviceCosts[id]).ToArray();
     }
 
     private static bool ServiceError(Exception ex)
@@ -728,13 +768,16 @@ internal sealed partial class SyncedLyrics
         try
         {
             if (DateTime.UtcNow < BlockedUntil(id)) throw new IOException("歌詞來源暫停查詢");
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+            bool failed = false;
             // Observe HTTP status even when optional KRC keeps the original LRC.
             Request send = (url, ct, referer, body) =>
             {
                 try { return Json(url, ct, referer, body); }
                 catch (WebException error)
                 {
-                    RecordFailure(id, error);
+                    failed = true;
+                    if (!ct.IsCancellationRequested) RecordFailure(id, error);
                     if (error.Response != null) error.Response.Close();
                     throw;
                 }
@@ -742,12 +785,15 @@ internal sealed partial class SyncedLyrics
             var rows = id == Lrclib && skip == 0
                 ? FindLyrics(track, token, Get<Record>, Get<List<Record>>, instrumental)
                 : ProviderLyrics(id, track, token, send, skip, preview);
+            token.ThrowIfCancellationRequested();
             if (rows != null) foreach (var row in rows) row.Source = id;
+            if (!failed) RecordSuccess(id, elapsed.Elapsed.TotalMilliseconds,
+                rows == null || rows.Count == 0 ? .25 : .5 + .3 * TimedShare(rows) + .2 * TranslationShare(rows));
             return rows;
         }
         catch (Exception ex)
         {
-            if (id == Lrclib && ex is WebException) RecordFailure(id, (WebException)ex);
+            if (!token.IsCancellationRequested && id == Lrclib && ex is WebException) RecordFailure(id, (WebException)ex);
             token.ThrowIfCancellationRequested();
             if (!ServiceError(ex) || (id == Lrclib && ex is WebException)) throw;
             throw new IOException("歌詞服務回應異常", ex);

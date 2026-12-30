@@ -133,6 +133,56 @@ internal sealed partial class SyncedLyrics
         return true;
     }
 
+    // A continuous clock with a hinge at mid-song. Both halves need independent
+    // evidence. A cut or isolated bad timestamp must not warp the whole recording.
+    internal static bool FitSegments(List<Line> selected, IEnumerable<List<Line>> alternatives, double duration)
+    {
+        if (duration < 90 || !ValidRecording(selected, duration) || selected.Count < 12 ||
+            selected.Any(r => r.Source == 0 || r.Words != null)) return false;
+        var src = Anchors(selected);
+        var seen = new HashSet<int> { selected[0].Source };
+        var fits = new List<double[]>();
+        double mid = duration / 2;
+        foreach (var other in alternatives)
+        {
+            if (!ValidRecording(other, duration) || other[0].Source == 0 || !seen.Add(other[0].Source)) continue;
+            var points = Anchors(other).Where(p => src.ContainsKey(p.Key) && !double.IsNaN(src[p.Key] + p.Value))
+                .OrderBy(p => p.Value).ToArray();
+            if (points.Length < Math.Max(12, src.Count * .75) || points[0].Value > duration * .2 ||
+                points.Last().Value < duration * .8 || !points.Any(p => Math.Abs(p.Value-mid) < .08*duration)) continue;
+            var fit = new double[4];
+            for (int side = 0; side < 2; side++)
+            {
+                var group = points.Where(p => side == 0 ? p.Value <= mid : p.Value >= mid).ToArray();
+                if (group.Length < 5) return false;
+                double x = group.Average(p => p.Value), y = group.Average(p => src[p.Key] - p.Value);
+                double variance = group.Sum(p => (p.Value-x)*(p.Value-x));
+                if (variance < 1) return false;
+                double rate = group.Sum(p => (p.Value-x)*(src[p.Key]-p.Value-y)) / variance;
+                if (Math.Abs(rate) > .010001) return false;
+                fit[side] = rate;
+                fit[2+side] = y + rate*(mid-x);
+            }
+            if (Math.Abs(fit[2]-fit[3]) > .09 || Math.Abs(fit[0]-fit[1])*mid < .35) return false;
+            double center = (fit[2]+fit[3])/2;
+            if (points.Any(p => Math.Abs(src[p.Key]-p.Value-center-(p.Value-mid)*fit[p.Value < mid ? 0 : 1]) > .12))
+                return false;
+            var knots = new[] { center-mid*fit[0], center, center+mid*fit[1] };
+            if (knots.Any(k => Math.Abs(k) > 1.5)) return false;
+            fits.Add(knots);
+        }
+        if (fits.Count < 2 || Enumerable.Range(0,3).Any(i => fits.Max(f=>f[i])-fits.Min(f=>f[i]) > .12)) return false;
+        double a = fits.Average(f=>f[0]), b = fits.Average(f=>f[1]), c = fits.Average(f=>f[2]);
+        foreach (var row in selected)
+        {
+            row.AutomaticOffset = a;
+            row.AutomaticRate = (b-a)/mid;
+            row.RateChange = (c-2*b+a)/mid;
+            row.RatePivot = mid;
+        }
+        return true;
+    }
+
     // Positive means show the selected lyrics earlier. A cover, remix, repeated
     // chorus or different cut must not produce a global clock adjustment.
     internal static double ConsensusOffset(List<Line> selected, IEnumerable<List<Line>> alternatives)

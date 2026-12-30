@@ -177,6 +177,7 @@ internal sealed partial class SyncedLyrics
             preloadMode = ready.preloadMode;
             preloadExpiry = ready.preloadExpiry;
             backup = ready.backup;
+            if (backup != null) backup.preloadOwner = track.Key;
             following = ready.following;
             preloadOwner = track.Key;
         }
@@ -271,7 +272,8 @@ internal sealed partial class SyncedLyrics
             backup != null || SameQueueSong(next, following) || SameQueueSong(current, following) ||
             preloadMode != QueueMode() || lookup != null || DateTime.UtcNow < BlockedUntil(Provider)) return;
         backup = new SyncedLyrics(download, readLocal) { Provider = Provider, Translation = Translation,
-            Romanize = Romanize, Karaoke = Karaoke, SourceOrder = SourceOrder, UseDisk = UseDisk };
+            Romanize = Romanize, Karaoke = Karaoke, SourceOrder = SourceOrder, UseDisk = UseDisk,
+            cooldowns = cooldowns, serviceCosts = serviceCosts, outageCount = outageCount, slots = slots };
         await backup.WarmQueue(current, following);
     }
 
@@ -283,7 +285,8 @@ internal sealed partial class SyncedLyrics
         candidate = next;
         preloadMode = QueueMode();
         preloadExpiry = DateTime.UtcNow.AddMinutes(1);
-        if (cache.Any(p => p.Value.Lines != null && p.Key.StartsWith(next.Title + "\n" + next.Artist + "\n", StringComparison.Ordinal))) return;
+        List<Line> cachedRows;
+        if (TryGetCachedLyrics(next.Key, DateTime.UtcNow, out cachedRows) && cachedRows != null) return;
         var request = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         warmup = request;
         var token = request.Token;
@@ -333,6 +336,7 @@ internal sealed partial class SyncedLyrics
                 {
                     token.ThrowIfCancellationRequested();
                     if (warmup != request || preloadMode != QueueMode()) return;
+                    if (!japanese && !System.Text.RegularExpressions.Regex.IsMatch(row.Text, "[가-힣]")) continue;
                     var work = BackgroundReading(row.Text, japanese, row.Reading);
                     if (work == null) break;
                     var reading = await work;

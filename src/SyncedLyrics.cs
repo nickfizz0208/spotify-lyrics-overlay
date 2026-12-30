@@ -115,7 +115,8 @@ internal sealed partial class SyncedLyrics
                 {
                     int sourceId = Lines[Math.Max(0, index)].Source;
                     string source = (sourceId == 0 ? "本機" : Providers[sourceId]) + loadStatus;
-                    if (offset == 0 && Lines[0].AutomaticRate != 0) source += " · 漸進校時";
+                    if (offset == 0 && Lines[0].RatePivot > 0) source += " · 分段校時";
+                    else if (offset == 0 && Lines[0].AutomaticRate != 0) source += " · 漸進校時";
                     else if (offset == 0 && EffectiveOffset(Lines) != 0)
                         source += " · 自動校時 " + EffectiveOffset(Lines).ToString("+0.00;-0.00") + " 秒";
                     if (Translation != OriginalOnly && !Lines.Any(x => !string.IsNullOrEmpty(x.Chinese)))
@@ -144,7 +145,7 @@ internal sealed partial class SyncedLyrics
 
     internal sealed class Line
     {
-        internal double Seconds, AutomaticOffset, AutomaticRate, RecordingLength;
+        internal double Seconds, AutomaticOffset, AutomaticRate, RateChange, RatePivot, RecordingLength;
         internal string Text, Chinese, Reading;
         internal string Display { get { return display ?? Text; } }
         private string display;
@@ -510,11 +511,11 @@ internal sealed partial class SyncedLyrics
                 {
                     var timed = await words;
                     if (lookup != request || latestTrack == null || latestTrack.Key != key) return;
-                    if (lyrics[0].AutomaticOffset == 0 && lyrics[0].AutomaticRate == 0) MatchTiming(lyrics, timed);
+                    if (lyrics[0].RatePivot == 0 && lyrics[0].AutomaticOffset == 0 && lyrics[0].AutomaticRate == 0) MatchTiming(lyrics, timed);
                     FillExtras(lyrics, timed, Translation != OriginalOnly);
                     // Prefer a fully word-timed version of the same recording over a guess,
                     // unless the user picked this version on purpose.
-                    var better = VariantFor(key) > 0 || lyrics[0].AutomaticOffset != 0 || lyrics[0].AutomaticRate != 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, query), Translation != OriginalOnly);
+                    var better = VariantFor(key) > 0 || lyrics[0].RatePivot > 0 || lyrics[0].AutomaticOffset != 0 || lyrics[0].AutomaticRate != 0 ? lyrics : PreferTimed(lyrics, StripCredits(timed, query), Translation != OriginalOnly);
                     if (better != lyrics)
                     {
                         lyrics = better;
