@@ -597,6 +597,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             })));
         card.AddRow(new Row("自動遊戲模式", "NBA2K27 或已設定的遊戲在前景時暫停滑鼠編輯",
             new ToggleSwitch(overlay.Shortcuts.AutoGameMode, overlay.SetAutoGameMode)));
+        card.AddRow(new Row("滑鼠懸停時淡化", "滑鼠移到歌詞上時，歌詞與底色會一起變淡，移開後恢復",
+            new ToggleSwitch(overlay.DimOnHover, overlay.SetDimOnHover)));
         card.AddRow(new Row("鎖定字幕編輯", "只鎖定調整工具列，歌詞和播放控制照常",
             new ToggleSwitch(overlay.Shortcuts.Locked, on =>
             {
@@ -751,7 +753,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             (Hints.ContainsKey(item.Text) && Hints[item.Text].IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
-        bool lockResult = "鎖定字幕編輯".Contains(query) || "自動遊戲模式".Contains(query);
+        bool lockResult = "滑鼠懸停時淡化".Contains(query) || "鎖定字幕編輯".Contains(query) || "自動遊戲模式".Contains(query);
         bool themeResult = MotionLabels.Any(x => x.Contains(query)) || SpacingLabels.Any(x => x.Contains(query)) || DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
         bool shortcutResult = "快捷鍵".Contains(query);
         var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !themeResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
