@@ -300,8 +300,9 @@ internal sealed partial class SyncedLyrics
                 variant = other;
             }
         }
-        // Ignore stale automatic transliterations without deleting manual choices or corrections.
-        if (variant == 0 && DefaultOriginal(track) && ReadingOnly(rows) && QueryFor(track) == track) return null;
+        // Bypass only suspect automatic entries. Keep manual choices and corrections intact.
+        if (rows != null && variant == 0 && DefaultOriginal(track) &&
+            (ReadingOnly(rows) || (JapaneseOriginal(track) && LatinSubstitute(rows))) && QueryFor(track) == track) return null;
         // Older caches may include a localized artist/title header. Never
         // modify the cache file or the original import.
         if (rows != null && track.Length > 0 && rows.Last().Seconds > track.Length + 3) return null;

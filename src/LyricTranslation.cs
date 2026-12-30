@@ -261,9 +261,9 @@ internal sealed partial class SyncedLyrics
     }
 
     internal async Task TranslateMissing(List<Line> rows, CancellationToken token,
-        Func<string[], CancellationToken, string, string[]> translate)
+        Func<string[], CancellationToken, string, string[]> translate, Track recording = null)
     {
-        if (ReadingOnly(rows)) return;
+        if (ReadingOnly(rows) || (JapaneseOriginal(recording) && LatinSubstitute(rows))) return;
         bool japanese = (Lines == rows && japaneseSong && rows.All(row => row.Source != 0)) || rows.Any(row => row.Source != 0 && ContainsKana(row.Text));
         Func<string, string> languageFor = text => SmartLanguage ? CueLanguage(text, japanese) : Language(text, japanese);
         int start = index < 0 || index >= rows.Count ? 0 : index;

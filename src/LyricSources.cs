@@ -300,7 +300,7 @@ internal sealed partial class SyncedLyrics
 
     // skip > 0 asks for a later search result of the same catalog ("換一個歌詞版本").
     internal static List<Line> ProviderLyrics(int source, Track track, CancellationToken token, Request send = null,
-        int skip = 0, Action<List<Line>> preview = null)
+        int skip = 0, Action<List<Line>> preview = null, bool japaneseOriginal = false)
     {
         token.ThrowIfCancellationRequested();
         if (source == Lrclib) return skip > 0 ? null : Download(track, token);
@@ -310,7 +310,7 @@ internal sealed partial class SyncedLyrics
         string title = CatalogTitle(track.Title, artist);
         string query = title + " " + (lead == "sakanaction" ? "サカナクション" : artist);
         // Japanese titles keep their kanji; Chinese ones are searched in Simplified.
-        bool japaneseTitle = JapaneseArtist(artist) || (lead == "eve" && title == "廻廻奇譚");
+        bool japaneseTitle = japaneseOriginal || JapaneseArtist(artist) || (lead == "eve" && title == "廻廻奇譚");
         if (!ContainsKana(query) && !japaneseTitle) query = Simplified(query);
         var found = SearchCatalog(source, query, token, send).ToList();
         string alternate = LocalArtist(lead);
@@ -350,6 +350,7 @@ internal sealed partial class SyncedLyrics
             });
             if (rows != null && (track.Length <= 0 || rows.Last().Seconds <= track.Length + 3))
             {
+                if (japaneseOriginal && LatinSubstitute(rows)) continue;
                 double length = Duration(source, song);
                 foreach (var row in rows) row.RecordingLength = length;
                 return rows;
@@ -624,11 +625,14 @@ internal sealed partial class SyncedLyrics
         if (Provider == Automatic && variant == 0)
         {
             bool preferOriginal = DefaultOriginal(track);
+            bool japaneseOriginal = preferOriginal && JapaneseOriginal(track);
+            Func<List<Line>, bool> reject = result => preferOriginal &&
+                ((japaneseOriginal && LatinSubstitute(result)) || ReadingOnly(result));
             int shown = 0;
             Action<int, List<Line>> preview = (source, lines) =>
             {
                 if (token.IsCancellationRequested || Volatile.Read(ref shown) != 0 ||
-                    (preferOriginal && ReadingOnly(lines))) return;
+                    reject(lines)) return;
                 // KRC and MatchTiming can still mutate the provider's rows.
                 var snapshot = lines.Select(x => new Line { Source = source, Text = x.Text,
                     Seconds = x.Seconds, Chinese = x.Chinese, Reading = x.Reading, RecordingLength = x.RecordingLength, Words = x.Words }).ToList();
@@ -639,7 +643,7 @@ internal sealed partial class SyncedLyrics
             var best = FastSelection(Translation, token, (id, ct) =>
             {
                 var candidate = batch.Read(id, ct, lines => preview(id, lines));
-                return preferOriginal && ReadingOnly(candidate) ? null : candidate;
+                return reject(candidate) ? null : candidate;
             }, preview, Romanize, Karaoke, SourceOrder, track.Length,
                 QualitySelection && track.Identity == null && offset == 0, JapaneseArtist(track.Artist));
             return StripCredits(best, track);
@@ -809,10 +813,11 @@ internal sealed partial class SyncedLyrics
                     throw;
                 }
             };
+            bool automatic = skip == 0 && DefaultOriginal(track) && VariantFor(track.Key) == 0;
             var rows = id == Lrclib && skip == 0
                 ? FindLyrics(track, token, Get<Record>, Get<List<Record>>, instrumental,
-                    DefaultOriginal(track) && VariantFor(track.Key) == 0)
-                : ProviderLyrics(id, track, token, send, skip, preview);
+                    automatic)
+                : ProviderLyrics(id, track, token, send, skip, preview, automatic && JapaneseOriginal(track));
             token.ThrowIfCancellationRequested();
             if (rows != null) foreach (var row in rows) row.Source = id;
             if (!failed) RecordSuccess(id, elapsed.Elapsed.TotalMilliseconds,
