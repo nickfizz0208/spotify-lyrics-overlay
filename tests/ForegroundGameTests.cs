@@ -79,8 +79,15 @@ internal static class ForegroundGameTests
                 Check(map.Change(ShortcutMap.Game, 0x377) == null, "change shortcut during game");
                 map.Save(root);
                 map.Stop();
-                using (var child = System.Diagnostics.Process.Start(Application.ExecutablePath, path))
+                var start = new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath, path)
                 {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true
+                };
+                using (var child = System.Diagnostics.Process.Start(start))
+                {
+                    Console.Write(child.StandardOutput.ReadToEnd());
                     child.WaitForExit();
                     Check(child.ExitCode == 0, "restart");
                 }
