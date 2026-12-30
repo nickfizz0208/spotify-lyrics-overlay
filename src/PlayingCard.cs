@@ -220,12 +220,36 @@ internal sealed class PlayingCard : Form
         fadeOutMs = artwork ? 0 : speed == 0 ? 65 : speed == 2 ? 140 : 100;
         fadeInMs = speed == 0 ? 90 : speed == 2 ? 196 : 140;
         clock.Restart();
+        UpdateAnimation();
+    }
+
+    // Share the fade timer. Only visible, playing cards need idle animation ticks.
+    private void UpdateAnimation()
+    {
+        if (Disposing || IsDisposed) return;
+        bool playing = track != null && track.Playing;
+        if (!Visible || (outgoing == null && !playing))
+        {
+            transition.Stop();
+            return;
+        }
+        transition.Interval = outgoing == null ? 125 : 16;
         transition.Start();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        UpdateAnimation();
     }
 
     private void AdvanceFade(object sender, EventArgs args)
     {
-        if (clock.ElapsedMilliseconds >= fadeOutMs + fadeInMs) EndFade();
+        if (outgoing != null && clock.ElapsedMilliseconds >= fadeOutMs + fadeInMs)
+        {
+            EndFade();
+            UpdateAnimation();
+        }
         Invalidate();
     }
 
@@ -259,6 +283,7 @@ internal sealed class PlayingCard : Form
             palette = CardPalette.Neutral;
         }
         if (!Visible) { Show(); redraw = true; }
+        else if (redraw) UpdateAnimation();
         if (library != null && (!Api.CanSave || library.Version != Api.LibraryVersion))
         {
             library = null;
@@ -599,7 +624,10 @@ internal sealed class PlayingCard : Form
         using (var background = new LinearGradientBrush(ClientRectangle, BackColor, BackColor, LinearGradientMode.Horizontal))
         {
             background.InterpolationColors = palette.Surface;
+            // Overwrite the entire reusable frame so animation cannot accumulate edge alpha.
+            g.SmoothingMode = SmoothingMode.None;
             g.FillRectangle(background, ClientRectangle);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
         }
         int d = Height - (int)(16 * s);
         var art = new Rectangle((Height - d) / 2, (Height - d) / 2, d, d);
@@ -628,6 +656,20 @@ internal sealed class PlayingCard : Form
         CardPalette colors = PaintContent(g);
         float s = Height / 76f;
         g.ScaleTransform(Width / 440f, s);
+        // Use the gap between the label and previous-track glyph without changing hit testing.
+        if (track != null && track.Playing)
+        {
+            double phase = (Environment.TickCount & 0x7fffffff) / 165.0;
+            using (var pen = new Pen(colors.Accent, 2.4f))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                for (int i = 0; i < 3; i++)
+                {
+                    float half = (float)(4 + 2.5 * Math.Sin(phase + i * 2.1));
+                    g.DrawLine(pen, 274.5f + i * 3.7f, 38 - half, 274.5f + i * 3.7f, 38 + half);
+                }
+            }
+        }
         using (var controls = new SolidBrush(track == null ? colors.Secondary : colors.Ink))
         {
             DrawSkip(g, controls, 294, -1);
