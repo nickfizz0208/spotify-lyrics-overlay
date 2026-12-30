@@ -87,7 +87,7 @@ internal sealed class PlayingCard : Form
     protected override CreateParams CreateParams
     {
         // Request TOPMOST at creation. Form.TopMost calls SetWindowPos without NOACTIVATE.
-        get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x80 | 0x08; return cp; }
+        get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x00080000 | 0x80 | 0x08; return cp; }
     }
 
     internal PlayingCard(SyncedLyrics lyrics, Point? position, Action<Point> remember)
@@ -98,7 +98,7 @@ internal sealed class PlayingCard : Form
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        DoubleBuffered = true;
+        SetStyle(ControlStyles.Opaque, true);
         BackColor = Color.FromArgb(25, 27, 33);
         var area = (position.HasValue ? Screen.FromPoint(position.Value) : Screen.PrimaryScreen).WorkingArea;
         Location = position ?? area.Location;
@@ -106,17 +106,36 @@ internal sealed class PlayingCard : Form
             ClientSize = new Size((int)(440 * graphics.DpiX / 96), (int)(76 * graphics.DpiY / 96));
         int margin = Height / 4;
         Location = Overlay.ClampLocation(position ?? new Point(area.Left + margin, area.Bottom - Height - margin), Size, area);
-        Shape();
     }
 
-    private void Shape()
+    private readonly LyricsFrame.Layer cardLayer = new LyricsFrame.Layer();
+    private Bitmap content;
+
+    // Mask the complete frame once so the two sides of a crossfade share one smooth edge.
+    protected override void OnPaint(PaintEventArgs e)
     {
+        if (Width <= 0 || Height <= 0 || IsDisposed) return;
+        if (content == null || content.Size != ClientSize)
+        {
+            if (content != null) content.Dispose();
+            content = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        }
+        using (var g = Graphics.FromImage(content)) DrawCard(g);
+        LyricsFrame.PresentLayer(Handle, ClientSize, 255, PaintCapsule, null, cardLayer);
+    }
+
+    private void PaintCapsule(Graphics g)
+    {
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        using (var texture = new TextureBrush(content, WrapMode.Clamp))
         using (var path = new GraphicsPath())
         {
             path.AddArc(0, 0, Height, Height, 90, 180);
             path.AddArc(Width - Height, 0, Height, Height, 270, 180);
             path.CloseFigure();
-            Region = new Region(path);
+            g.FillPath(texture, path);
         }
     }
 
@@ -130,7 +149,7 @@ internal sealed class PlayingCard : Form
                 int dpi = m.WParam.ToInt32() & 0xffff;
                 ClientSize = new Size(440 * dpi / 96, 76 * dpi / 96);
             }
-            Shape();
+            Invalidate();
             Location = Overlay.ClampLocation(Location, Size, Screen.FromControl(this).WorkingArea);
         }
         if (m.Msg == 0x21) m.Result = (IntPtr)3; // MA_NOACTIVATE
@@ -482,18 +501,19 @@ internal sealed class PlayingCard : Form
         }
         int d = Height - (int)(16 * s);
         var art = new Rectangle((Height - d) / 2, (Height - d) / 2, d, d);
-        using (var clip = new GraphicsPath())
+        if (cover != null)
         {
-            clip.AddEllipse(art);
-            var state = g.Save();
-            g.SetClip(clip);
-            if (cover != null) g.DrawImage(cover, art);
-            else
+            using (var brush = new TextureBrush(cover, WrapMode.TileFlipXY))
             {
-                using (var brush = new LinearGradientBrush(art, Color.Teal, Color.MidnightBlue, 45f)) g.FillRectangle(brush, art);
-                Label(g, "♪", 0, 0, 76, 76, 28, Color.White, true);
+                brush.TranslateTransform(art.X, art.Y);
+                brush.ScaleTransform((float)d / cover.Width, (float)d / cover.Height);
+                g.FillEllipse(brush, art);
             }
-            g.Restore(state);
+        }
+        else
+        {
+            using (var brush = new LinearGradientBrush(art, Color.Teal, Color.MidnightBlue, 45f)) g.FillEllipse(brush, art);
+            Label(g, "♪", 0, 0, 76, 76, 28, Color.White, true);
         }
         Label(g, track == null ? "等待播放" : track.Title, 80, 12, 193, 27, 16, palette.Ink, false);
         Label(g, status ?? (track == null ? "拖曳移動小卡" : track.Artist), 81, 39, 192, 23, 13,
@@ -501,9 +521,8 @@ internal sealed class PlayingCard : Form
 
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    private void DrawCard(Graphics g)
     {
-        var g = e.Graphics;
         CardPalette colors = PaintContent(g);
         float s = Height / 76f;
         g.ScaleTransform(s, s);
@@ -546,9 +565,15 @@ internal sealed class PlayingCard : Form
     {
         float s = Height / 76f;
         using (var font = new Font("Microsoft JhengHei UI", size * s, size >= 16 ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
-            TextRenderer.DrawText(g, text, font, new Rectangle((int)(x*s), (int)(y*s), (int)(w*s), (int)(h*s)), color,
-                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter |
-                TextFormatFlags.EndEllipsis | (center ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left));
+        using (var brush = new SolidBrush(color))
+        using (var format = new StringFormat(StringFormatFlags.NoWrap))
+        {
+            format.Alignment = center ? StringAlignment.Center : StringAlignment.Near;
+            format.LineAlignment = StringAlignment.Center;
+            format.Trimming = StringTrimming.EllipsisCharacter;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.DrawString(text, font, brush, new RectangleF(x*s, y*s, w*s, h*s), format);
+        }
     }
 
     protected override void Dispose(bool disposing)
@@ -558,6 +583,8 @@ internal sealed class PlayingCard : Form
             generation++;
             EndFade();
             transition.Dispose();
+            cardLayer.Dispose();
+            if (content != null) content.Dispose();
             tip.Dispose();
             if (cover != null) cover.Dispose();
         }
