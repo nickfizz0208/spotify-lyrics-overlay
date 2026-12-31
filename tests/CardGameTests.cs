@@ -479,18 +479,81 @@ internal static class CardGameTests
                 settings.ShowCategory(3);
                 Application.DoEvents();
                 Func<string, SettingsWindow.ToggleSwitch> toggle = title => (SettingsWindow.ToggleSwitch)Find(settings.Content, title);
-                if (mode == "palette") Palette(overlay, source, settings.Content);
+                if (mode == "profiles") Profiles(overlay, settings, toggle);
+                else if (mode == "palette") Palette(overlay, source, settings.Content);
                 else if (mode == "visibility") Visibility(overlay, source, toggle);
                 else GameInput(overlay, source, toggle, under);
                 settings.Close();
             }
             using (var reopened = new Overlay(IntPtr.Zero, new string[0], source))
-                Check(mode == "palette" ? !reopened.CardGradient && reopened.CardTransparency == 22 :
+                if (mode == "profiles") Check(reopened.ProfileNames.Length == 1 &&
+                    reopened.ProfileSummary("Fixture").Contains("Segoe UI") && reopened.CardFollowsGame,
+                    "profile and card preference survive restart");
+                else Check(mode == "palette" ? !reopened.CardGradient && reopened.CardTransparency == 22 :
                     reopened.CardFollowsGame && !reopened.CardFollowsLyrics && (Point?)typeof(Overlay).GetField("cardPosition", Flags).GetValue(reopened) == savedPosition, "preference survived reopen");
             return 0;
         }
         catch (Exception ex) { Console.WriteLine(ex); return 1; }
         finally { Registry.CurrentUser.DeleteSubKeyTree(UpdateWorker.SettingsKey, false); }
+    }
+
+    static void Profiles(Overlay overlay, SettingsWindow settings, Func<string, SettingsWindow.ToggleSwitch> toggle)
+    {
+        var page = settings.Content;
+        Check(overlay.ProfileNames.Length == 0 && Find(page, "遊戲專屬設定") != null, "empty list with add action");
+        var section = toggle("目前播放小卡").Parent.Parent;
+        foreach (string name in new[] { "小卡跟隨歌詞顯示", "小卡跟隨遊戲模式", "漸層背景", "小卡背景透明度", "小卡大小" })
+            Check(Find(page, name).Parent.Parent == section, name);
+        Check(toggle("遊戲模式").Parent.Parent != section && toggle("自動遊戲模式").Parent.Parent == toggle("遊戲模式").Parent.Parent, "separate game section");
+        toggle("小卡跟隨遊戲模式").Flip();
+        string shortcut = overlay.Shortcuts.Describe(ShortcutMap.Game);
+        toggle("自動遊戲模式").Flip();
+        Check(overlay.Shortcuts.AutoGameMode, "auto switch connected");
+        toggle("自動遊戲模式").Flip();
+        var legacy = new[] { 20, 40, 640, 180, 1, 0 };
+        string path = UpdateWorker.SettingsKey + @"\GameProfiles";
+        using (var key = Registry.CurrentUser.CreateSubKey(path))
+        {
+            key.SetValue("Future", "unknown");
+            key.SetValue("Fixture", string.Join(",", legacy));
+        }
+        typeof(Overlay).GetMethod("LoadProfiles", Flags).Invoke(overlay, null);
+        Check(!overlay.WriteProfile("Future", legacy), "unknown format protected");
+        Check(overlay.WriteProfile("Temporary", legacy), "add profile");
+        settings.ShowCategory(3);
+        var pair = (SettingsWindow.ButtonPair)Find(page, "Fixture");
+        Check(pair != null && Find(page, "Temporary") != null && overlay.ProfileSummary("Fixture").Contains("舊版"), "legacy and new rows");
+        var profiles = (System.Collections.Generic.Dictionary<string,int[]>)typeof(Overlay).GetField("profiles", Flags).GetValue(overlay);
+        var apply = typeof(Overlay).GetMethod("ApplyProfile", Flags);
+        apply.Invoke(overlay, new object[] { profiles["Fixture"] });
+        Check(((string)typeof(SettingsWindow.Row).GetField("hint", Flags).GetValue(pair.Parent)).Contains("套用中"), "live applied status");
+        apply.Invoke(overlay, new object[] { null });
+        using (var timer = new Timer { Interval = 100 })
+        {
+            timer.Tick += delegate {
+                foreach (Form f in Application.OpenForms)
+                    if (f.Text == "Fixture · 遊戲設定")
+                    {
+                        timer.Stop();
+                        foreach (Control c in f.Controls)
+                            if (c is ComboBox && ((ComboBox)c).Items.Count == 6) ((ComboBox)c).SelectedIndex = 5;
+                        f.DialogResult = DialogResult.OK;
+                        return;
+                    }
+            };
+            timer.Start();
+            ((SettingsWindow.FlatButton)pair.First).Press();
+        }
+        Check(profiles["Fixture"].Length == 24 && profiles["Fixture"][22] == 5, "edit from list without exe");
+        for (int i = 0; i < 6; i++) if (profiles["Fixture"][i] != legacy[i]) throw new Exception("legacy field changed");
+        string before = string.Join(",", profiles["Fixture"]);
+        Check(overlay.WriteProfile("Temporary", null), "remove by name");
+        Check(before == string.Join(",", profiles["Fixture"]) && shortcut == overlay.Shortcuts.Describe(ShortcutMap.Game) &&
+            !overlay.Shortcuts.AutoGameMode, "other profile and global shortcut unchanged");
+        settings.ShowCategory(3);
+        Check(Find(page, "Temporary") == null && Find(page, "Fixture") != null, "only selected profile removed");
+        using (var key = Registry.CurrentUser.OpenSubKey(path))
+            Check((string)key.GetValue("Future") == "unknown" && key.GetValue("Temporary") == null, "registry siblings intact");
     }
 
     static Point? savedPosition;

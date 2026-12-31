@@ -151,42 +151,93 @@ internal sealed partial class Overlay
         catch (Exception) { }
     }
 
-    internal void ManageProfile(IWin32Window owner, bool remove)
+    internal event Action ProfileChanged;
+    internal string[] ProfileNames { get { return profiles.Keys.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray(); } }
+
+    internal string ProfileSummary(string name)
     {
-        if (testSource != IntPtr.Zero) return;
-        using (var picker = new OpenFileDialog { Filter = "遊戲執行檔|*.exe", Title = remove ? "移除遊戲設定" : "儲存目前浮窗設定" })
+        int[] v;
+        if (!profiles.TryGetValue(name, out v)) return "";
+        return (activeProfile == v ? "套用中" : "未套用") + " · " + v[2] + " × " + v[3] +
+            (v.Length == 6 ? " · 舊版設定" : " · " + GameFonts[v[22]]);
+    }
+
+    internal bool ManageProfile(IWin32Window owner, string name, bool remove)
+    {
+        if (testSource != IntPtr.Zero) return false;
+        if (name == null)
         {
-            if (picker.ShowDialog(owner) != DialogResult.OK) return;
-            string name = Path.GetFileNameWithoutExtension(picker.FileName);
-            previousPid = 0;
-            ApplyProfile(null);
-            int font = 0;
-            if (!remove)
+            using (var picker = new OpenFileDialog { Filter = "遊戲執行檔|*.exe", Title = "新增遊戲設定" })
             {
-                using (var options = new Form { Text = name + " · 遊戲設定", ClientSize = new Size(425, 202),
-                    StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
-                    MaximizeBox = false, MinimizeBox = false })
-                {
-                    var fonts = new ComboBox { Left = 16, Top = 90, Width = 380, DropDownStyle = ComboBoxStyle.DropDownList };
-                    fonts.Items.AddRange(GameFonts);
-                    fonts.SelectedIndex = profiles.ContainsKey(name) && profiles[name].Length == 24 ? profiles[name][22] : 0;
-                    var ok = new Button { Left = 290, Top = 145, Width = 105, Height = 34, Text = "儲存", DialogResult = DialogResult.OK };
-                    options.Controls.AddRange(new Control[] { new Label { Left = 16, Top = 12, Width = 395, Height = 74,
-                        Text = "套用目前的位置、大小、行數、外觀、動畫及更新率。翻譯與拼音沿用目前的顯示偏好，仍受全域開關限制。\r\n選擇遊戲用字型" }, fonts, ok });
-                    if (options.ShowDialog(owner) != DialogResult.OK) return;
-                    font = fonts.SelectedIndex;
-                }
+                if (picker.ShowDialog(owner) != DialogResult.OK) return false;
+                name = Path.GetFileNameWithoutExtension(picker.FileName);
             }
-            var values = CaptureProfile(font);
-            try
-            {
-                using (var key = Registry.CurrentUser.CreateSubKey(ProfilePath))
-                    if (remove) { key.DeleteValue(name, false); profiles.Remove(name); }
-                    else { key.SetValue(name, string.Join(",", values)); profiles[name] = values; }
-                MessageBox.Show(owner, name + (remove ? " 設定已移除" : " 設定已儲存"));
-            }
-            catch (Exception) { MessageBox.Show(owner, "無法更新遊戲設定。"); }
         }
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        int[] saved;
+        profiles.TryGetValue(name, out saved);
+        int[] values = null;
+        if (remove)
+        {
+            if (saved == null || MessageBox.Show(owner, "移除「" + name + "」的專屬設定？", "遊戲設定",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return false;
+        }
+        else
+        {
+            using (var options = new Form { Text = name + " · 遊戲設定", ClientSize = new Size(445, 245),
+                StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false, MinimizeBox = false })
+            {
+                var basis = new ComboBox { Left = 16, Top = 68, Width = 412, DropDownStyle = ComboBoxStyle.DropDownList };
+                if (saved != null) basis.Items.Add("保留已儲存的設定");
+                basis.Items.Add("使用目前全域浮窗的位置、大小、外觀、行數和動畫");
+                basis.SelectedIndex = 0;
+                var fonts = new ComboBox { Left = 16, Top = 145, Width = 412, DropDownStyle = ComboBoxStyle.DropDownList };
+                fonts.Items.AddRange(GameFonts);
+                fonts.SelectedIndex = saved != null && saved.Length == 24 ? saved[22] : 0;
+                var ok = new Button { Left = 320, Top = 194, Width = 108, Height = 34, Text = "儲存", DialogResult = DialogResult.OK };
+                options.Controls.AddRange(new Control[] {
+                    new Label { Left = 16, Top = 14, Width = 412, Height = 50, Text = saved == null ? "新增遊戲設定" :
+                        ProfileSummary(name) + "\r\n位置 (" + saved[0] + ", " + saved[1] + ")" +
+                        (saved.Length == 24 ? " · " + saved[8] + " 行 · " + (saved[12] == 0 ? "自動更新率" : Limits[saved[12]] + " FPS") : "") },
+                    basis, new Label { Left = 16, Top = 108, Width = 412, Height = 36, Text = "遊戲用字型（舊版改字型時，其餘新增欄位沿用全域設定）" }, fonts, ok });
+                if (options.ShowDialog(owner) != DialogResult.OK) return false;
+                bool keep = saved != null && basis.SelectedIndex == 0;
+                if (keep && saved.Length == 6 && fonts.SelectedIndex == 0) return false;
+                if (keep && saved.Length == 24) values = (int[])saved.Clone();
+                else
+                {
+                    values = CaptureProfile(fonts.SelectedIndex);
+                    if (activeProfile != null) { values[0] = home.X; values[1] = home.Y; values[2] = home.Width; values[3] = home.Height; }
+                    if (keep) Array.Copy(saved, values, 6);
+                }
+                values[22] = fonts.SelectedIndex;
+            }
+        }
+        if (WriteProfile(name, values)) return true;
+        MessageBox.Show(owner, "無法更新遊戲設定，原有資料已保留。");
+        return false;
+    }
+
+    internal bool WriteProfile(string name, int[] values)
+    {
+        if (testSource != IntPtr.Zero || string.IsNullOrWhiteSpace(name) || (values != null && !ValidProfile(values))) return false;
+        int[] prior;
+        profiles.TryGetValue(name, out prior);
+        try
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(ProfilePath))
+            {
+                if (prior == null && (values == null || key.GetValue(name) != null)) return false;
+                if (values == null) { key.DeleteValue(name, false); profiles.Remove(name); }
+                else { key.SetValue(name, string.Join(",", values)); profiles[name] = values; }
+            }
+        }
+        catch (Exception) { return false; }
+        previousPid = 0;
+        nextProfile = 0;
+        if (prior != null && activeProfile == prior) ApplyProfile(values);
+        return true;
     }
 
     private void ApplyProfile(int[] values)
@@ -194,6 +245,7 @@ internal sealed partial class Overlay
         if (activeProfile == values) return;
         if (activeProfile == null) home = Bounds;
         activeProfile = values;
+        if (ProfileChanged != null) ProfileChanged();
         if (Styled)
         {
             gameCaption.Text = new CaptionInk(values[13], values[14]);
