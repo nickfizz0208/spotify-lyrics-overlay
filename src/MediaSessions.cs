@@ -294,6 +294,7 @@ internal sealed partial class SyncedLyrics
             Duration = duration > 0 && duration < 86400 ? duration : 0,
             Updated = timeline.LastUpdatedTime,
             Playing = playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
+            Paused = playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused,
             Rate = playback.PlaybackRate.GetValueOrDefault(1),
             Player = player,
         };
@@ -364,8 +365,16 @@ internal sealed partial class SyncedLyrics
     }
 
     // Send a transport command to the player whose lyrics are on screen.
-    internal async Task<bool> SendCommand(int command)
+#if ISOLATED_TESTS
+    internal Func<int, Task<bool>> TestTransport { get; set; }
+#endif
+    internal Task<bool> SendCommand(int command) { return SendCommand(command, null); }
+
+    internal async Task<bool> SendCommand(int command, Track cardSong)
     {
+#if ISOLATED_TESTS
+        if (TestTransport != null) return await TestTransport(command);
+#endif
         string preferred = followedApp;
         bool browsers = IncludeBrowsers;
         bool sent;
@@ -378,7 +387,10 @@ internal sealed partial class SyncedLyrics
                 GlobalSystemMediaTransportControlsSessionPlaybackInfo playback;
                 int player;
                 var session = SelectSession(sessions, browsers, preferred, out playback, out player, null, PlayerMode, pinnedApp);
-                if (session == null) return false;
+                if (session == null || (cardSong != null && session != cardSong.ArtworkSession)) return false;
+                if (cardSong != null && command == TogglePlayback &&
+                    cardSong.Playing != (playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing))
+                    return false;
                 IAsyncOperation<bool> result = command == PreviousTrack ? session.TrySkipPreviousAsync() :
                     command == NextTrack ? session.TrySkipNextAsync() : session.TryTogglePlayPauseAsync();
                 return Await(result);

@@ -146,9 +146,10 @@ internal sealed partial class Overlay
                 if (playingCard != null) playingCard.StopSpectrum();
                 return;
             }
-            if (!Visible || current == null || !current.Playing)
+            bool ownPause = playingCard != null && !playingCard.IsDisposed && playingCard.KeepCardPause(current);
+            if (!Visible || current == null || (!current.Playing && !ownPause))
             {
-                if (playingCard != null && !playingCard.IsDisposed && playingCard.Visible) playingCard.Hide();
+                if (playingCard != null && !playingCard.IsDisposed) playingCard.SetShown(false, true);
                 return;
             }
         }
@@ -158,6 +159,7 @@ internal sealed partial class Overlay
             playingCard.SetSurface(CardGradient, CardTransparency);
             RefreshCardInput();
         }
+        playingCard.SetShown(true, CardFollowsLyrics);
         playingCard.UpdateTrack(current, Styled ? activeProfile[21] : syncedLyrics.Presentation[6], Shortcuts.GameMode);
     }
 }
@@ -289,7 +291,7 @@ internal sealed class PlayingCard : Form
         }
         CardPalette colors = PaintContent(content);
         using (var g = Graphics.FromImage(content)) DrawCard(g, colors);
-        LyricsFrame.PresentLayer(Handle, ClientSize, 255, PaintCapsule, null, cardLayer);
+        LyricsFrame.PresentLayer(Handle, ClientSize, visibilityAlpha, PaintCapsule, null, cardLayer);
     }
 
     private void PaintCapsule(Graphics g)
@@ -350,6 +352,73 @@ internal sealed class PlayingCard : Form
         UpdateAnimation();
     }
 
+    // The layer alpha is independent of the content crossfade and the glass material.
+    private readonly Stopwatch visibilityClock = new Stopwatch();
+    private byte visibilityAlpha = 255, visibilityFrom, visibilityTarget = 255;
+    private int visibilityDuration;
+    private bool followsLyrics;
+    private Track pauseRequest;
+    private long pauseDeadline;
+    private bool pauseObserved;
+    private int commandId;
+
+    internal bool KeepCardPause(Track current)
+    {
+        if (pauseRequest == null) return false;
+        if (current == null || !Same(pauseRequest, current) || pauseRequest.ArtworkSession != current.ArtworkSession ||
+            (!pauseObserved && Stopwatch.GetTimestamp() > pauseDeadline) || (pauseObserved && current.Playing))
+        {
+            pauseRequest = null;
+            return false;
+        }
+        if (!current.Playing && !current.Paused) { pauseRequest = null; return false; }
+        if (current.Paused) pauseObserved = true;
+        return pauseObserved;
+    }
+
+    internal void SetShown(bool show, bool linked)
+    {
+        if (!show || !linked) pauseRequest = null;
+        followsLyrics = linked;
+        byte target = show ? (byte)255 : (byte)0;
+        if (target == visibilityTarget && (Visible || !show)) return;
+        if (!show)
+        {
+            StopSpectrum();
+            inputEpoch++;
+            CancelInteraction();
+        }
+        visibilityFrom = Visible ? visibilityAlpha : linked ? (byte)0 : (byte)255;
+        visibilityTarget = target;
+        visibilityAlpha = visibilityFrom;
+        visibilityDuration = Math.Max(1, 180 * Math.Abs(target - visibilityFrom) / 255);
+        if (!show && visibilityAlpha == 0) { Hide(); return; }
+        visibilityClock.Restart();
+        UpdateAnimation();
+        Invalidate();
+    }
+
+    private async Task CardCommand(int command)
+    {
+        var song = track;
+        if (!followsLyrics || command != SyncedLyrics.TogglePlayback || song == null || song.ArtworkSession == null)
+        {
+            await source.SendCommand(command);
+            return;
+        }
+        bool pausing = song.Playing;
+        int id = pausing ? ++commandId : commandId;
+        if (pausing)
+        {
+            // PlaybackChanged can precede the async result. Limit attribution to this request.
+            pauseRequest = song;
+            pauseObserved = false;
+            pauseDeadline = Stopwatch.GetTimestamp() + 2 * Stopwatch.Frequency;
+        }
+        bool sent = await source.SendCommand(command, song);
+        if (!sent && id == commandId && pausing) pauseRequest = null;
+    }
+
     private CardSpectrum spectrum;
     private readonly float[] bars = new float[5];
     private object audioSession;
@@ -368,7 +437,7 @@ internal sealed class PlayingCard : Form
 
     private void UpdateSpectrum()
     {
-        if (Disposing || IsDisposed || !Visible || track == null || !track.Playing ||
+        if (Disposing || IsDisposed || !Visible || visibilityTarget == 0 || track == null || !track.Playing ||
             track.ArtworkSession == null || track.Player != SyncedLyrics.SpotifyPlayer || !CardSpectrum.Supported(track.AudioApp))
         {
             StopSpectrum();
@@ -395,7 +464,7 @@ internal sealed class PlayingCard : Form
     private void UpdateAnimation()
     {
         if (Disposing || IsDisposed) return;
-        if (!Visible || outgoing == null)
+        if (!Visible || (outgoing == null && visibilityAlpha == visibilityTarget))
         {
             transition.Stop();
             return;
@@ -418,11 +487,14 @@ internal sealed class PlayingCard : Form
 
     private void AdvanceFade(object sender, EventArgs args)
     {
-        if (outgoing != null && clock.ElapsedMilliseconds >= fadeOutMs + fadeInMs)
+        if (visibilityAlpha != visibilityTarget)
         {
-            EndFade();
-            UpdateAnimation();
+            double t = Math.Min(1, visibilityClock.Elapsed.TotalMilliseconds / visibilityDuration);
+            visibilityAlpha = (byte)Math.Round(visibilityFrom + (visibilityTarget - visibilityFrom) * t * t * (3 - 2 * t));
         }
+        if (visibilityAlpha == 0 && visibilityTarget == 0) { Refresh(); Hide(); return; }
+        if (outgoing != null && clock.ElapsedMilliseconds >= fadeOutMs + fadeInMs) EndFade();
+        UpdateAnimation();
         Invalidate();
     }
 
@@ -740,7 +812,7 @@ internal sealed class PlayingCard : Form
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (passThrough || e.Button != MouseButtons.Left) return;
+        if (visibilityTarget == 0 || passThrough || e.Button != MouseButtons.Left) return;
         if (OnBar(e.Location))
         {
             ClearHover();
@@ -772,7 +844,7 @@ internal sealed class PlayingCard : Form
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        if (passThrough) return;
+        if (visibilityTarget == 0 || passThrough) return;
         if (scrubbing != null) { Preview(e.X); return; }
         if (dragging)
         {
@@ -811,7 +883,7 @@ internal sealed class PlayingCard : Form
 
     protected override async void OnMouseUp(MouseEventArgs e)
     {
-        if (passThrough || e.Button != MouseButtons.Left) return;
+        if (visibilityTarget == 0 || passThrough || e.Button != MouseButtons.Left) return;
         if (scrubbing != null)
         {
             var song = scrubbing;
@@ -829,7 +901,7 @@ internal sealed class PlayingCard : Form
         if (OnBar(e.Location) || pressed != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
         if (pressed >= 1 && pressed <= Commands.Length)
         {
-            await source.SendCommand(Commands[pressed - 1]);
+            await CardCommand(Commands[pressed - 1]);
             return;
         }
         if (pressed != 4 || !Eligible || saving || pressedState != library) return;
