@@ -164,6 +164,53 @@ internal static partial class OverlayUpdateTests
         Assert(source.Lines == final && source.LineIndex == 1, "switch by playback time at the next boundary");
     }
 
+    private static void CheckCandidatePolicy()
+    {
+        Assert(SyncedLyrics.SameRecordingTitle("Signal (신호)", "신호 (Signal)", "Unit", 100) &&
+            !SyncedLyrics.SameRecordingTitle("Signal (신호)", "신호 (Signal Live)", "Unit", 100), "reciprocal aliases only");
+        var track = new SyncedLyrics.Track { Title = "Signal", Artist = "Unit", Album = "Signal (Korean Ver.)", Duration = 100 };
+        var engine = new SyncedLyrics { Translation = SyncedLyrics.OriginalOnly };
+        Func<List<SyncedLyrics.Line>> english = () => {
+            var rows = SyncedLyrics.Parse("[00:00]Unit - Signal (신호)\n[00:02]The latch is silver\n[00:06]The mirror is blue\n[00:10]My window is green");
+            foreach (var line in rows) line.Source = SyncedLyrics.Lrclib;
+            return rows;
+        };
+        var original = SyncedLyrics.Parse("[00:02]가나 blue（註釋：測試）\n[00:06]다라 green\n[00:10]마바 red");
+        int bad = 0;
+        var batch = new SyncedLyrics.CatalogBatch((id, ct, early, skip) => {
+            if (id == SyncedLyrics.NetEase) return original;
+            if (id != SyncedLyrics.Lrclib) return null;
+            if (early != null) early(english());
+            return english();
+        });
+        var chosen = engine.Fetch(track, CancellationToken.None, lines => {
+            if (lines.Any(x => x.Text.Contains("silver"))) Interlocked.Increment(ref bad);
+        }, batch);
+        Assert(bad == 0 && chosen != null && chosen.Any(x => x.Text == original[1].Text), "versioned album and clean preview");
+        Assert(chosen[0].Text == "가나 blue" && chosen[0].Seconds == 2, "annotation removed without moving cue");
+        int v;
+        engine.WriteStored(track, english(), 0);
+        Assert(engine.ReadStored(track, out v) == null, "automatic header cannot hide translated cache");
+        engine.WriteStored(track, english(), 2);
+        Assert(engine.ReadStored(track, out v).Any(x => x.Text.Contains("silver")) && v == 2, "manual cache retained");
+        var clean = english().Skip(1).ToList();
+        int calls = 0;
+        engine.TranslateMissing(clean, CancellationToken.None, (input, ct, lang) => { calls++; return null; }, track).GetAwaiter().GetResult();
+        Assert(calls == 0, "substitute cannot trigger translation");
+        foreach (var row in original.Concat(clean)) row.RecordingLength = 100;
+        foreach (var row in original) row.Words = new[] {
+            new SyncedLyrics.Word { Start = row.Seconds, End = row.Seconds + 1, Until = 1 },
+            new SyncedLyrics.Word { Start = row.Seconds + 1, End = row.Seconds + 2, Until = row.Text.Length } };
+        Assert(SyncedLyrics.PreferTimed(clean, original) == clean, "timing and script alone cannot replace English");
+        for (int i = 0; i < 3; i++) original[i].Reading = clean[i].Text;
+        Assert(SyncedLyrics.MatchesSideField(clean, original, 100), "paired side fields");
+        original[0].RecordingLength = 102;
+        Assert(!SyncedLyrics.MatchesSideField(clean, original, 100), "different recording");
+        original[0].RecordingLength = 100;
+        original[1].Seconds += 2;
+        Assert(!SyncedLyrics.MatchesSideField(clean, original, 100), "unmatched timeline");
+    }
+
     private static void CheckOriginalLanguage()
     {
         var track = new SyncedLyrics.Track { Title = "Comedy", Artist = "Gen Hoshino", Album = "Fixture", Duration = 100 };
@@ -465,6 +512,7 @@ internal static partial class OverlayUpdateTests
     {
         Task.Run((Action)CheckOriginalLanguage).GetAwaiter().GetResult();
         CheckJapaneseOriginal();
+        CheckCandidatePolicy();
         CheckQualityCache();
         var zh = new SyncedLyrics.Line { Text = "我们在这里", Chinese = "我們在這裡" };
         zh.PrepareDisplay(false, true, true);

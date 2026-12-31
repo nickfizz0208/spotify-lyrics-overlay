@@ -513,7 +513,7 @@ internal sealed partial class SyncedLyrics
     internal static List<Line> FastSelection(int translation, CancellationToken token,
         Func<int, CancellationToken, List<Line>> fetch, Action<int, List<Line>> preview,
         bool readings = false, bool timing = false, int[] priority = null, double duration = 0,
-        bool quality = false, bool japanese = false)
+        bool quality = false, bool japanese = false, bool preferOriginal = false)
     {
         using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
@@ -584,6 +584,16 @@ internal sealed partial class SyncedLyrics
                     selected = ChooseQuality(selected, candidates, duration, translation, japanese);
                     token.ThrowIfCancellationRequested();
                 }
+                if (preferOriginal && !custom && selected != null)
+                {
+                    foreach (int id in completed)
+                    {
+                        var other = jobs[id].Result;
+                        if (!MatchesSideField(selected, other, duration)) continue;
+                        selected = other;
+                        break;
+                    }
+                }
                 double correction = ConsensusOffset(selected, completed.Select(id => jobs[id].Result));
                 foreach (int id in completed)
                     if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion)
@@ -613,6 +623,56 @@ internal sealed partial class SyncedLyrics
         }
     }
 
+    // Only recording-level evidence can exclude a fluent Latin-only candidate.
+    // An unrelated album, an artist's origin and a title's script are not evidence.
+    private static bool RequiresNativeScript(Track track)
+    {
+        if (track == null || string.IsNullOrWhiteSpace(track.Title)) return false;
+        string title = SongKey(track.Title, track.Artist);
+        const string version = @" (?:japanese|korean|chinese) version$";
+        if (Regex.IsMatch(title, version)) return true;
+        if (title.EndsWith(" english version", StringComparison.Ordinal)) return false;
+        if (!string.IsNullOrWhiteSpace(track.Album) && track.Length > 0)
+        {
+            string album = SongKey(track.Album, track.Artist);
+            if (Regex.IsMatch(album, version) && Regex.Replace(album, version, "") == title) return true;
+        }
+        return JapaneseOriginal(track);
+    }
+
+    private static bool Substitute(List<Line> rows, bool native)
+    {
+        return rows != null && ((native && LatinSubstitute(rows)) || ReadingOnly(rows));
+    }
+
+    // Use only already completed, metadata-matched recordings. A different script
+    // alone says nothing: the selected text must match the other provider's side field.
+    internal static bool MatchesSideField(List<Line> selected, List<Line> original, double duration)
+    {
+        if (duration <= 0 || original == null || selected == null || selected == original || original.Count < 3 ||
+            selected.Count < 3 || !(original[0].RecordingLength > 0 && selected[0].RecordingLength > 0) ||
+            Math.Abs(original[0].RecordingLength - duration) > 1 ||
+            Math.Abs(selected[0].RecordingLength - duration) > 1 ||
+            Math.Abs(original[0].RecordingLength - selected[0].RecordingLength) > 0.5) return false;
+        var evidence = new HashSet<string>();
+        int checkedRows = 0, paired = 0;
+        foreach (var row in selected.Take(16))
+        {
+            if (string.IsNullOrWhiteSpace(row.Text)) continue;
+            checkedRows++;
+            int i = PairedCue(row, selected, original);
+            if (i < 0) continue;
+            var main = original[i];
+            if (string.IsNullOrEmpty(main.Reading) && string.IsNullOrEmpty(main.Chinese)) continue;
+            string text = Compact(row.Text);
+            if (text.Length < 3 || text == Compact(main.Text)) continue;
+            if (text != Compact(main.Reading) && text != Compact(main.Chinese)) continue;
+            evidence.Add(text);
+            paired++;
+        }
+        return evidence.Count >= 3 && paired * 5 >= checkedRows * 4;
+    }
+
     private bool DefaultOriginal(Track track)
     {
         return Provider == Automatic && track.Identity == null && SourceOrder.SequenceEqual(AutomaticOrder);
@@ -625,28 +685,31 @@ internal sealed partial class SyncedLyrics
         if (Provider == Automatic && variant == 0)
         {
             bool preferOriginal = DefaultOriginal(track);
-            bool japaneseOriginal = preferOriginal && JapaneseOriginal(track);
-            Func<List<Line>, bool> reject = result => preferOriginal &&
-                ((japaneseOriginal && LatinSubstitute(result)) || ReadingOnly(result));
+            bool native = preferOriginal && RequiresNativeScript(track);
+            Func<List<Line>, List<Line>> qualify = lines =>
+            {
+                var clean = StripCredits(lines, track);
+                if (clean == null || !clean.Any(row => !string.IsNullOrWhiteSpace(row.Text))) return null;
+                return preferOriginal && Substitute(clean, native) ? null : clean;
+            };
             int shown = 0;
             Action<int, List<Line>> preview = (source, lines) =>
             {
-                if (token.IsCancellationRequested || Volatile.Read(ref shown) != 0 ||
-                    reject(lines)) return;
+                if (lines == null || token.IsCancellationRequested || Volatile.Read(ref shown) != 0) return;
                 // KRC and MatchTiming can still mutate the provider's rows.
                 var snapshot = lines.Select(x => new Line { Source = source, Text = x.Text,
                     Seconds = x.Seconds, Chinese = x.Chinese, Reading = x.Reading, RecordingLength = x.RecordingLength, Words = x.Words }).ToList();
-                var clean = StripCredits(snapshot, track);
+                var clean = qualify(snapshot);
                 if (clean != null && clean.Count > 0 && Interlocked.CompareExchange(ref shown, 1, 0) == 0)
                     publish(clean);
             };
             var best = FastSelection(Translation, token, (id, ct) =>
             {
                 var candidate = batch.Read(id, ct, lines => preview(id, lines));
-                return reject(candidate) ? null : candidate;
+                return qualify(candidate);
             }, preview, Romanize, Karaoke, SourceOrder, track.Length,
-                QualitySelection && track.Identity == null && offset == 0, JapaneseArtist(track.Artist));
-            return StripCredits(best, track);
+                QualitySelection && track.Identity == null && offset == 0, JapaneseArtist(track.Artist), preferOriginal);
+            return best;
         }
         // Manual Kugou can publish its validated LRC before the optional KRC.
         if (Provider == Kugou && variant == 0)

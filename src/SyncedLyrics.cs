@@ -940,6 +940,20 @@ internal sealed partial class SyncedLyrics
         if (a == b) return true;
         // Kana transliteration is a fallback only with a known duration and artist.
         if (duration <= 0 || string.IsNullOrWhiteSpace(artist) || a.Length > 128 || b.Length > 128) return false;
+        // Require both sides of a bilingual alias, never discard an arbitrary edition suffix.
+        if (wanted.Length <= 160 && candidate.Length <= 160)
+        {
+            const string pair = @"^([^()（）]+)[(（]([^()（）]+)[)）]\s*$";
+            var x = Regex.Match(wanted, pair);
+            var y = Regex.Match(candidate, pair);
+            if (x.Success && y.Success)
+            {
+                string left = NormalizeMetadata(x.Groups[1].Value), right = NormalizeMetadata(x.Groups[2].Value);
+                if (Regex.IsMatch(left, @"^[a-z0-9 ]+$") != Regex.IsMatch(right, @"^[a-z0-9 ]+$") &&
+                    left.Length > 0 && right.Length > 0 &&
+                    left == NormalizeMetadata(y.Groups[2].Value) && right == NormalizeMetadata(y.Groups[1].Value)) return true;
+            }
+        }
         string kana = ContainsKana(a) ? a : b;
         string latin = kana == a ? b : a;
         return Regex.IsMatch(kana, @"^[ぁ-ヺー ]+$") && Regex.IsMatch(latin, @"^[a-z ]{4,}$") &&
@@ -959,7 +973,12 @@ internal sealed partial class SyncedLyrics
         string lead = ArtistKey(ArtistSeparator.Split(artist ?? "")[0]);
         // Normalize equivalent language labels without conflating recordings of the same duration.
         key = Regex.Replace(key, @"\b(korean|japanese|english|chinese) ver(?:sion)?$", "$1 version");
-        key = Regex.Replace(key, @"\bkor ver(?:sion)?$", "korean version");
+        key = Regex.Replace(key, @"\b(?:kr|kor) ver(?:sion)?$", "korean version");
+        key = Regex.Replace(key, @"\b(?:cn|zh|chn|mandarin) ver(?:sion)?$", "chinese version");
+        key = Regex.Replace(key, @"\b(?:en|eng) ver(?:sion)?$", "english version");
+        key = Regex.Replace(key, @" (?:日本語版|日文版|日语版)$", " japanese version");
+        key = Regex.Replace(key, @" (?:한국어판|韩文版|韩语版)$", " korean version");
+        key = Regex.Replace(key, @" (?:中文版|国语版)$", " chinese version");
         key = Regex.Replace(key, @"\b(?:jp|jpn) ver(?:sion)?$", "japanese version");
         // Keep TV edits, opening/ending cuts and alternate recordings distinct.
         key = Regex.Replace(key, @"\btv (?:size|edit|ver|version)\b", "tv size");

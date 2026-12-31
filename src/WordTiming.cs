@@ -267,7 +267,12 @@ internal sealed partial class SyncedLyrics
         // Similar timestamps alone do not establish that two texts match.
         // Allow a romanized track to be replaced by its native script.
         bool nativeScript = !a.Any(x => ContainsKana(x.Text) || ContainsHan(x.Text) || Regex.IsMatch(x.Text, "[가-힣]")) &&
-            b.Any(x => ContainsKana(x.Text) || Regex.IsMatch(x.Text, "[가-힣]"));
+            b.Any(x => ContainsKana(x.Text) || Regex.IsMatch(x.Text, "[가-힣]")) &&
+            (ReadingOnly(a) || MatchesSideField(a, b, a[0].RecordingLength) ||
+             b.Take(12).Where(x => Regex.IsMatch(x.Text, "[가-힣]")).Count(x => {
+                 int i = PairedCue(x, b, a);
+                 return i >= 0 && Compact(Romanization.ConvertLine(x.Text, false)) == Compact(a[i].Text);
+             }) >= 2);
         if (!nativeScript)
         {
             var keys = new HashSet<string>(b.Select(x => Compact(x.Text)).Where(x => x.Length != 0));
