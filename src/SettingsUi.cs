@@ -617,22 +617,32 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 if (on != overlay.Shortcuts.ManualGameMode) overlay.ToggleGameMode();
                 return overlay.Shortcuts.ManualGameMode;
             })));
-        card.AddRow(new Row("自動遊戲模式", "已設定的遊戲在前景時暫停滑鼠編輯，建議使用無邊框或全螢幕視窗",
-            new ToggleSwitch(overlay.Shortcuts.AutoGameMode, overlay.SetAutoGameMode)));
+        var auto = new ToggleSwitch(overlay.Shortcuts.DetectGames, on => overlay.SetDetection(true, on));
+        var custom = new ToggleSwitch(overlay.Shortcuts.AutoGameMode, on => overlay.SetDetection(false, on));
+        auto.Changed += delegate { custom.Sync(overlay.Shortcuts.AutoGameMode); };
+        custom.Changed += delegate { auto.Sync(overlay.Shortcuts.DetectGames); };
+        card.AddRow(new Row("自動遊戲模式", "僅辨識可核對 Xbox 遊戲資訊的 Windows 套件。其他遊戲請使用自訂模式", auto));
+        card.AddRow(new Row("自訂指定遊戲", "只在下方清單的遊戲位於前景時啟用。與自動模式互斥，可同時關閉", custom));
         var names = overlay.ProfileNames;
         card.AddRow(new Row("遊戲專屬設定", names.Length == 0 ? "尚未新增遊戲，選擇遊戲執行檔即可建立設定" :
             "已儲存 " + names.Length + " 個遊戲，切到遊戲時自動套用", new FlatButton("新增遊戲", false, () => ManageGame(null, false))));
         foreach (string name in names)
         {
+            int value = overlay.ProfileKey(name);
+            string label = value == 0 ? "全域 · " + ShortcutMap.Label(overlay.Shortcuts[ShortcutMap.Game]) : ShortcutMap.Label(value);
+            var binding = new FlatButton(label, false, delegate {
+                using (var dialog = new ShortcutDialog(overlay, ShortcutMap.Game, name))
+                    if (dialog.ShowDialog(this) == DialogResult.OK && !IsDisposed) RefreshLock();
+            });
             var row = new Row(name, overlay.ProfileSummary(name), new ButtonPair(
                 new FlatButton("查看／修改", false, () => ManageGame(name, false)),
-                new FlatButton("移除", false, () => ManageGame(name, true))));
+                new ButtonPair(binding, new FlatButton("移除", false, () => ManageGame(name, true)))));
             Action update = () => row.SetHint(overlay.ProfileSummary(name));
             overlay.ProfileChanged += update;
             row.Disposed += delegate { overlay.ProfileChanged -= update; };
             card.AddRow(row);
         }
-        card.AddRow(new Row("共用快捷鍵", "所有遊戲沿用全域設定，遊戲模式鍵為 " + overlay.Shortcuts.Describe(ShortcutMap.Game),
+        card.AddRow(new Row("共用快捷鍵", "點選遊戲列的按鍵可單獨設定，全域遊戲模式鍵為 " + overlay.Shortcuts.Describe(ShortcutMap.Game),
             new FlatButton("快捷鍵設定", false, delegate { search.Text = ""; ShowCategory(5); })));
         return card;
     }
@@ -804,7 +814,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
         bool cardResult = new[] { "目前播放小卡", "小卡大小", "小卡背景透明度", "漸層背景", "小卡跟隨歌詞顯示", "小卡跟隨遊戲模式" }.Any(x => x.Contains(query));
-        bool gameResult = "遊戲專屬設定".Contains(query) || "自動遊戲模式".Contains(query) ||
+        bool gameResult = "遊戲專屬設定".Contains(query) || "自訂指定遊戲".Contains(query) || "自動遊戲模式".Contains(query) ||
             overlay.ProfileNames.Any(x => x.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
         bool lockResult = "滑鼠懸停時淡化".Contains(query) || "鎖定字幕編輯".Contains(query);
         bool themeResult = MotionLabels.Any(x => x.Contains(query)) || SpacingLabels.Any(x => x.Contains(query)) || DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
@@ -1678,6 +1688,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         internal ToggleSwitch(bool on, Func<bool, bool> change) { On = on; this.change = change; }
         public override Size GetPreferredSize(Size proposed) { return new Size(52, 28); }
         internal event Action Changed;
+        internal void Sync(bool value) { On = value; Invalidate(); }
         internal void Flip()
         {
             On = change(!On);

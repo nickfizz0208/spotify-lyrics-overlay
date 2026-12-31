@@ -147,6 +147,12 @@ internal sealed partial class Overlay
                     if ( parts.Select((x,i) => int.TryParse(x, out values[i])).All(x => x) &&
                         ValidProfile(values)) profiles[name] = values;
                 }
+            using (var keys = Registry.CurrentUser.OpenSubKey(KeyPath))
+                if (keys != null) foreach (string game in profiles.Keys)
+                {
+                    int value = keys.GetValue(game) as int? ?? 0;
+                    if (value > 0 && value <= 0xfff && ShortcutMap.Keyboard.Contains((Keys)(value & 255))) profileKeys[game] = value;
+                }
         }
         catch (Exception) { }
     }
@@ -226,6 +232,7 @@ internal sealed partial class Overlay
         profiles.TryGetValue(name, out prior);
         try
         {
+            if (values == null && profileKeys.ContainsKey(name) && SetProfileKey(name, 0) != null) return false;
             using (var key = Registry.CurrentUser.CreateSubKey(ProfilePath))
             {
                 if (prior == null && (values == null || key.GetValue(name) != null)) return false;
@@ -236,7 +243,11 @@ internal sealed partial class Overlay
         catch (Exception) { return false; }
         previousPid = 0;
         nextProfile = 0;
-        if (prior != null && activeProfile == prior) ApplyProfile(values);
+        if (prior != null && activeProfile == prior)
+        {
+            if (values == null) UpdateGameInput(null, false);
+            ApplyProfile(values);
+        }
         return true;
     }
 
@@ -264,21 +275,52 @@ internal sealed partial class Overlay
         shownDots = -1;
     }
 
-    internal bool SetAutoGameMode(bool enabled)
+    private readonly Dictionary<string, int> profileKeys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+    private const string KeyPath = SettingsKey + @"\GameModeKeys";
+    internal int ProfileKey(string name)
     {
-        Shortcuts.AutoGameMode = enabled;
+        int value;
+        return name != null && profileKeys.TryGetValue(name, out value) ? value : 0;
+    }
+
+    internal string SetProfileKey(string name, int value)
+    {
+        if (testSource != IntPtr.Zero || !profiles.ContainsKey(name)) return "找不到此設定。";
+        string error = Shortcuts.GameKeyError(value);
+        if (error != null) return error;
+        try
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(KeyPath))
+                if (value == 0) key.DeleteValue(name, false);
+                else key.SetValue(name, value);
+        }
+        catch (Exception) { return "無法儲存快捷鍵。"; }
+        if (value == 0) profileKeys.Remove(name);
+        else profileKeys[name] = value;
         previousPid = 0;
         nextProfile = 0;
-        if (!enabled) UpdateGameInput(null, false);
-        else CheckProfile();
+        CheckProfile();
+        return null;
+    }
+
+    internal bool SetDetection(bool detect, bool enabled)
+    {
+        Shortcuts.SetDetection(detect, enabled);
+        previousPid = 0;
+        nextProfile = 0;
+        UpdateGameInput(null, false);
+        CheckProfile();
         SaveShortcuts();
         return enabled;
     }
 
+    private bool verifiedGame;
     private void UpdateGameInput(string name, bool configured)
     {
         bool before = Shortcuts.GameMode;
-        if (!Shortcuts.UpdateForeground(name, configured))
+        if (!Shortcuts.UseGameKey(configured ? ProfileKey(name) : 0))
+            Hint("遊戲模式快捷鍵衝突", "請在浮窗設定中檢查遊戲專屬鍵和全域鍵。");
+        if (!Shortcuts.UpdateForeground(name, configured, verifiedGame))
             Hint("遊戲模式已關閉", "無法恢復滑鼠編輯，請重新指定快捷鍵。");
         if (before == Shortcuts.GameMode) return;
         mousePressed = false;
@@ -286,16 +328,82 @@ internal sealed partial class Overlay
         RefreshEditCommands();
     }
 
+    private bool WatchGames { get { return Shortcuts.AutoGameMode || Shortcuts.DetectGames || profileKeys.Count != 0; } }
+
     private void CheckProfile()
     {
-        if ((!Shortcuts.AutoGameMode && profiles.Count == 0) || Stopwatch.GetTimestamp() < nextProfile) return;
-        nextProfile = Stopwatch.GetTimestamp() + Stopwatch.Frequency / (Shortcuts.AutoGameMode ? 5 : 2);
+        if ((!WatchGames && profiles.Count == 0) || Stopwatch.GetTimestamp() < nextProfile) return;
+        nextProfile = Stopwatch.GetTimestamp() + Stopwatch.Frequency / (WatchGames ? 5 : 2);
         string name;
-        if (!ReadGameWindow(GetForegroundWindow(), ref previousPid, out name)) return;
+        IntPtr foreground = GetForegroundWindow();
+        if (!ReadGameWindow(foreground, ref previousPid, out name)) return;
         int[] values = null;
         if (name != null) profiles.TryGetValue(name, out values);
+        verifiedGame = Shortcuts.DetectGames && name != null && PackagedGame(previousPid);
+        if (foreground != GetForegroundWindow())
+        {
+            previousPid = 0;
+            nextProfile = 0;
+            UpdateGameInput(null, false);
+            ApplyProfile(null);
+            return;
+        }
         UpdateGameInput(name, values != null);
         ApplyProfile(values);
+    }
+
+    // Use the foreground process's Windows package identity, never a nearby loose XML file.
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetPackageFullName(Microsoft.Win32.SafeHandles.SafeProcessHandle process, ref uint length, System.Text.StringBuilder name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetPackagePathByFullName(string name, ref uint length, System.Text.StringBuilder path);
+    [DllImport("kernel32.dll", EntryPoint = "OpenProcess")]
+    private static extern Microsoft.Win32.SafeHandles.SafeProcessHandle OpenGameProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", CharSet = CharSet.Unicode)]
+    private static extern bool QueryGameImage(Microsoft.Win32.SafeHandles.SafeProcessHandle process, int flags, System.Text.StringBuilder path, ref uint length);
+
+    private static bool PackagedGame(int pid)
+    {
+        try
+        {
+            using (var handle = OpenGameProcess(0x1000, false, pid))
+            {
+                if (handle.IsInvalid) return false;
+                var name = new System.Text.StringBuilder(256);
+                uint n = 256;
+                if (GetPackageFullName(handle, ref n, name) != 0) return false;
+                var root = new System.Text.StringBuilder(1024);
+                var exe = new System.Text.StringBuilder(1024);
+                n = 1024;
+                if (GetPackagePathByFullName(name.ToString(), ref n, root) != 0) return false;
+                n = 1024;
+                if (!QueryGameImage(handle, 0, exe, ref n)) return false;
+                using (var file = File.OpenRead(Path.Combine(root.ToString(), "MicrosoftGame.config")))
+                    return GameManifest(file, root.ToString(), exe.ToString());
+            }
+        }
+        catch (Exception) { return false; }
+    }
+
+    internal static bool GameManifest(Stream file, string root, string exe)
+    {
+        var xml = new System.Xml.XmlDocument { XmlResolver = null };
+        using (var reader = System.Xml.XmlReader.Create(file, new System.Xml.XmlReaderSettings {
+            DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 262144 }))
+            xml.Load(reader);
+        var title = xml.SelectSingleNode("/Game/TitleId");
+        uint id;
+        if (title == null || !uint.TryParse(title.InnerText, System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture, out id) || id == 0) return false;
+        string prefix = Path.GetFullPath(root).TrimEnd('\\') + "\\";
+        if (!exe.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+        foreach (System.Xml.XmlElement entry in xml.SelectNodes("/Game/ExecutableList/Executable"))
+        {
+            string path = entry.GetAttribute("Name");
+            if (path.Length > 0 && !Path.IsPathRooted(path) &&
+                string.Equals(Path.GetFullPath(Path.Combine(prefix, path)), exe, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 
     internal static bool ReadGameWindow(IntPtr window, ref int previousPid, out string name)

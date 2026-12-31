@@ -1187,8 +1187,8 @@ internal static partial class OverlayUpdateTests
                 map.Start() == "" && !free(), "custom media shortcuts registered");
             try
             {
-                map.AutoGameMode = true;
-                map.UpdateForeground("NBA2K27", false);
+                map.SetDetection(false, true);
+                map.UpdateForeground("FixtureGame", true);
                 Assert(map.GameMode && !free(), "game mode keeps next track registered");
                 typeof(System.Windows.Forms.Control).GetMethod("RecreateHandle",
                     System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(overlay, null);

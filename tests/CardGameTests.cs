@@ -487,7 +487,7 @@ internal static class CardGameTests
             }
             using (var reopened = new Overlay(IntPtr.Zero, new string[0], source))
                 if (mode == "profiles") Check(reopened.ProfileNames.Length == 1 &&
-                    reopened.ProfileSummary("Fixture").Contains("Segoe UI") && reopened.CardFollowsGame,
+                    reopened.ProfileKey("Fixture") == 0x378 && reopened.ProfileSummary("Fixture").Contains("Segoe UI") && reopened.CardFollowsGame,
                     "profile and card preference survive restart");
                 else Check(mode == "palette" ? !reopened.CardGradient && reopened.CardTransparency == 22 :
                     reopened.CardFollowsGame && !reopened.CardFollowsLyrics && (Point?)typeof(Overlay).GetField("cardPosition", Flags).GetValue(reopened) == savedPosition, "preference survived reopen");
@@ -497,8 +497,87 @@ internal static class CardGameTests
         finally { Registry.CurrentUser.DeleteSubKeyTree(UpdateWorker.SettingsKey, false); }
     }
 
+    static void GameModes()
+    {
+        Func<string, string, bool> verify = (xml, file) => Overlay.GameManifest(
+            new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(xml)), @"C:\Package", file);
+        const string manifest = "<Game><TitleId>1234ABCD</TitleId><ExecutableList><Executable Name='Bin\\Title.exe'/></ExecutableList></Game>";
+        Check(verify(manifest, @"C:\Package\bin\Title.exe"), "matching packaged game executable");
+        Check(!verify(manifest, @"C:\Package\browser.exe") && !verify(manifest, @"C:\Other\Bin\Title.exe") &&
+            !verify(manifest.Replace("1234ABCD", "0"), @"C:\Package\Bin\Title.exe"), "wrong exe, package or title rejected");
+        using (var window = new Form())
+        using (var probe = new Form())
+        {
+            const int modifiers = 7;
+            var real = new ShortcutMap((id, value) => Native.RegisterHotKey(window.Handle, id, (uint)(value >> 8), (uint)(value & 255)),
+                id => Native.UnregisterHotKey(window.Handle, id), on => true);
+            for (int i = 1; i < ShortcutMap.Game; i++) real.Change(i, 0);
+            real.Change(ShortcutMap.Game, 0x700 | (int)Keys.F22);
+            Func<Keys, bool> free = k => {
+                if (!Native.RegisterHotKey(probe.Handle, 91, modifiers, (uint)k)) return false;
+                Native.UnregisterHotKey(probe.Handle, 91);
+                return true;
+            };
+            try
+            {
+                Check(real.Start() == "" && !free(Keys.F22), "Win32 global registration");
+                Check(real.UseGameKey(0x700 | (int)Keys.F23) && free(Keys.F22) && !free(Keys.F23), "Win32 game registration");
+                Check(real.UseGameKey(0) && free(Keys.F23) && !free(Keys.F22), "Win32 foreground release");
+            }
+            finally { real.Stop(); }
+        }
+        var keys = new System.Collections.Generic.Dictionary<int, int>();
+        int calls = 0;
+        var map = new ShortcutMap((id, value) => {
+            calls++;
+            if (value == 0x379 || keys.ContainsValue(value)) return false;
+            keys.Add(id, value);
+            return true;
+        }, id => keys.Remove(id), on => true);
+        using (var root = Registry.CurrentUser.CreateSubKey(UpdateWorker.SettingsKey + @"\TestModes"))
+        {
+            root.SetValue("AutoGameMode", 1);
+            map.Load(root);
+            map.UpdateForeground("Unknown", false, true);
+            Check(!map.GameMode && map.AutoGameMode && !map.DetectGames, "legacy opt-in stays custom only");
+            map.UpdateForeground("Saved", true);
+            Check(map.GameMode, "configured foreground");
+            map.SetDetection(true, true);
+            map.UpdateForeground("Browser", true);
+            Check(!map.GameMode, "auto ignores profile without game metadata");
+            map.UpdateForeground("Verified", false, true);
+            Check(map.GameMode, "verified automatic game");
+            map.UpdateForeground("Video", false);
+            Check(!map.GameMode, "video ignored");
+            map.SetDetection(true, false);
+            map.UpdateForeground("Saved", true, true);
+            Check(!map.GameMode, "both off");
+            map.Change(ShortcutMap.Game, 0x377);
+            map.Start();
+            Check(map.UseGameKey(0x378) && keys.ContainsValue(0x378) && !keys.ContainsValue(0x377), "profile replaces global");
+            int registrations = calls;
+            Check(map.UseGameKey(0x378) && calls == registrations, "no duplicate registration");
+            map.ToggleProfileMode();
+            Check(map.GameMode && !map.ManualGameMode, "local toggle is temporary");
+            map.Save(root);
+            Check((int)root.OpenSubKey("Shortcuts").GetValue("Game") == 0x377 && (int)root.GetValue("GameMode") == 0, "global preference untouched");
+            Check(!map.UseGameKey(0x379) && keys.ContainsValue(0x377) && !keys.ContainsValue(0x378), "conflict restores global");
+            Check(!map.UseGameKey(map[4]) && keys.ContainsValue(map[4]), "media key protected");
+            map.UseGameKey(0x378);
+            map.WindowDestroyed();
+            keys.Clear();
+            Check(map.RestoreKeyboard() == "" && keys.ContainsValue(0x378), "handle recreation preserves profile key");
+            map.UseGameKey(0);
+            map.UpdateForeground("desktop", false);
+            Check(!map.GameMode && keys.ContainsValue(0x377) && !keys.ContainsValue(0x378), "foreground exit restores global");
+            map.Stop();
+            Check(keys.Count == 0, "all registrations released");
+        }
+    }
+
     static void Profiles(Overlay overlay, SettingsWindow settings, Func<string, SettingsWindow.ToggleSwitch> toggle)
     {
+        GameModes();
         var page = settings.Content;
         Check(overlay.ProfileNames.Length == 0 && Find(page, "遊戲專屬設定") != null, "empty list with add action");
         var section = toggle("目前播放小卡").Parent.Parent;
@@ -508,8 +587,10 @@ internal static class CardGameTests
         toggle("小卡跟隨遊戲模式").Flip();
         string shortcut = overlay.Shortcuts.Describe(ShortcutMap.Game);
         toggle("自動遊戲模式").Flip();
-        Check(overlay.Shortcuts.AutoGameMode, "auto switch connected");
-        toggle("自動遊戲模式").Flip();
+        Check(overlay.Shortcuts.DetectGames && !toggle("自訂指定遊戲").On, "auto switch connected");
+        toggle("自訂指定遊戲").Flip();
+        Check(overlay.Shortcuts.AutoGameMode && !toggle("自動遊戲模式").On, "custom replaces auto");
+        toggle("自訂指定遊戲").Flip();
         var legacy = new[] { 20, 40, 640, 180, 1, 0 };
         string path = UpdateWorker.SettingsKey + @"\GameProfiles";
         using (var key = Registry.CurrentUser.CreateSubKey(path))
@@ -546,12 +627,17 @@ internal static class CardGameTests
         }
         Check(profiles["Fixture"].Length == 24 && profiles["Fixture"][22] == 5, "edit from list without exe");
         for (int i = 0; i < 6; i++) if (profiles["Fixture"][i] != legacy[i]) throw new Exception("legacy field changed");
+        Check(overlay.SetProfileKey("Fixture", (int)Keys.A) != null, "ordinary typing protected");
+        Check(overlay.SetProfileKey("Fixture", 0x378) == null && overlay.SetProfileKey("Temporary", 0x377) == null, "profile key save");
+        settings.ShowCategory(3);
+        var actions = (SettingsWindow.ButtonPair)((SettingsWindow.ButtonPair)Find(page, "Fixture")).Second;
+        Check(actions.First.Text == ShortcutMap.Label(0x378), "profile key visible");
         string before = string.Join(",", profiles["Fixture"]);
         Check(overlay.WriteProfile("Temporary", null), "remove by name");
         Check(before == string.Join(",", profiles["Fixture"]) && shortcut == overlay.Shortcuts.Describe(ShortcutMap.Game) &&
             !overlay.Shortcuts.AutoGameMode, "other profile and global shortcut unchanged");
         settings.ShowCategory(3);
-        Check(Find(page, "Temporary") == null && Find(page, "Fixture") != null, "only selected profile removed");
+        Check(overlay.ProfileKey("Temporary") == 0 && Find(page, "Temporary") == null && Find(page, "Fixture") != null, "only selected profile removed");
         using (var key = Registry.CurrentUser.OpenSubKey(path))
             Check((string)key.GetValue("Future") == "unknown" && key.GetValue("Temporary") == null, "registry siblings intact");
     }
@@ -613,8 +699,8 @@ internal static class CardGameTests
         overlay.ToggleGameMode();
         follow.Flip();
         hit(false, "desktop");
-        overlay.Shortcuts.AutoGameMode = true;
-        Action<string> foreground = name => typeof(Overlay).GetMethod("UpdateGameInput", Flags).Invoke(overlay, new object[]{ name, false });
+        overlay.Shortcuts.SetDetection(false, true);
+        Action<string> foreground = name => typeof(Overlay).GetMethod("UpdateGameInput", Flags).Invoke(overlay, new object[]{ name, name == "FixtureGame" });
         foreach (int x in new[]{ 120, 294, 330, 366, 406, 210 })
         {
             if (x == 120) middle();
@@ -622,7 +708,7 @@ internal static class CardGameTests
             mouse("OnMouseMove", x, y);
             mouse("OnMouseDown", x, y);
             Check(card.Capture && (x != 210 || state("scrubbing") != null), "capture " + x);
-            foreground("NBA2K27");
+            foreground("FixtureGame");
             hit(true, "automatic");
             Check(!card.Capture && !(bool)state("dragging") && (int)state("pressed") == -1 &&
                 (int)state("hover") == -1 && state("scrubbing") == null && (int)state("timeX") == -1, "cancel gesture");
@@ -640,7 +726,7 @@ internal static class CardGameTests
         Check(card.Capture && (bool)state("dragging"), "drag restored");
         mouse("OnMouseUp", 120, 38);
         overlay.ToggleGameMode();
-        foreground("NBA2K27");
+        foreground("FixtureGame");
         foreground("browser");
         card.Hide();
         typeof(Control).GetMethod("RecreateHandle", Flags).Invoke(card, null);
