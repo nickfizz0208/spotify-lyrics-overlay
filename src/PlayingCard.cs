@@ -324,7 +324,7 @@ internal sealed class PlayingCard : Form
     private sealed class CardPalette
     {
         internal readonly ColorBlend Surface;
-        internal readonly Color Ink, Secondary, Accent;
+        internal readonly Color Ink, Secondary, Accent, Tint;
         internal static readonly CardPalette Neutral = new CardPalette(Color.FromArgb(133, 144, 164), false, true);
 
         private static Color Mix(Color a, Color b, double t)
@@ -335,16 +335,17 @@ internal sealed class PlayingCard : Form
 
         private CardPalette(Color hue, bool light, bool neutral = false)
         {
+            Tint = hue;
             Color baseTone = light ? Color.FromArgb(244, 246, 249) : Color.FromArgb(31, 29, 29);
             double strength = neutral ? 0.22 : light ? 0.36 : 0.47;
             Color left = Mix(baseTone, hue, strength);
             Color middle = Mix(baseTone, hue, strength * 0.74);
             Color right = Mix(baseTone, hue, strength * 0.48);
             Surface = new ColorBlend { Positions = new[] { 0f, 0.46f, 1f }, Colors = new[] {
-                Color.FromArgb(SurfaceAlpha, left), Color.FromArgb(SurfaceAlpha, middle), Color.FromArgb(SurfaceAlpha, right) } };
+                left, middle, right } };
             Ink = light ? Color.FromArgb(19, 26, 36) : Color.White;
-            Secondary = Mix(Ink, middle, light ? 0.18 : 0.20);
-            Accent = Mix(hue, light ? Color.Black : Color.White, light ? 0.59 : 0.68);
+            Secondary = Mix(Ink, middle, light ? 0.13 : 0.09);
+            Accent = Mix(hue, light ? Color.Black : Color.White, light ? 0.68 : 0.84);
         }
 
         internal static CardPalette FromCover(Bitmap image)
@@ -704,7 +705,63 @@ internal sealed class PlayingCard : Form
         g.FillRectangle(brush, center + 6 * direction - 1, 31, 2, 14);
     }
 
-    private const int SurfaceAlpha = 230;
+    private const int SurfaceAlpha = 202;
+    private Bitmap glass;
+    private CardPalette glassPalette;
+
+    private static void Glow(Graphics g, Rectangle bounds, Color color)
+    {
+        using (var path = new GraphicsPath())
+        {
+            path.AddEllipse(bounds);
+            using (var brush = new PathGradientBrush(path))
+            {
+                brush.CenterColor = color;
+                brush.SurroundColors = new[] { Color.FromArgb(0, color) };
+                g.FillPath(brush, path);
+            }
+        }
+    }
+
+    // Compose the color field on an opaque plane. Apply opacity just once so
+    // highlights and the inner rim never build up alpha during a transition.
+    private Bitmap GlassSurface()
+    {
+        if (glass != null && glass.Size == ClientSize && glassPalette == palette) return glass;
+        if (glass != null) glass.Dispose();
+        glassPalette = null;
+        glass = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using (var plane = new Bitmap(Width, Height, glass.PixelFormat))
+        using (var opacity = new System.Drawing.Imaging.ImageAttributes())
+        using (var target = Graphics.FromImage(glass))
+        {
+            using (var g = Graphics.FromImage(plane))
+            using (var gradient = new LinearGradientBrush(ClientRectangle, BackColor, BackColor, LinearGradientMode.Horizontal))
+            using (var rim = new GraphicsPath())
+            using (var sheen = new LinearGradientBrush(new Rectangle(0, -1, 440, 78),
+                Color.FromArgb(52, Color.White), Color.FromArgb(5, Color.White), LinearGradientMode.Vertical))
+            using (var pen = new Pen(sheen, 1f))
+            {
+                gradient.InterpolationColors = palette.Surface;
+                g.FillRectangle(gradient, ClientRectangle);
+                g.ScaleTransform(Width / 440f, Height / 76f);
+                Glow(g, new Rectangle(-90, -65, 324, 165), Color.FromArgb(42, palette.Tint));
+                Glow(g, new Rectangle(125, 15, 295, 140), Color.FromArgb(25, palette.Accent));
+                Glow(g, new Rectangle(208, -40, 310, 80), Color.FromArgb(36, Color.White));
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                rim.AddArc(1, 1, 74, 74, 90, 180);
+                rim.AddArc(365, 1, 74, 74, 270, 180);
+                rim.CloseFigure();
+                g.DrawPath(pen, rim);
+            }
+            opacity.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = SurfaceAlpha / 255f });
+            target.CompositingMode = CompositingMode.SourceCopy;
+            target.DrawImage(plane, ClientRectangle, 0, 0, Width, Height, GraphicsUnit.Pixel, opacity);
+        }
+        glassPalette = palette;
+        return glass;
+    }
 
     private CardPalette PaintContent(Bitmap frame)
     {
@@ -775,15 +832,9 @@ internal sealed class PlayingCard : Form
     private void DrawContent(Graphics g)
     {
         float s = Height / 76f;
-        using (var background = new LinearGradientBrush(ClientRectangle, BackColor, BackColor, LinearGradientMode.Horizontal))
-        {
-            background.InterpolationColors = palette.Surface;
-            // Overwrite the entire reusable frame so animation cannot accumulate edge alpha.
-            g.SmoothingMode = SmoothingMode.None;
-            g.FillRectangle(background, ClientRectangle);
-            g.CompositingMode = CompositingMode.SourceOver;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-        }
+        g.DrawImageUnscaled(GlassSurface(), 0, 0);
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
         int d = Height - (int)(16 * s);
         var art = new Rectangle((Height - d) / 2, (Height - d) / 2, d, d);
         if (cover != null)
@@ -891,6 +942,7 @@ internal sealed class PlayingCard : Form
             EndFade();
             transition.Dispose();
             cardLayer.Dispose();
+            if (glass != null) glass.Dispose();
             if (content != null) content.Dispose();
             tip.Dispose();
             if (cover != null) cover.Dispose();
