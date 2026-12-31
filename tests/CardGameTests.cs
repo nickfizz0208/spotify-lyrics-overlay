@@ -230,6 +230,64 @@ internal static class CardGameTests
         }
     }
 
+    static void Palette(Overlay overlay, SyncedLyrics source, Control page)
+    {
+        var gradient = (SettingsWindow.ToggleSwitch)Find(page, "漸層背景");
+        var slider = (SettingsWindow.CardScaleSlider)Find(page, "小卡背景透明度");
+        Check(gradient.On && overlay.CardTransparency == 21, "gradient defaults");
+        ((SettingsWindow.ToggleSwitch)Find(page, "小卡跟隨歌詞顯示")).Flip();
+        ((SettingsWindow.ToggleSwitch)Find(page, "目前播放小卡")).Flip();
+        var card = (PlayingCard)typeof(Overlay).GetField("playingCard", Flags).GetValue(overlay);
+        Action<int> set = value => slider.GetType().GetMethod("Set", Flags).Invoke(slider, new object[]{value});
+        var colors = new[] { Color.Black, Color.FromArgb(45, 24, 19), Color.White, Color.SkyBlue, Color.DarkOrange };
+        using (var sheet = new Bitmap(940, 500))
+        using (var canvas = Graphics.FromImage(sheet))
+        {
+            canvas.Clear(Color.FromArgb(115, 112, 109));
+            for (int x = 0; x < sheet.Width; x += 90) canvas.FillRectangle(Brushes.LightGray, x, 0, 36, sheet.Height);
+            for (int i = 0; i < colors.Length; i++)
+            {
+                var image = new Bitmap(160, 160);
+                using (var g = Graphics.FromImage(image))
+                {
+                    g.Clear(colors[i]);
+                    g.FillEllipse(i == 2 ? Brushes.Black : Brushes.White, 48, 28, 64, 64);
+                }
+                var song = new SyncedLyrics.Track { Title = "Studio " + (i + 1), Artist = "色彩試驗", Duration = 150 };
+                typeof(SyncedLyrics).GetField("latestTrack", Flags).SetValue(source, song);
+                card.UpdateTrack(song, 1);
+                typeof(PlayingCard).GetMethod("ApplyCover", Flags).Invoke(card, new object[]{image, 1});
+                typeof(PlayingCard).GetMethod("EndFade", Flags).Invoke(card, null);
+                for (int mode = 0; mode < 2; mode++)
+                {
+                    if (gradient.On != (mode == 0)) gradient.Flip();
+                    foreach (int value in new[]{ 0, 35, 21 })
+                    {
+                        set(value);
+                        card.Refresh();
+                        var layer = typeof(PlayingCard).GetField("cardLayer", Flags).GetValue(card);
+                        var frame = (Bitmap)layer.GetType().GetField("surface", Flags).GetValue(layer);
+                        var bg = (Bitmap)typeof(PlayingCard).GetField("glass", Flags).GetValue(card);
+                        var tint = bg.GetPixel(bg.Width / 2, bg.Height / 2);
+                        if (tint.A != 255 - 255 * value / 100 || frame.GetPixel(frame.Width / 2, frame.Height / 2).A != tint.A ||
+                            frame.GetPixel(frame.Width * 38 / 440, frame.Height / 2).A != 255 ||
+                            frame.GetPixel(frame.Width * 330 / 440, frame.Height / 2).A < 250) throw new Exception("alpha " + value);
+                        if ((i == 0 || i == 2) && (tint.R != tint.B || tint.R != tint.G || (tint.R > 150) != (i == 2)))
+                            throw new Exception("neutral or brightness");
+                        if ((i == 1 || i == 4) && tint.R <= tint.B || i == 3 && tint.B <= tint.R)
+                            throw new Exception("hue");
+                        if (mode == 1 && tint != bg.GetPixel(bg.Width / 4, bg.Height / 2)) throw new Exception("solid");
+                        if (value == 21) canvas.DrawImage(frame, 20 + mode * 460, i * 100 + 12, 440, 76);
+                    }
+                }
+                Check(card.Visible && overlay.CardScale == 100, "surface modes and alpha " + colors[i].Name);
+            }
+            sheet.Save("dist/card-palette.png", System.Drawing.Imaging.ImageFormat.Png);
+        }
+        slider.GetType().GetMethod("OnKeyDown", Flags).Invoke(slider, new object[]{new KeyEventArgs(Keys.Right)});
+        Check(overlay.CardTransparency == 22 && !overlay.CardGradient, "keyboard and solid preference");
+    }
+
     static int Main(string[] args)
     {
         int result = 1;
@@ -259,13 +317,15 @@ internal static class CardGameTests
                 var settings = overlay.OpenSettings();
                 settings.ShowCategory(3);
                 Application.DoEvents();
-                Func<string, SettingsWindow.ToggleSwitch> toggle = title => Find(settings.Content, title);
-                if (mode == "visibility") Visibility(overlay, source, toggle);
+                Func<string, SettingsWindow.ToggleSwitch> toggle = title => (SettingsWindow.ToggleSwitch)Find(settings.Content, title);
+                if (mode == "palette") Palette(overlay, source, settings.Content);
+                else if (mode == "visibility") Visibility(overlay, source, toggle);
                 else GameInput(overlay, source, toggle, under);
                 settings.Close();
             }
             using (var reopened = new Overlay(IntPtr.Zero, new string[0], source))
-                Check(reopened.CardFollowsGame && !reopened.CardFollowsLyrics, "preference survived reopen");
+                Check(mode == "palette" ? !reopened.CardGradient && reopened.CardTransparency == 22 :
+                    reopened.CardFollowsGame && !reopened.CardFollowsLyrics, "preference survived reopen");
             return 0;
         }
         catch (Exception ex) { Console.WriteLine(ex); return 1; }
@@ -346,12 +406,12 @@ internal static class CardGameTests
         hit(false, "exit manual");
     }
 
-    static SettingsWindow.ToggleSwitch Find(Control parent, string title)
+    static Control Find(Control parent, string title)
     {
         foreach (Control child in parent.Controls)
         {
             var row = child as SettingsWindow.Row;
-            if (row != null && row.Title == title) return (SettingsWindow.ToggleSwitch)row.Control;
+            if (row != null && row.Title == title) return row.Control;
             var match = Find(child, title);
             if (match != null) return match;
         }

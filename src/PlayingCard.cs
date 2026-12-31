@@ -13,6 +13,30 @@ internal sealed partial class Overlay
     private PlayingCard playingCard;
     private Point? cardPosition;
     internal int CardScale = 100;
+    internal bool CardGradient = true;
+    internal int CardTransparency = 21;
+    internal const int MaxCardTransparency = 35;
+
+    internal bool SetCardGradient(bool enabled)
+    {
+        CardGradient = enabled;
+        SaveCardSurface();
+        return enabled;
+    }
+
+    internal void SetCardTransparency(int percent)
+    {
+        if (CardTransparency == percent || percent < 0 || percent > MaxCardTransparency) return;
+        CardTransparency = percent;
+        SaveCardSurface();
+    }
+
+    private void SaveCardSurface()
+    {
+        if (playingCard != null && !playingCard.IsDisposed)
+            playingCard.SetSurface(CardGradient, CardTransparency);
+        SaveCard();
+    }
 
     internal void SetCardScale(int percent)
     {
@@ -59,6 +83,10 @@ internal sealed partial class Overlay
                 if (key == null) return;
                 CardFollowsLyrics = !object.Equals(key.GetValue("FollowLyrics"), 0);
                 CardFollowsGame = object.Equals(key.GetValue("FollowGameMode"), 1);
+                CardGradient = !object.Equals(key.GetValue("Gradient"), 0);
+                object transparency = key.GetValue("Transparency");
+                if (transparency is int && (int)transparency >= 0 && (int)transparency <= MaxCardTransparency)
+                    CardTransparency = (int)transparency;
                 object scale = key.GetValue("Scale");
                 if (scale is int && (int)scale >= 70 && (int)scale <= 150) CardScale = (int)scale;
                 syncedLyrics.WantArtwork = object.Equals(key.GetValue("Enabled"), 1);
@@ -77,6 +105,8 @@ internal sealed partial class Overlay
             {
                 key.SetValue("Enabled", CardEnabled ? 1 : 0);
                 key.SetValue("Scale", CardScale);
+                key.SetValue("Gradient", CardGradient ? 1 : 0);
+                key.SetValue("Transparency", CardTransparency);
                 key.SetValue("FollowLyrics", CardFollowsLyrics ? 1 : 0);
                 key.SetValue("FollowGameMode", CardFollowsGame ? 1 : 0);
                 if (cardPosition.HasValue)
@@ -125,6 +155,7 @@ internal sealed partial class Overlay
         if (playingCard == null || playingCard.IsDisposed)
         {
             playingCard = new PlayingCard(syncedLyrics, cardPosition, p => { cardPosition = p; SaveCard(); }, CardScale);
+            playingCard.SetSurface(CardGradient, CardTransparency);
             RefreshCardInput();
         }
         playingCard.UpdateTrack(current, Styled ? activeProfile[21] : syncedLyrics.Presentation[6], Shortcuts.GameMode);
@@ -231,7 +262,7 @@ internal sealed class PlayingCard : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         SetStyle(ControlStyles.Opaque, true);
-        BackColor = Color.FromArgb(25, 27, 33);
+        BackColor = Color.FromArgb(28, 28, 28);
         placed = position.HasValue;
         var area = placed ? Screen.FromPoint(position.Value).Bounds : Screen.PrimaryScreen.WorkingArea;
         preferred = position ?? area.Location;
@@ -450,7 +481,7 @@ internal sealed class PlayingCard : Form
     {
         internal readonly ColorBlend Surface;
         internal readonly Color Ink, Secondary, Accent, Tint;
-        internal static readonly CardPalette Neutral = new CardPalette(Color.FromArgb(133, 144, 164), false, true);
+        internal static readonly CardPalette Neutral = new CardPalette(Color.FromArgb(54, 54, 54), 48);
 
         private static Color Mix(Color a, Color b, double t)
         {
@@ -458,18 +489,24 @@ internal sealed class PlayingCard : Form
                 (int)(a.B + (b.B - a.B) * t));
         }
 
-        private CardPalette(Color hue, bool light, bool neutral = false)
+        private CardPalette(Color hue, double brightness)
         {
+            bool light = brightness >= 155;
+            int tone = (int)(light ? 223 + (brightness - 155) * 0.26 : 14 + brightness * 0.12);
+            Color baseTone = Color.FromArgb(tone, tone, tone);
+            // Limit only the luminance extremes. Mixing with neutral grey preserves hue.
+            double luma = 0.21 * hue.R + 0.72 * hue.G + 0.07 * hue.B;
+            if (!light && luma > 99) hue = Mix(Color.Black, hue, 99 / luma);
+            if (light && luma < 159) hue = Mix(Color.White, hue, 96 / (255 - luma));
             Tint = hue;
-            Color baseTone = light ? Color.FromArgb(244, 246, 249) : Color.FromArgb(31, 29, 29);
-            double strength = neutral ? 0.22 : light ? 0.36 : 0.47;
+            double strength = light ? 0.62 : 0.56;
             Color left = Mix(baseTone, hue, strength);
             Color middle = Mix(baseTone, hue, strength * 0.74);
             Color right = Mix(baseTone, hue, strength * 0.48);
             Surface = new ColorBlend { Positions = new[] { 0f, 0.46f, 1f }, Colors = new[] {
                 left, middle, right } };
-            Ink = light ? Color.FromArgb(19, 26, 36) : Color.White;
-            Secondary = Mix(Ink, middle, light ? 0.13 : 0.09);
+            Ink = light ? Color.FromArgb(14, 14, 14) : Color.White;
+            Secondary = Mix(Ink, middle, light ? 0.09 : 0.06);
             Accent = Mix(hue, light ? Color.Black : Color.White, light ? 0.68 : 0.84);
         }
 
@@ -477,7 +514,7 @@ internal sealed class PlayingCard : Form
         {
             // Whites and shadows inform surface brightness, but never dilute the winning hue.
             var bins = new int[24, 4];
-            int count = 0;
+            int count = 0, colorful = 0;
             double brightness = 0;
             for (int y = 0; y < 16; y++)
                 for (int x = 0; x < 16; x++)
@@ -488,7 +525,8 @@ internal sealed class PlayingCard : Form
                     brightness += luma;
                     count++;
                     int high = Math.Max(c.R, Math.Max(c.G, c.B)), low = Math.Min(c.R, Math.Min(c.G, c.B));
-                    if (luma < 22 || luma > 235 || high - low < 24) continue;
+                    if (high - low < 16) continue;
+                    colorful++;
                     int bin = (int)((c.GetHue() + 7.5) / 15) % 24;
                     int weight = (int)((high - low) * (0.5 + luma / 255));
                     bins[bin, 0] += weight;
@@ -499,15 +537,16 @@ internal sealed class PlayingCard : Form
             int best = 0;
             for (int i = 1; i < 24; i++)
                 if (bins[i, 0] > bins[best, 0]) best = i;
-            if (bins[best, 0] < 128) return Neutral;
-            bool light = brightness / count >= 155;
-            int r = bins[best, 1], g = bins[best, 2], b = bins[best, 3];
-            int floor = Math.Min(r, Math.Min(g, b));
-            double scale = 230.0 / (Math.Max(r, Math.Max(g, b)) - floor);
-            // Limit green/yellow brightness on dark cards so secondary text stays readable.
-            if (!light) scale = Math.Min(scale, 129 / (0.21 * r + 0.72 * g + 0.07 * b - floor));
-            return new CardPalette(Color.FromArgb((int)((r - floor) * scale), (int)((g - floor) * scale),
-                (int)((b - floor) * scale)), light);
+            if (count == 0) return Neutral;
+            brightness /= count;
+            int total = bins[best, 0];
+            if (colorful * 20 < count || total == 0)
+            {
+                int grey = (int)(brightness < 155 ? 22 + brightness * 0.32 : brightness);
+                return new CardPalette(Color.FromArgb(grey, grey, grey), brightness);
+            }
+            return new CardPalette(Color.FromArgb(bins[best, 1] / total, bins[best, 2] / total,
+                bins[best, 3] / total), brightness);
         }
     }
 
@@ -865,7 +904,18 @@ internal sealed class PlayingCard : Form
         g.FillRectangle(brush, center + 6 * direction - 1, 31, 2, 14);
     }
 
-    private const int SurfaceAlpha = 202;
+    private byte surfaceAlpha = 202;
+    private bool useGradient = true;
+
+    internal void SetSurface(bool gradient, int transparency)
+    {
+        byte alpha = (byte)(255 - 255 * transparency / 100);
+        if (useGradient == gradient && surfaceAlpha == alpha) return;
+        useGradient = gradient;
+        surfaceAlpha = alpha;
+        glassPalette = null;
+        Invalidate();
+    }
     private Bitmap glass;
     private CardPalette glassPalette;
 
@@ -902,12 +952,19 @@ internal sealed class PlayingCard : Form
                 Color.FromArgb(52, Color.White), Color.FromArgb(5, Color.White), LinearGradientMode.Vertical))
             using (var pen = new Pen(sheen, 1f))
             {
-                gradient.InterpolationColors = palette.Surface;
-                g.FillRectangle(gradient, ClientRectangle);
+                if (useGradient)
+                {
+                    gradient.InterpolationColors = palette.Surface;
+                    g.FillRectangle(gradient, ClientRectangle);
+                }
+                else g.Clear(palette.Surface.Colors[1]);
                 g.ScaleTransform(Width / 440f, Height / 76f);
-                Glow(g, new Rectangle(-90, -65, 324, 165), Color.FromArgb(42, palette.Tint));
-                Glow(g, new Rectangle(125, 15, 295, 140), Color.FromArgb(25, palette.Accent));
-                Glow(g, new Rectangle(208, -40, 310, 80), Color.FromArgb(36, Color.White));
+                if (useGradient)
+                {
+                    Glow(g, new Rectangle(-90, -65, 324, 165), Color.FromArgb(42, palette.Tint));
+                    Glow(g, new Rectangle(125, 15, 295, 140), Color.FromArgb(25, palette.Accent));
+                    Glow(g, new Rectangle(208, -40, 310, 80), Color.FromArgb(36, Color.White));
+                }
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
                 rim.AddArc(1, 1, 74, 74, 90, 180);
@@ -915,7 +972,7 @@ internal sealed class PlayingCard : Form
                 rim.CloseFigure();
                 g.DrawPath(pen, rim);
             }
-            opacity.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = SurfaceAlpha / 255f });
+            opacity.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = surfaceAlpha / 255f });
             target.CompositingMode = CompositingMode.SourceCopy;
             target.DrawImage(plane, ClientRectangle, 0, 0, Width, Height, GraphicsUnit.Pixel, opacity);
         }
@@ -930,7 +987,7 @@ internal sealed class PlayingCard : Form
         using (var g = Graphics.FromImage(frame))
         {
             g.CompositingMode = CompositingMode.SourceCopy;
-            if (leaving) g.Clear(Color.FromArgb(SurfaceAlpha, BackColor));
+            if (leaving) g.Clear(Color.FromArgb(surfaceAlpha, BackColor));
             else DrawContent(g);
         }
         if (outgoing == null) return palette;
@@ -966,10 +1023,10 @@ internal sealed class PlayingCard : Form
             if (before != null)
                 old = before.LockBits(ClientRectangle, System.Drawing.Imaging.ImageLockMode.ReadOnly, before.PixelFormat);
             byte* neutral = stackalloc byte[4];
-            neutral[0] = (byte)((BackColor.B * SurfaceAlpha + 127) / 255);
-            neutral[1] = (byte)((BackColor.G * SurfaceAlpha + 127) / 255);
-            neutral[2] = (byte)((BackColor.R * SurfaceAlpha + 127) / 255);
-            neutral[3] = SurfaceAlpha;
+            neutral[0] = (byte)((BackColor.B * surfaceAlpha + 127) / 255);
+            neutral[1] = (byte)((BackColor.G * surfaceAlpha + 127) / 255);
+            neutral[2] = (byte)((BackColor.R * surfaceAlpha + 127) / 255);
+            neutral[3] = surfaceAlpha;
             for (int y = 0; y < bits.Height; y++)
             {
                 byte* dst = (byte*)bits.Scan0 + y * bits.Stride;

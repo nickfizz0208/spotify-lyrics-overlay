@@ -596,6 +596,9 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             new ToggleSwitch(overlay.CardFollowsLyrics, overlay.SetCardFollowsLyrics)));
         card.AddRow(new Row("小卡跟隨遊戲模式", "遊戲模式中小卡保持顯示，滑鼠可穿透小卡操作遊戲",
             new ToggleSwitch(overlay.CardFollowsGame, overlay.SetCardFollowsGame)));
+        card.AddRow(new Row("漸層背景", "關閉時使用專輯封面取色的純色玻璃背景",
+            new ToggleSwitch(overlay.CardGradient, overlay.SetCardGradient)));
+        card.AddRow(new Row("小卡背景透明度", "0% 至 35%，只調整背景，預設 21%", new CardScaleSlider(overlay, true)));
         card.AddRow(new Row("小卡大小", "70% 至 150%，預設 100%", new CardScaleSlider(overlay)));
         card.AddRow(new Row("遊戲模式", "暫停滑鼠編輯，鍵盤和托盤仍可調整位置",
             new ToggleSwitch(overlay.Shortcuts.ManualGameMode, on =>
@@ -1437,10 +1440,16 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     internal sealed class CardScaleSlider : Painted
     {
         private readonly Overlay owner;
-        internal CardScaleSlider(Overlay overlay)
+        private readonly bool transparency;
+        private readonly int minimum, range;
+        private int Value { get { return transparency ? owner.CardTransparency : owner.CardScale; } }
+        internal CardScaleSlider(Overlay overlay, bool transparency = false)
         {
             owner = overlay;
-            AccessibleName = "小卡大小";
+            this.transparency = transparency;
+            minimum = transparency ? 0 : 70;
+            range = transparency ? Overlay.MaxCardTransparency : 80;
+            AccessibleName = transparency ? "小卡背景透明度" : "小卡大小";
             AccessibleRole = AccessibleRole.Slider;
             TabStop = true;
         }
@@ -1450,10 +1459,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         public override Size GetPreferredSize(Size proposed) { return new Size(190 + LabelWidth, 34); }
         private void Set(int value)
         {
-            owner.SetCardScale(Math.Max(70, Math.Min(150, value)));
+            value = Math.Max(minimum, Math.Min(minimum + range, value));
+            if (transparency) owner.SetCardTransparency(value);
+            else owner.SetCardScale(value);
             Invalidate();
         }
-        private void Slide(int x) { Set(70 + (int)Math.Round((x - 9) * 80.0 / Span)); }
+        private void Slide(int x) { Set(minimum + (int)Math.Round((x - 9) * (double)range / Span)); }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left || e.X > Width - LabelWidth) return;
@@ -1474,7 +1485,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right)
             {
-                Set(owner.CardScale + (e.KeyCode == Keys.Left ? -1 : 1));
+                Set(Value + (e.KeyCode == Keys.Left ? -1 : 1));
                 e.Handled = true;
             }
             else base.OnKeyDown(e);
@@ -1483,13 +1494,13 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            int x = 9 + (int)Math.Round(Span * (owner.CardScale - 70) / 80.0);
+            int x = 9 + (int)Math.Round(Span * (Value - minimum) / (double)range);
             int y = Height / 2;
             using (var pen = new Pen(Muted, 3)) g.DrawLine(pen, 9, y, 9 + Span, y);
             using (var pen = new Pen(Accent, 4)) g.DrawLine(pen, 9, y, x, y);
             using (var brush = new SolidBrush(Accent)) g.FillEllipse(brush, x - 7, y - 7, 14, 14);
             if (Focused) using (var pen = new Pen(Ink)) g.DrawEllipse(pen, x - 8, y - 8, 16, 16);
-            SettingsGlass.DrawText(g, owner.CardScale + "%", Font, new Rectangle(Width - LabelWidth, 0, LabelWidth, Height),
+            SettingsGlass.DrawText(g, Value + "%", Font, new Rectangle(Width - LabelWidth, 0, LabelWidth, Height),
                 Ink, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         }
     }
