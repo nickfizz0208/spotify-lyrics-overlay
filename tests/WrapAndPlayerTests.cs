@@ -1529,8 +1529,11 @@ internal static partial class OverlayUpdateTests
                     SettingsWindow.SearchField.Cue.GetBrightness() > SettingsWindow.Muted.GetBrightness() &&
                     field.TextLength == 0, "brighter hint is separate from search input");
                 field.Text = "透明度";
-                Assert(Descendants(window.Content).OfType<SettingsWindow.Row>().Select(r => r.Title)
-                    .SequenceEqual(new[] { "底色透明度", "歌詞透明度", "毛玻璃透明度", "拼音不透明度", "譯文不透明度" }), "opacity search follows settings order");
+                var opacityRows = Descendants(window.Content).OfType<SettingsWindow.Row>().ToArray();
+                Assert(opacityRows.Select(r => r.Title).SequenceEqual(new[] { "底色透明度", "歌詞透明度", "毛玻璃透明度",
+                    "拼音不透明度", "譯文不透明度", "小卡背景透明度" }), "opacity search follows settings order");
+                Assert(opacityRows.All(r => r.Visible && r.Control.Visible) && opacityRows.Last().Control is SettingsWindow.CardScaleSlider,
+                    "opacity results expose all six controls including card slider");
                 if (window.GlassActive)
                 {
                     // Let the parent finish layout after the shortcut dialog closes.

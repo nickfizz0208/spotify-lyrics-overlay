@@ -587,19 +587,21 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         return card;
     }
 
-    private Card PlayingCardSettings()
+    private static readonly string[] CardTitles = { "目前播放小卡", "小卡跟隨歌詞顯示", "小卡跟隨遊戲模式", "漸層背景", "小卡背景透明度", "小卡大小" };
+
+    private Card PlayingCardSettings(string query = "")
     {
         var card = new Card();
-        card.AddRow(new Row("目前播放小卡", "按中鍵切換位置調整，左鍵拖曳移動。按愛心可授權查詢或切換收藏",
+        if (CardTitles[0].Contains(query)) card.AddRow(new Row(CardTitles[0], "按中鍵切換位置調整，左鍵拖曳移動。按愛心可授權查詢或切換收藏",
             new ToggleSwitch(overlay.CardEnabled, overlay.SetCardEnabled)));
-        card.AddRow(new Row("小卡跟隨歌詞顯示", "外部暫停、停止或隱藏歌詞時淡出。按小卡暫停時仍可直接恢復",
+        if (CardTitles[1].Contains(query)) card.AddRow(new Row(CardTitles[1], "外部暫停、停止或隱藏歌詞時淡出。按小卡暫停時仍可直接恢復",
             new ToggleSwitch(overlay.CardFollowsLyrics, overlay.SetCardFollowsLyrics)));
-        card.AddRow(new Row("小卡跟隨遊戲模式", "遊戲模式中小卡保持顯示，滑鼠可穿透小卡操作遊戲",
+        if (CardTitles[2].Contains(query)) card.AddRow(new Row(CardTitles[2], "遊戲模式中小卡保持顯示，滑鼠可穿透小卡操作遊戲",
             new ToggleSwitch(overlay.CardFollowsGame, overlay.SetCardFollowsGame)));
-        card.AddRow(new Row("漸層背景", "關閉時使用專輯封面取色的純色玻璃背景",
+        if (CardTitles[3].Contains(query)) card.AddRow(new Row(CardTitles[3], "關閉時使用專輯封面取色的純色玻璃背景",
             new ToggleSwitch(overlay.CardGradient, overlay.SetCardGradient)));
-        card.AddRow(new Row("小卡背景透明度", "0% 至 35%，只調整背景，預設 21%", new CardScaleSlider(overlay, true)));
-        card.AddRow(new Row("小卡大小", "70% 至 150%，預設 100%", new CardScaleSlider(overlay)));
+        if (CardTitles[4].Contains(query)) card.AddRow(new Row(CardTitles[4], "0% 至 35%，只調整背景，預設 21%", new CardScaleSlider(overlay, true)));
+        if (CardTitles[5].Contains(query)) card.AddRow(new Row(CardTitles[5], "70% 至 150%，預設 100%", new CardScaleSlider(overlay)));
         return card;
     }
 
@@ -813,7 +815,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             (Hints.ContainsKey(item.Text) && Hints[item.Text].IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
-        bool cardResult = new[] { "目前播放小卡", "小卡大小", "小卡背景透明度", "漸層背景", "小卡跟隨歌詞顯示", "小卡跟隨遊戲模式" }.Any(x => x.Contains(query));
+        bool cardResult = CardTitles.Any(x => x.Contains(query));
         bool gameResult = "遊戲專屬設定".Contains(query) || "自訂指定遊戲".Contains(query) || "自動遊戲模式".Contains(query) ||
             overlay.ProfileNames.Any(x => x.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
         bool lockResult = "滑鼠懸停時淡化".Contains(query) || "鎖定字幕編輯".Contains(query);
@@ -829,7 +831,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             blocks.Add(theme);
         }
         if (lockResult) blocks.Add(LockCard());
-        if (cardResult) blocks.Add(PlayingCardSettings());
+        if (cardResult) blocks.Add(PlayingCardSettings(query));
         if (gameResult) blocks.Add(GameSettings());
         if (shortcutResult) blocks.Add(ShortcutCard());
         Place(blocks);
