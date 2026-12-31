@@ -124,7 +124,6 @@ internal sealed partial class Overlay
         syncedLyrics.WantArtwork = enabled;
         if (!enabled)
         {
-            Api.ForgetLibrary();
             if (playingCard != null) playingCard.Dispose();
             playingCard = null;
         }
@@ -184,6 +183,7 @@ internal sealed class PlayingCard : Form
     private double progressFraction;
     private Api.LibraryState library, pressedState;
     private DateTime checkAt = DateTime.MaxValue, nextRead, retryAfter;
+    private bool retriedAuth;
     private Point grab;
     private string status;
 
@@ -526,6 +526,7 @@ internal sealed class PlayingCard : Form
         {
             generation++;
             library = pressedState = null;
+            retriedAuth = false;
             checkAt = DateTime.UtcNow.AddMilliseconds(400);
             pressed = -1;
             status = null;
@@ -935,8 +936,9 @@ internal sealed class PlayingCard : Form
         if (button != 4 || !Eligible || saving || pressedState != library) return;
         if (!Api.CanSave)
         {
+            int clickedGeneration = generation;
             SettingsWindow.AuthorizeSpotify(this, true);
-            if (IsDisposed) return;
+            if (IsDisposed || clickedGeneration != generation) return;
             if (!Api.CanSave) { status = "尚未授權"; Invalidate(); return; }
             // Authorization never doubles as a request to change the library.
             checkAt = DateTime.UtcNow;
@@ -967,6 +969,7 @@ internal sealed class PlayingCard : Form
             var result = await Api.CheckLibrary(song, current, clicked);
             if (generation != version || auth != Api.LibraryVersion) return;
             library = current() ? result : null;
+            if (library != null) retriedAuth = false;
             if (library == null) status = "未確認收藏，按愛心重查";
         }
         catch (Exception ex)
@@ -975,8 +978,12 @@ internal sealed class PlayingCard : Form
             using (var response = web == null ? null : web.Response as System.Net.HttpWebResponse)
             {
                 if (auth != Api.LibraryVersion) return;
-                if (response != null && ((int)response.StatusCode == 401 || (int)response.StatusCode == 403))
-                    Api.ForgetLibrary();
+                // Retry only a state read, never the click that triggered the 401.
+                if (response != null && (int)response.StatusCode == 401 && generation == version && !retriedAuth)
+                {
+                    retriedAuth = true;
+                    checkAt = nextRead;
+                }
                 if (response != null && (int)response.StatusCode == 429)
                 {
                     int seconds;

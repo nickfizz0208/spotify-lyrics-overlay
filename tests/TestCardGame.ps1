@@ -1,4 +1,4 @@
-param([switch]$ProfilesOnly, [switch]$HoverOnly, [switch]$VisibilityOnly, [switch]$CoverOnly, [switch]$SpectrumOnly, [switch]$PaletteOnly)
+param([switch]$LibraryOnly, [switch]$ProfilesOnly, [switch]$HoverOnly, [switch]$VisibilityOnly, [switch]$CoverOnly, [switch]$SpectrumOnly, [switch]$PaletteOnly)
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
@@ -10,7 +10,8 @@ try {
     'internal static class TestIdentity { internal const string Id = "' + $id + '"; }' | Set-Content $identity -Encoding ASCII
     & $compiler $options /define:ISOLATED_TESTS /target:exe "/out:$exe" $references $testRefs $sources $icon $identity /main:CardGameTests tests\CardGameTests.cs
     if ($LASTEXITCODE) { throw 'Card test compilation failed' }
-    if ($ProfilesOnly) { & $exe profiles }
+    if ($LibraryOnly) { & $exe library }
+    elseif ($ProfilesOnly) { & $exe profiles }
     elseif ($HoverOnly) { & $exe hover }
     elseif ($PaletteOnly) { & $exe palette }
     elseif ($SpectrumOnly) { & $exe spectrum }

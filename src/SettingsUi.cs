@@ -684,8 +684,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         using (var cancel = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(4)))
         {
             var hint = new Label { Left = 16, Top = 14, Width = 440, Height = 58,
-                Text = (library ? "同意讀取目前播放、查詢這首歌的收藏狀態及加入或取消收藏後，請輸入 Client ID。" : "輸入 Spotify 開發者應用程式的 Client ID，請勿輸入密鑰。") + "\r\n請先登記 http://127.0.0.1:43819/callback" };
-            var id = new TextBox { Left = 16, Top = 78, Width = 432 };
+                Text = (library ? "輸入 Client ID，授權讀取目前播放、查詢及修改收藏。授權將加密保存在此 Windows 帳戶。" : "輸入 Spotify 開發者應用程式的 Client ID，請勿輸入密鑰。") + "\r\n請先登記 http://127.0.0.1:43819/callback" };
+            var id = new TextBox { Left = 16, Top = 78, Width = 432, Text = library ? SyncedLyrics.SpotifyQueueApi.LibraryClient : "" };
             var submit = new Button { Text = "開啟授權頁", Left = 300, Top = 122, Width = 148, Height = 32 };
             form.Controls.AddRange(new Control[] { hint, id, submit });
             form.FormClosing += delegate { cancel.Cancel(); };
@@ -742,6 +742,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 bool linked = SyncedLyrics.SpotifyQueueApi.Connected;
                 players.AddRow(new Row("Spotify 背景佇列", linked ? "已連結，關閉側欄也能讀取下一首" : "選用，授權讀取播放狀態及佇列",
                     new FlatButton(linked ? "解除連結" : "連結 Spotify", false, delegate { LinkQueue(linked); })));
+                if (SyncedLyrics.SpotifyQueueApi.CanSave)
+                    players.AddRow(new Row("Spotify 收藏", "已加密保存授權，解除本機連結不會移除收藏或背景佇列",
+                        new FlatButton("解除連結", false, delegate {
+                            try { SyncedLyrics.SpotifyQueueApi.ForgetLibrary(); ShowCategory(2); }
+                            catch (Exception) { MessageBox.Show(this, "無法解除本機收藏連結。"); }
+                        })));
                 blocks.Add(players);
                 break;
             case 3:

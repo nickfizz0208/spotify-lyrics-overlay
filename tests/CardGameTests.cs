@@ -7,6 +7,9 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using System.Threading.Tasks;
+using Api = SyncedLyrics.SpotifyQueueApi;
+using Map = System.Collections.Generic.Dictionary<string,object>;
 
 internal static class CardGameTests
 {
@@ -197,6 +200,108 @@ internal static class CardGameTests
         current.SetValue(source, song);
         refresh();
         Check(!overlay.CardEnabled && card() == null, "disabled stays off");
+    }
+
+    private static async Task LibraryGrant()
+    {
+        const string client = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string scopes = "user-read-currently-playing user-library-read user-library-modify";
+        const string path = UpdateWorker.SettingsKey + @"\SpotifyLibrary";
+        const string queue = UpdateWorker.SettingsKey + @"\SpotifyQueue";
+        using (var key = Registry.CurrentUser.CreateSubKey(queue)) key.SetValue("Refresh", new byte[] { 7, 8 });
+        Func<string, Map> reply = refresh => new Map { { "access_token", "synthetic-access" },
+            { "refresh_token", refresh }, { "scope", scopes }, { "expires_in", 3600 } };
+        Action<string, object> set = (field, value) => typeof(Api).GetField(field, BindingFlags.NonPublic | BindingFlags.Static).SetValue(null, value);
+        Action restart = () => {
+            set("libraryClient", null); set("libraryRefresh", null); set("libraryToken", null);
+            set("libraryRetry", DateTime.MinValue);
+        };
+        Action expire = () => { set("libraryExpires", DateTime.MinValue); set("libraryRetry", DateTime.MinValue); };
+        var track = new SyncedLyrics.Track { Player = SyncedLyrics.SpotifyPlayer, Title = "Test", Artist = "Demo", Album = "Album", Duration = 180, Anchor = 10 };
+        const string id = "1234567890123456789012";
+        var item = new Map { { "type", "track" }, { "duration_ms", 180000 }, { "name", track.Title }, { "id", id },
+            { "uri", "spotify:track:" + id }, { "album", new Map { { "name", track.Album } } },
+            { "artists", new object[] { new Map { { "name", track.Artist } } } } };
+        int reads = 0, writes = 0, renewals = 0;
+        bool current = true;
+        Func<string,string,string,object> request = (url, bearer, method) => {
+            if (method != "GET") { writes++; throw new System.IO.IOException(); }
+            System.Threading.Interlocked.Increment(ref reads);
+            if (url.Contains("contains")) return false;
+            return new Map { { "item", item }, { "progress_ms", 10000 } };
+        };
+        Func<string,object> exchange = form => {
+            System.Threading.Interlocked.Increment(ref renewals);
+            if (!form.Contains("client_id=" + client) || !form.EndsWith("initial") || form.Contains("scope=")) throw new Exception("grant binding");
+            return reply("rotated");
+        };
+        Func<Api.LibraryState, Task<Api.LibraryState>> check = clicked => Api.CheckLibrary(track, () => current, clicked, request, exchange);
+        var shortGrant = reply("initial");
+        shortGrant["scope"] = "user-library-read";
+        try { Api.AcceptLibraryToken(shortGrant, client); } catch (System.IO.InvalidDataException) { }
+        Check(!Api.CanSave, "missing consent rejected");
+        var shortLived = reply("initial");
+        shortLived["expires_in"] = 31;
+        Api.AcceptLibraryToken(shortLived, client);
+        Check(await check(null) != null && renewals == 0, "unexpired access reused");
+        await Task.Delay(1150);
+        Check(await check(null) != null && renewals == 1, "natural expiry refreshes automatically");
+        renewals = 0;
+        Api.AcceptLibraryToken(reply("initial"), client);
+        using (var key = Registry.CurrentUser.OpenSubKey(path))
+        {
+            var bytes = (byte[])key.GetValue("Grant");
+            var plain = System.Text.Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(
+                bytes, null, System.Security.Cryptography.DataProtectionScope.CurrentUser));
+            Check(key.ValueCount == 1 && plain == client + "\n" + scopes + "\ninitial", "single DPAPI grant without access token");
+        }
+        restart();
+        var results = await Task.WhenAll(check(null), check(null));
+        Check(results[0] != null && results[1] != null && renewals == 1 && writes == 0, "restart and concurrent refresh");
+        restart();
+        exchange = form => {
+            if (!form.EndsWith("rotated")) throw new Exception("rotation");
+            var data = reply(null); data.Remove("scope"); return data;
+        };
+        var state = await check(null);
+        Check(state != null, "rotated refresh persisted and omitted scope inherited");
+        expire();
+        exchange = form => { throw new System.IO.IOException(); };
+        try { await check(state); } catch (System.IO.IOException) { }
+        Check(Api.CanSave && writes == 0, "network failure retains grant");
+        expire();
+        exchange = form => new Map { { "retry", "90" } };
+        await check(state);
+        exchange = form => { throw new Exception("throttle ignored"); };
+        Check(await check(null) == null && Api.CanSave, "rate limit retains grant and backs off");
+        expire();
+        exchange = form => { current = false; return reply("next"); };
+        int before = reads;
+        Check(await check(state) == null && reads == before && writes == 0, "skip during renew blocks callback");
+        current = true;
+        try { await check(state); } catch (System.IO.IOException) { }
+        Check(writes == 1, "failed write attempted only once");
+        expire();
+        exchange = form => new Map { { "error", "invalid_grant" } };
+        await check(null);
+        restart();
+        Check(!Api.CanSave && Api.LibraryClient == client, "revocation retains only prefill");
+        Api.AcceptLibraryToken(reply("new"), client);
+        Check(await check(state) == null && writes == 1, "old account state cannot write");
+        expire();
+        exchange = form => shortGrant;
+        await check(null);
+        Check(!Api.CanSave, "lost scope requires consent");
+        Api.AcceptLibraryToken(reply("new"), client);
+        expire();
+        exchange = form => { Api.ForgetLibrary(); return reply("late"); };
+        await check(null);
+        restart();
+        Check(!Api.CanSave && Api.LibraryClient == "", "disconnect rejects in-flight rotation");
+        try { Api.AcceptLibraryToken(reply("late"), client, -1); } catch (OperationCanceledException) { }
+        Check(!Api.CanSave, "obsolete consent callback ignored");
+        using (var key = Registry.CurrentUser.OpenSubKey(queue))
+            Check(((byte[])key.GetValue("Refresh"))[0] == 7, "queue remains separate");
     }
 
     private static void Hover(Overlay overlay)
@@ -461,6 +566,7 @@ internal static class CardGameTests
     {
         try
         {
+            if (mode == "library") { LibraryGrant().GetAwaiter().GetResult(); return 0; }
             var desk = CreateDesktop("Card" + TestIdentity.Id, IntPtr.Zero, IntPtr.Zero, 0, 0x1ff, IntPtr.Zero);
             if (desk == IntPtr.Zero || !SetThreadDesktop(desk)) throw new Exception("isolated desktop");
             Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
