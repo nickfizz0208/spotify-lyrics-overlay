@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using System.Threading.Tasks;
@@ -134,8 +135,13 @@ internal sealed class PlayingCard : Form
     private Track track;
     private Bitmap cover;
     private CardPalette palette = CardPalette.Neutral, previousPalette = CardPalette.Neutral;
-    private bool requested, saving, dragging;
-    private volatile int generation;
+    private bool loadingCover, saving, dragging;
+    private int coverAttempts, lastCoverRevision;
+    private long nextCoverRead;
+    private Bitmap cachedCover;
+    private Track cachedSong;
+    private CardPalette cachedPalette;
+    private volatile int generation, coverVersion;
     private int progress, pressed, hover = -1;
     private double progressFraction;
     private Api.LibraryState library, pressedState;
@@ -358,11 +364,13 @@ internal sealed class PlayingCard : Form
     internal void UpdateTrack(Track next, int speed, bool game = false)
     {
         bool changed = !Same(track, next);
-        bool redraw = changed || (next != null && track.Playing != next.Playing);
+        bool sourceChanged = track != null && next != null && track.ArtworkSession != next.ArtworkSession;
+        bool redraw = changed || sourceChanged || (next != null && track.Playing != next.Playing);
         if (gameMode != game || redraw) ClearHover();
         gameMode = game;
-        if (changed && Visible) BeginFade(speed, false);
+        if ((changed || sourceChanged) && Visible) BeginFade(speed, false);
         if (changed || next == null || track.Length != next.Length) SetTimeX(-1);
+        if (changed || sourceChanged) ResetCover(next);
         track = next;
         if (scrubbing != null && !CanSeek(scrubbing)) CancelPreview();
         if (changed)
@@ -370,12 +378,8 @@ internal sealed class PlayingCard : Form
             generation++;
             library = pressedState = null;
             checkAt = DateTime.UtcNow.AddMilliseconds(400);
-            requested = false;
             pressed = -1;
             status = null;
-            if (cover != null) cover.Dispose();
-            cover = null;
-            palette = CardPalette.Neutral;
         }
         if (!Visible) { Show(); redraw = true; }
         else if (redraw) UpdateAnimation();
@@ -387,7 +391,10 @@ internal sealed class PlayingCard : Form
         }
         if (Eligible && !saving && Api.CanSave && DateTime.UtcNow >= checkAt &&
             DateTime.UtcNow >= nextRead && DateTime.UtcNow >= retryAfter) CheckHeart(null);
-        if (track != null && !requested && track.Artwork != null) LoadCover(track.Artwork, generation, speed);
+        if (track != null && track.Artwork != null && cover == null && !loadingCover &&
+            (coverAttempts < 6 || track.ArtworkRevision != lastCoverRevision) &&
+            Stopwatch.GetTimestamp() >= nextCoverRead)
+            LoadCover(track.Artwork, coverVersion, speed);
         progressFraction = track == null || track.Length <= 0 ? 0 :
             Math.Max(0, Math.Min(1, track.PositionAt(DateTimeOffset.UtcNow) / track.Length));
         int value = (int)(progressFraction * (Width - Height));
@@ -459,20 +466,51 @@ internal sealed class PlayingCard : Form
         }
     }
 
+    // Keep one decoded cover for a quick return or a momentary metadata gap.
+    // Swap ownership rather than sharing bitmaps between the cache and the renderer.
+    private void ResetCover(Track next)
+    {
+        coverVersion++;
+        loadingCover = false;
+        coverAttempts = 0;
+        nextCoverRead = 0;
+        bool reuse = cachedCover != null && next != null && cachedSong.ArtworkSession == next.ArtworkSession &&
+            Same(cachedSong, next) && cachedSong.Length == next.Length && next.Length > 0;
+        Bitmap previous = cover;
+        var previousColors = palette;
+        cover = reuse ? cachedCover : null;
+        palette = reuse ? cachedPalette : CardPalette.Neutral;
+        if (reuse) { cachedCover = null; cachedSong = null; }
+        if (previous == null) return;
+        if (cachedCover != null) cachedCover.Dispose();
+        cachedCover = previous;
+        cachedSong = track;
+        cachedPalette = previousColors;
+    }
+
     private async void LoadCover(Func<Bitmap> read, int version, int speed)
     {
-        requested = true;
-        Bitmap image;
-        try { image = await Task.Run(read).ConfigureAwait(false); }
-        catch (Exception) { return; }
-        if (image == null) return;
+        loadingCover = true;
+        lastCoverRevision = track.ArtworkRevision;
+        coverAttempts = Math.Min(6, coverAttempts + 1);
+        Bitmap image = null;
+        try { image = await Task.Run(() => version == coverVersion ? read() : null).ConfigureAwait(false); }
+        catch (Exception) { } // SMTC may expose a thumbnail before its stream is ready.
         // A WinForms timer must be started on the card's message loop, even if the
         // caller had no WinForms synchronization context. Keep ownership until accepted.
         try
         {
             Invoke(new Action(delegate
             {
-                if (Disposing || IsDisposed || version != generation) return;
+                if (Disposing || IsDisposed || version != coverVersion) return;
+                loadingCover = false;
+                if (image == null)
+                {
+                    // Existing UI refreshes pick up the latest thumbnail. No retry timer.
+                    // After six attempts, only a fresh SMTC metadata notification can retry.
+                    nextCoverRead = Stopwatch.GetTimestamp() + (Stopwatch.Frequency << (coverAttempts - 1)) / 4;
+                    return;
+                }
                 ApplyCover(image, speed);
                 image = null;
             }));
@@ -1018,12 +1056,14 @@ internal sealed class PlayingCard : Form
         if (disposing && !IsDisposed)
         {
             generation++;
+            coverVersion++;
             EndFade();
             transition.Dispose();
             cardLayer.Dispose();
             if (glass != null) glass.Dispose();
             if (content != null) content.Dispose();
             tip.Dispose();
+            if (cachedCover != null) cachedCover.Dispose();
             if (cover != null) cover.Dispose();
         }
         base.Dispose(disposing);

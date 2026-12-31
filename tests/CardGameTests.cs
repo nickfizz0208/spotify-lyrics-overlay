@@ -88,16 +88,93 @@ internal static class CardGameTests
         Check(!overlay.CardEnabled && card() == null, "disabled stays off");
     }
 
+    private static void Covers(SyncedLyrics source)
+    {
+        using (var card = new PlayingCard(source, null, delegate { }))
+        using (var gate = new System.Threading.ManualResetEventSlim())
+        {
+            var session = new object();
+            Func<string, Func<Bitmap>, SyncedLyrics.Track> song = (title, read) => new SyncedLyrics.Track {
+                Title = title, Artist = "Fixture", Album = "Demo", Duration = 120, Playing = true,
+                ArtworkSession = session, Artwork = read };
+            Func<Color, Bitmap> art = color => {
+                var image = new Bitmap(160, 160);
+                using (var g = Graphics.FromImage(image)) g.Clear(color);
+                return image;
+            };
+            Func<Bitmap> cover = () => (Bitmap)typeof(PlayingCard).GetField("cover", Flags).GetValue(card);
+            Action<SyncedLyrics.Track> show = track => {
+                typeof(SyncedLyrics).GetField("latestTrack", Flags).SetValue(source, track);
+                card.UpdateTrack(track, 1);
+            };
+            int attempts = 0;
+            var cold = song("A", () => {
+                if (++attempts == 1) throw new System.IO.IOException();
+                return null;
+            });
+            show(song("A", null));
+            Check(card.Visible && cover() == null, "no thumbnail yet");
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 5000 && cover() == null)
+            {
+                show(attempts < 2 ? cold : song("A", () => { attempts++; return art(Color.Red); }));
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(10);
+            }
+            Check(cover() != null && attempts == 3 && watch.ElapsedMilliseconds >= 740, "error then empty then fresh thumbnail");
+            var first = cover();
+            show(song("A", null));
+            Check(cover() == first, "same song retains decoded image");
+            show(song("B", null));
+            Check(cover() == null, "different song never inherits cover");
+            show(song("A", null));
+            Check(cover() == first, "immediate return uses matching cover");
+            session = new object();
+            var started = new System.Threading.ManualResetEventSlim();
+            show(song("A", () => { started.Set(); gate.Wait(3000); return art(Color.Green); }));
+            Check(started.Wait(2000), "old decode actually started");
+            Check(cover() == null, "same metadata different session");
+            show(song("C", () => art(Color.Blue)));
+            gate.Set();
+            watch.Restart();
+            while (watch.ElapsedMilliseconds < 600) { Application.DoEvents(); System.Threading.Thread.Sleep(5); }
+            Check(cover() != null && cover().GetPixel(0, 0).B == 255, "late result cannot overwrite latest song");
+            int failures = 0;
+            var missing = song("D", () => { failures++; return null; });
+            watch.Restart();
+            while (watch.ElapsedMilliseconds < 9000)
+            {
+                show(missing);
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(15);
+            }
+            Check(failures == 6 && cover() == null, "bounded retry on permanently empty stream");
+            typeof(PlayingCard).GetField("nextCoverRead", Flags).SetValue(card, 0L);
+            var late = song("D", () => { failures++; return art(Color.Red); });
+            show(late);
+            Check(!(bool)typeof(PlayingCard).GetField("loadingCover", Flags).GetValue(card), "poll alone cannot restart retries");
+            late.ArtworkRevision++;
+            show(late);
+            watch.Restart();
+            while (watch.ElapsedMilliseconds < 2000 && cover() == null)
+            {
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(10);
+            }
+            Check(failures == 7 && cover() != null, "fresh metadata recovers after retry budget");
+        }
+    }
+
     static int Main(string[] args)
     {
         int result = 1;
-        var worker = new System.Threading.Thread(() => { result = Run(args.Length > 0); });
+        var worker = new System.Threading.Thread(() => { result = Run(args.Length > 0 ? args[0] : ""); });
         worker.Start();
         worker.Join();
         return result;
     }
 
-    static int Run(bool visibility)
+    static int Run(string mode)
     {
         try
         {
@@ -108,6 +185,7 @@ internal static class CardGameTests
             SyncedLyrics.StoreRoot = System.IO.Path.Combine("dist", TestIdentity.Id);
             var source = new SyncedLyrics((song, ct) => null, key => null);
             source.StopReading();
+            if (mode == "cover") { Covers(source); return 0; }
             using (var overlay = new Overlay(IntPtr.Zero, new string[0], source))
             using (var under = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual })
             {
@@ -116,7 +194,7 @@ internal static class CardGameTests
                 settings.ShowCategory(3);
                 Application.DoEvents();
                 Func<string, SettingsWindow.ToggleSwitch> toggle = title => Find(settings.Content, title);
-                if (visibility) Visibility(overlay, source, toggle);
+                if (mode == "visibility") Visibility(overlay, source, toggle);
                 else GameInput(overlay, source, toggle, under);
                 settings.Close();
             }

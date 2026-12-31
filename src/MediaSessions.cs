@@ -201,6 +201,7 @@ internal sealed partial class SyncedLyrics
                 Interlocked.Exchange(ref wakePosted, 0);
                 if (stopped || unavailable || MediaWake == null || sender != watched) return;
                 retryMetadataUntil = DateTimeOffset.UtcNow.AddMilliseconds(420);
+                artworkRevision++;
                 cardMetadataPending = true;
                 metadataPending = true;
                 nextRead = DateTime.MinValue;
@@ -223,6 +224,7 @@ internal sealed partial class SyncedLyrics
         CancelLookup();
     }
 
+    private volatile int artworkRevision;
     private bool cardMetadataPending;
     internal Track CardTrack { get { return metadataPending || cardMetadataPending ? null : latestTrack; } }
     internal bool CardTrackPending { get { return timeline.Waiting || DateTimeOffset.UtcNow < retryMetadataUntil; } }
@@ -282,6 +284,8 @@ internal sealed partial class SyncedLyrics
         double duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;
         var song = new Track
         {
+            ArtworkRevision = artworkRevision,
+            ArtworkSession = WantArtwork ? session : null,
             Artwork = WantArtwork ? Artwork(properties) : null,
             Title = title, Artist = artist,
             Album = (properties.AlbumTitle ?? "").Trim(),
