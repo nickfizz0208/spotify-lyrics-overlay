@@ -1,0 +1,1031 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+using System.Threading.Tasks;
+using Microsoft.Win32;
+using Api = SyncedLyrics.SpotifyQueueApi;
+using Track = SyncedLyrics.Track;
+
+internal sealed partial class Overlay
+{
+    private PlayingCard playingCard;
+    private Point? cardPosition;
+    internal int CardScale = 100;
+
+    internal void SetCardScale(int percent)
+    {
+        if (CardScale == percent) return;
+        CardScale = percent;
+        if (playingCard != null && !playingCard.IsDisposed) playingCard.ResizeCard(percent);
+        SaveCard();
+    }
+
+    internal bool CardEnabled { get { return syncedLyrics.WantArtwork; } }
+
+    internal bool CardFollowsLyrics = true;
+
+    internal bool SetCardFollowsLyrics(bool enabled)
+    {
+        CardFollowsLyrics = enabled;
+        SaveCard();
+        if (CardEnabled) RefreshCard();
+        return enabled;
+    }
+
+    internal bool CardFollowsGame { get; private set; }
+
+    internal bool SetCardFollowsGame(bool enabled)
+    {
+        CardFollowsGame = enabled;
+        RefreshCardInput();
+        SaveCard();
+        return enabled;
+    }
+
+    private void RefreshCardInput()
+    {
+        if (playingCard != null && !playingCard.IsDisposed)
+            playingCard.SetPassThrough(CardFollowsGame && Shortcuts.GameMode);
+    }
+
+    private void LoadCard()
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(SettingsKey + @"\PlayingCard"))
+            {
+                if (key == null) return;
+                CardFollowsLyrics = !object.Equals(key.GetValue("FollowLyrics"), 0);
+                CardFollowsGame = object.Equals(key.GetValue("FollowGameMode"), 1);
+                object scale = key.GetValue("Scale");
+                if (scale is int && (int)scale >= 70 && (int)scale <= 150) CardScale = (int)scale;
+                syncedLyrics.WantArtwork = object.Equals(key.GetValue("Enabled"), 1);
+                if (key.GetValue("X") is int && key.GetValue("Y") is int)
+                    cardPosition = new Point((int)key.GetValue("X"), (int)key.GetValue("Y"));
+            }
+        }
+        catch (Exception) { syncedLyrics.WantArtwork = false; }
+    }
+
+    private void SaveCard()
+    {
+        try
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(SettingsKey + @"\PlayingCard"))
+            {
+                key.SetValue("Enabled", CardEnabled ? 1 : 0);
+                key.SetValue("Scale", CardScale);
+                key.SetValue("FollowLyrics", CardFollowsLyrics ? 1 : 0);
+                key.SetValue("FollowGameMode", CardFollowsGame ? 1 : 0);
+                if (cardPosition.HasValue)
+                {
+                    key.SetValue("X", cardPosition.Value.X);
+                    key.SetValue("Y", cardPosition.Value.Y);
+                }
+            }
+        }
+        catch (Exception) { Hint("目前播放小卡", "無法儲存小卡設定"); }
+    }
+
+    internal bool SetCardEnabled(bool enabled)
+    {
+        syncedLyrics.WantArtwork = enabled;
+        if (!enabled)
+        {
+            Api.ForgetLibrary();
+            if (playingCard != null) playingCard.Dispose();
+            playingCard = null;
+        }
+        SaveCard();
+        if (enabled) RefreshCard();
+        return enabled;
+    }
+
+    private void RefreshCard()
+    {
+        if (!CardEnabled) return;
+        var current = syncedLyrics.CardTrack;
+        if (CardFollowsLyrics)
+        {
+            // A skip can briefly lack metadata. Keep the existing frame until the
+            // media clock settles, but never override an explicit hide or pause.
+            if (Visible && current == null && syncedLyrics.CardTrackPending) return;
+            if (!Visible || current == null || !current.Playing)
+            {
+                if (playingCard != null && !playingCard.IsDisposed && playingCard.Visible) playingCard.Hide();
+                return;
+            }
+        }
+        if (playingCard == null || playingCard.IsDisposed)
+        {
+            playingCard = new PlayingCard(syncedLyrics, cardPosition, p => { cardPosition = p; SaveCard(); }, CardScale);
+            RefreshCardInput();
+        }
+        playingCard.UpdateTrack(current, Styled ? activeProfile[21] : syncedLyrics.Presentation[6], Shortcuts.GameMode);
+    }
+}
+
+internal sealed class PlayingCard : Form
+{
+    private readonly SyncedLyrics source;
+    private readonly Action<Point> moved;
+    private readonly ToolTip tip = new ToolTip { ShowAlways = true };
+    private Track track;
+    private Bitmap cover;
+    private CardPalette palette = CardPalette.Neutral, previousPalette = CardPalette.Neutral;
+    private bool requested, saving, dragging;
+    private volatile int generation;
+    private int progress, pressed, hover = -1;
+    private double progressFraction;
+    private Api.LibraryState library, pressedState;
+    private DateTime checkAt = DateTime.MaxValue, nextRead, retryAfter;
+    private Point grab;
+    private string status;
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+    private bool passThrough;
+    private int inputEpoch;
+
+    private void CancelInteraction()
+    {
+        pressed = -1;
+        pressedState = null;
+        dragging = false;
+        ClearHover();
+        CancelPreview();
+    }
+
+    internal void SetPassThrough(bool enabled)
+    {
+        if (passThrough == enabled) return;
+        passThrough = enabled;
+        inputEpoch++;
+        CancelInteraction();
+        if (IsHandleCreated) UpdateStyles();
+    }
+
+    protected override CreateParams CreateParams
+    {
+        // Request TOPMOST at creation. Form.TopMost calls SetWindowPos without NOACTIVATE.
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x08000000 | 0x00080000 | 0x80 | 0x08;
+            if (passThrough) cp.ExStyle |= 0x20; // WS_EX_TRANSPARENT on a layered window
+            return cp;
+        }
+    }
+
+    private int cardDpi = 96, percent;
+    private Point preferred;
+
+    // Only an unplaced card avoids the taskbar. A saved point belongs to the full monitor.
+    private bool placed;
+
+    private static Size CardSize(int dpi, int value, Rectangle bounds)
+    {
+        double scale = Math.Min(dpi * value / 9600.0, Math.Min(bounds.Width / 440.0, bounds.Height / 76.0));
+        return new Size((int)Math.Round(440 * scale), (int)Math.Round(76 * scale));
+    }
+
+    internal void ResizeCard(int value)
+    {
+        ClearHover();
+        SetTimeX(-1);
+        percent = value;
+        var screen = Screen.FromPoint(dragging ? Cursor.Position : preferred);
+        var area = placed || dragging ? screen.Bounds : screen.WorkingArea;
+        FitCard(area);
+        Location = Overlay.ClampLocation(dragging ? Location : preferred, Size, area);
+        Invalidate();
+    }
+
+    private void FitCard(Rectangle area)
+    {
+        Size size = CardSize(cardDpi, percent, area);
+        if (ClientSize == size) return;
+        if (dragging && Width > 0 && Height > 0)
+            grab = new Point(grab.X * size.Width / Width, grab.Y * size.Height / Height);
+        progress = (int)(progressFraction * (size.Width - size.Height));
+        ClientSize = size;
+    }
+
+    internal PlayingCard(SyncedLyrics lyrics, Point? position, Action<Point> remember, int scale = 100)
+    {
+        percent = scale;
+        transition.Tick += AdvanceFade;
+        source = lyrics;
+        moved = remember;
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        SetStyle(ControlStyles.Opaque, true);
+        BackColor = Color.FromArgb(25, 27, 33);
+        placed = position.HasValue;
+        var area = placed ? Screen.FromPoint(position.Value).Bounds : Screen.PrimaryScreen.WorkingArea;
+        preferred = position ?? area.Location;
+        Location = area.Location;
+        using (var graphics = CreateGraphics())
+            cardDpi = (int)Math.Round(graphics.DpiX);
+        FitCard(area);
+        int margin = Height / 4;
+        preferred = position ?? new Point(area.Left + margin, area.Bottom - Height - margin);
+        Location = Overlay.ClampLocation(preferred, Size, area);
+    }
+
+    private readonly LyricsFrame.Layer cardLayer = new LyricsFrame.Layer();
+    private Bitmap content;
+
+    // Mask the complete frame once so the two sides of a crossfade share one smooth edge.
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (Width <= 0 || Height <= 0 || IsDisposed) return;
+        if (content == null || content.Size != ClientSize)
+        {
+            if (content != null) content.Dispose();
+            content = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        }
+        CardPalette colors = PaintContent(content);
+        using (var g = Graphics.FromImage(content)) DrawCard(g, colors);
+        LyricsFrame.PresentLayer(Handle, ClientSize, 255, PaintCapsule, null, cardLayer);
+    }
+
+    private void PaintCapsule(Graphics g)
+    {
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.Half;
+        using (var texture = new TextureBrush(content, WrapMode.Clamp))
+        using (var path = new GraphicsPath())
+        {
+            path.AddArc(0, 0, Height, Height, 90, 180);
+            path.AddArc(Width - Height, 0, Height, Height, 270, 180);
+            path.CloseFigure();
+            g.FillPath(texture, path);
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == 0x02e0 || m.Msg == 0x007e || m.Msg == 0x001a)
+        {
+            if (m.Msg == 0x02e0)
+            {
+                cardDpi = m.WParam.ToInt32() & 0xffff;
+            }
+            ResizeCard(percent);
+        }
+        if (m.Msg == 0x21) m.Result = (IntPtr)3; // MA_NOACTIVATE
+    }
+
+    private static bool Same(Track a, Track b)
+    {
+        return a == b || (a != null && b != null && a.Player == b.Player && a.Title == b.Title &&
+            a.Artist == b.Artist && a.Album == b.Album && Math.Round(a.Length) == Math.Round(b.Length));
+    }
+
+    private readonly Timer transition = new Timer { Interval = 16 };
+    private readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
+    private Bitmap outgoing;
+    private int fadeOutMs, fadeInMs;
+    private bool artOnly;
+
+    // Flatten the visible content before replacing it. Rapid skips never queue previous tracks.
+    private void BeginFade(int speed, bool artwork)
+    {
+        if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+        if (!artwork && outgoing != null && !artOnly && clock.ElapsedMilliseconds < fadeOutMs) return;
+        var frame = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        previousPalette = PaintContent(frame);
+        if (outgoing != null) outgoing.Dispose();
+        outgoing = frame;
+        artOnly = artwork;
+        // A slow thumbnail never holds up the title. Fade in the placeholder after this bounded lead.
+        fadeOutMs = artwork ? 0 : speed == 0 ? 65 : speed == 2 ? 140 : 100;
+        fadeInMs = speed == 0 ? 90 : speed == 2 ? 196 : 140;
+        clock.Restart();
+        UpdateAnimation();
+    }
+
+    // Share the fade timer. Only visible, playing cards need idle animation ticks.
+    private void UpdateAnimation()
+    {
+        if (Disposing || IsDisposed) return;
+        bool playing = track != null && track.Playing;
+        if (!Visible || (outgoing == null && !playing))
+        {
+            transition.Stop();
+            return;
+        }
+        transition.Interval = outgoing == null ? 125 : 16;
+        transition.Start();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        if (!Visible && !Disposing && !IsDisposed)
+        {
+            inputEpoch++;
+            CancelInteraction();
+            EndFade();
+        }
+        base.OnVisibleChanged(e);
+        UpdateAnimation();
+    }
+
+    private void AdvanceFade(object sender, EventArgs args)
+    {
+        if (outgoing != null && clock.ElapsedMilliseconds >= fadeOutMs + fadeInMs)
+        {
+            EndFade();
+            UpdateAnimation();
+        }
+        Invalidate();
+    }
+
+    private void EndFade()
+    {
+        transition.Stop();
+        clock.Reset();
+        if (outgoing != null) outgoing.Dispose();
+        outgoing = null;
+    }
+
+    private bool gameMode;
+
+    internal void UpdateTrack(Track next, int speed, bool game = false)
+    {
+        bool changed = !Same(track, next);
+        bool redraw = changed || (next != null && track.Playing != next.Playing);
+        if (gameMode != game || redraw) ClearHover();
+        gameMode = game;
+        if (changed && Visible) BeginFade(speed, false);
+        if (changed || next == null || track.Length != next.Length) SetTimeX(-1);
+        track = next;
+        if (scrubbing != null && !CanSeek(scrubbing)) CancelPreview();
+        if (changed)
+        {
+            generation++;
+            library = pressedState = null;
+            checkAt = DateTime.UtcNow.AddMilliseconds(400);
+            requested = false;
+            pressed = -1;
+            status = null;
+            if (cover != null) cover.Dispose();
+            cover = null;
+            palette = CardPalette.Neutral;
+        }
+        if (!Visible) { Show(); redraw = true; }
+        else if (redraw) UpdateAnimation();
+        if (library != null && (!Api.CanSave || library.Version != Api.LibraryVersion))
+        {
+            library = null;
+            ClearHover();
+            redraw = true;
+        }
+        if (Eligible && !saving && Api.CanSave && DateTime.UtcNow >= checkAt &&
+            DateTime.UtcNow >= nextRead && DateTime.UtcNow >= retryAfter) CheckHeart(null);
+        if (track != null && !requested && track.Artwork != null) LoadCover(track.Artwork, generation, speed);
+        progressFraction = track == null || track.Length <= 0 ? 0 :
+            Math.Max(0, Math.Min(1, track.PositionAt(DateTimeOffset.UtcNow) / track.Length));
+        int value = (int)(progressFraction * (Width - Height));
+        if (redraw || value != progress) { progress = value; Invalidate(); }
+    }
+
+    private sealed class CardPalette
+    {
+        internal readonly ColorBlend Surface;
+        internal readonly Color Ink, Secondary, Accent, Tint;
+        internal static readonly CardPalette Neutral = new CardPalette(Color.FromArgb(133, 144, 164), false, true);
+
+        private static Color Mix(Color a, Color b, double t)
+        {
+            return Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t),
+                (int)(a.B + (b.B - a.B) * t));
+        }
+
+        private CardPalette(Color hue, bool light, bool neutral = false)
+        {
+            Tint = hue;
+            Color baseTone = light ? Color.FromArgb(244, 246, 249) : Color.FromArgb(31, 29, 29);
+            double strength = neutral ? 0.22 : light ? 0.36 : 0.47;
+            Color left = Mix(baseTone, hue, strength);
+            Color middle = Mix(baseTone, hue, strength * 0.74);
+            Color right = Mix(baseTone, hue, strength * 0.48);
+            Surface = new ColorBlend { Positions = new[] { 0f, 0.46f, 1f }, Colors = new[] {
+                left, middle, right } };
+            Ink = light ? Color.FromArgb(19, 26, 36) : Color.White;
+            Secondary = Mix(Ink, middle, light ? 0.13 : 0.09);
+            Accent = Mix(hue, light ? Color.Black : Color.White, light ? 0.68 : 0.84);
+        }
+
+        internal static CardPalette FromCover(Bitmap image)
+        {
+            // Whites and shadows inform surface brightness, but never dilute the winning hue.
+            var bins = new int[24, 4];
+            int count = 0;
+            double brightness = 0;
+            for (int y = 0; y < 16; y++)
+                for (int x = 0; x < 16; x++)
+                {
+                    Color c = image.GetPixel((2 * x + 1) * image.Width / 32, (2 * y + 1) * image.Height / 32);
+                    if (c.A < 128) continue;
+                    double luma = 0.21 * c.R + 0.72 * c.G + 0.07 * c.B;
+                    brightness += luma;
+                    count++;
+                    int high = Math.Max(c.R, Math.Max(c.G, c.B)), low = Math.Min(c.R, Math.Min(c.G, c.B));
+                    if (luma < 22 || luma > 235 || high - low < 24) continue;
+                    int bin = (int)((c.GetHue() + 7.5) / 15) % 24;
+                    int weight = (int)((high - low) * (0.5 + luma / 255));
+                    bins[bin, 0] += weight;
+                    bins[bin, 1] += weight * c.R;
+                    bins[bin, 2] += weight * c.G;
+                    bins[bin, 3] += weight * c.B;
+                }
+            int best = 0;
+            for (int i = 1; i < 24; i++)
+                if (bins[i, 0] > bins[best, 0]) best = i;
+            if (bins[best, 0] < 128) return Neutral;
+            bool light = brightness / count >= 155;
+            int r = bins[best, 1], g = bins[best, 2], b = bins[best, 3];
+            int floor = Math.Min(r, Math.Min(g, b));
+            double scale = 230.0 / (Math.Max(r, Math.Max(g, b)) - floor);
+            // Limit green/yellow brightness on dark cards so secondary text stays readable.
+            if (!light) scale = Math.Min(scale, 129 / (0.21 * r + 0.72 * g + 0.07 * b - floor));
+            return new CardPalette(Color.FromArgb((int)((r - floor) * scale), (int)((g - floor) * scale),
+                (int)((b - floor) * scale)), light);
+        }
+    }
+
+    private async void LoadCover(Func<Bitmap> read, int version, int speed)
+    {
+        requested = true;
+        Bitmap image;
+        try { image = await Task.Run(read).ConfigureAwait(false); }
+        catch (Exception) { return; }
+        if (image == null) return;
+        // A WinForms timer must be started on the card's message loop, even if the
+        // caller had no WinForms synchronization context. Keep ownership until accepted.
+        try
+        {
+            Invoke(new Action(delegate
+            {
+                if (Disposing || IsDisposed || version != generation) return;
+                ApplyCover(image, speed);
+                image = null;
+            }));
+        }
+        catch (InvalidOperationException) { } // Window closed during decode.
+        finally { if (image != null) image.Dispose(); }
+    }
+
+    private void ApplyCover(Bitmap image, int speed)
+    {
+        // Late art dissolves over the same song without fading its text a second time.
+        if (outgoing == null || clock.ElapsedMilliseconds > fadeOutMs)
+            BeginFade(speed, true);
+        palette = CardPalette.FromCover(image);
+        cover = image;
+        Invalidate();
+    }
+
+    private bool Eligible { get { return track != null && track.Player == SyncedLyrics.SpotifyPlayer && track.Length > 0; } }
+    private static readonly int[] Commands = { SyncedLyrics.PreviousTrack, SyncedLyrics.TogglePlayback, SyncedLyrics.NextTrack };
+    private void ClearHover()
+    {
+        if (hover < 0) return;
+        hover = -1;
+        tip.SetToolTip(this, null);
+        Invalidate();
+    }
+
+    // Reserve the same lane throughout fades so neither title can overlap the wave.
+    private const int InfoRight = 240, ControlsLeft = 276;
+
+    private string TrackHint()
+    {
+        if (track == null) return null;
+        float s = Height / 76f;
+        using (var g = CreateGraphics())
+        using (var title = new Font("Microsoft JhengHei UI", 16 * s, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var artist = new Font("Microsoft JhengHei UI", 13 * s, FontStyle.Regular, GraphicsUnit.Pixel))
+        {
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            if (status == null && g.MeasureString(track.Title, title).Width <= (InfoRight - 80) * s &&
+                g.MeasureString(track.Artist, artist).Width <= (InfoRight - 81) * s) return null;
+            return track.Title + " — " + track.Artist;
+        }
+    }
+
+    // Hit testing and painting use the same logical coordinates at every DPI.
+    private int Part(int x)
+    {
+        int logical = x * 440 / Width;
+        return logical < ControlsLeft ? 0 : logical < 312 ? 1 : logical < 348 ? 2 : logical < 384 ? 3 : 4;
+    }
+
+    private Track scrubbing;
+    private double previewFraction;
+    private bool seekPending;
+
+    private int timeX = -1;
+
+    private void SetTimeX(int x)
+    {
+        if (timeX == x) return;
+        timeX = x;
+        Invalidate();
+    }
+
+    private double FractionAt(int x)
+    {
+        return Math.Max(0, Math.Min(1, (x - Height / 2.0) / (Width - Height)));
+    }
+
+    private static string TimeLabel(double seconds)
+    {
+        var time = TimeSpan.FromSeconds(Math.Floor(seconds));
+        return time.ToString(seconds >= 3600 ? @"h\:mm\:ss" : @"mm\:ss");
+    }
+
+    private string PreviewTime()
+    {
+        if (timeX < 0 || track == null || !(track.Length > 0 && track.Length < 86400)) return null;
+        double fraction = scrubbing == null ? FractionAt(timeX) : previewFraction;
+        return TimeLabel(track.Length * fraction) + " / " + TimeLabel(track.Length);
+    }
+
+    // Paint inside the existing alpha surface: no popup HWND, focus or extra hit area.
+    private void DrawTime(Graphics g, float scale)
+    {
+        string label = PreviewTime();
+        if (label == null) return;
+        using (var font = new Font("Segoe UI", Math.Max(10f, 13 * scale), FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var format = new StringFormat(StringFormatFlags.NoWrap))
+        using (var bubble = new GraphicsPath())
+        using (var background = new SolidBrush(Color.FromArgb(238, 18, 21, 26)))
+        {
+            format.Alignment = format.LineAlignment = StringAlignment.Center;
+            float h = Math.Max(16, 19 * scale), y = Height - 7 * scale - h;
+            float w = g.MeasureString(label, font).Width + 14 * scale;
+            float inset = Height / 3f;
+            float x = Math.Max(inset, Math.Min(Width - inset - w, timeX - w / 2));
+            bubble.AddArc(x, y, h, h, 90, 180);
+            bubble.AddArc(x + w - h, y, h, h, 270, 180);
+            bubble.CloseFigure();
+            g.FillPath(background, bubble);
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.DrawString(label, font, Brushes.White, new RectangleF(x, y, w, h), format);
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        ClearHover();
+        if (scrubbing == null) SetTimeX(-1);
+        base.OnMouseLeave(e);
+    }
+
+    private bool OnBar(Point p)
+    {
+        return p.Y >= Height - Math.Max(9, Height * 12 / 76) && p.X >= Height / 2 && p.X <= Width - Height / 2;
+    }
+
+    private bool CanSeek(Track current)
+    {
+        return !seekPending && current != null && current.Length > 0 && current.Seek != null &&
+            Same(track, current) && track.Seek != null && track.Seek.Session == current.Seek.Session &&
+            track.Seek.Start == current.Seek.Start && track.Seek.End == current.Seek.End;
+    }
+
+    private void Preview(int x)
+    {
+        if (!CanSeek(scrubbing)) { CancelPreview(); return; }
+        previewFraction = scrubbing.Seek.Clamp(FractionAt(x));
+        timeX = Math.Max(0, Math.Min(Width, x));
+        Invalidate();
+    }
+
+    private void CancelPreview()
+    {
+        scrubbing = null;
+        timeX = -1;
+        Capture = false;
+        Invalidate();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        if (passThrough || e.Button != MouseButtons.Left) return;
+        if (OnBar(e.Location))
+        {
+            ClearHover();
+            pressed = -1;
+            if (!CanSeek(source.CardTrack)) return;
+            scrubbing = track;
+            Capture = true;
+            Preview(e.X);
+            return;
+        }
+        SetTimeX(-1);
+        grab = e.Location;
+        pressed = Part(e.X);
+        pressedState = library;
+        if (pressed == 4 && saving) pressed = -1;
+        dragging = pressed == 0;
+        Capture = true;
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        if (!Capture)
+        {
+            dragging = false;
+            if (scrubbing != null) { scrubbing = null; SetTimeX(-1); }
+        }
+        base.OnMouseCaptureChanged(e);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (passThrough) return;
+        if (scrubbing != null) { Preview(e.X); return; }
+        if (dragging)
+        {
+            Point p = PointToScreen(e.Location);
+            var area = Screen.FromPoint(p).Bounds;
+            FitCard(area);
+            Location = Overlay.ClampLocation(new Point(p.X - grab.X, p.Y - grab.Y), Size, area);
+            return;
+        }
+        if (!ClientRectangle.Contains(e.Location)) { ClearHover(); SetTimeX(-1); return; }
+        if (OnBar(e.Location))
+        {
+            SetTimeX(track != null && track.Length > 0 ? e.X : -1);
+            int bar = CanSeek(source.CardTrack) ? 5 : 6;
+            if (hover == bar) return;
+            ClearHover();
+            hover = bar;
+            Cursor = bar == 5 ? Cursors.Hand : Cursors.Default;
+            tip.SetToolTip(this, null);
+            return;
+        }
+        SetTimeX(-1);
+        int part = Part(e.X);
+        if (part == hover) return;
+        hover = part;
+        Invalidate();
+        Cursor = part == 0 ? Cursors.SizeAll : Cursors.Hand;
+        string hint = part == 0 ? TrackHint() : null;
+        if (part == 4 && track != null)
+        {
+            if (!Eligible) hint = "僅支援可確認的 Spotify 歌曲";
+            else if (!Api.CanSave) hint = "授權 Spotify 收藏";
+        }
+        tip.SetToolTip(this, hint);
+    }
+
+    protected override async void OnMouseUp(MouseEventArgs e)
+    {
+        if (passThrough || e.Button != MouseButtons.Left) return;
+        if (scrubbing != null)
+        {
+            var song = scrubbing;
+            Preview(e.X);
+            double fraction = previewFraction;
+            CancelPreview();
+            if (e.Y < 0 || e.Y >= Height || !CanSeek(song) || !CanSeek(source.CardTrack)) return;
+            seekPending = true;
+            try { await source.SeekCard(song, fraction); }
+            finally { seekPending = false; }
+            return;
+        }
+        Capture = false;
+        if (pressed == 0) { placed = true; preferred = Location; moved(Location); return; }
+        if (OnBar(e.Location) || pressed != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
+        if (pressed >= 1 && pressed <= Commands.Length)
+        {
+            await source.SendCommand(Commands[pressed - 1]);
+            return;
+        }
+        if (pressed != 4 || !Eligible || saving || pressedState != library) return;
+        if (!Api.CanSave)
+        {
+            SettingsWindow.AuthorizeSpotify(this, true);
+            if (IsDisposed) return;
+            if (!Api.CanSave) { status = "尚未授權"; Invalidate(); return; }
+            // Authorization never doubles as a request to change the library.
+            checkAt = DateTime.UtcNow;
+            return;
+        }
+        if (DateTime.UtcNow < retryAfter || (library == null && DateTime.UtcNow < nextRead))
+        {
+            status = "請稍後再查詢";
+            Invalidate();
+            return;
+        }
+        CheckHeart(library);
+    }
+
+    private async void CheckHeart(Api.LibraryState clicked)
+    {
+        int version = generation, auth = Api.LibraryVersion, epoch = inputEpoch;
+        Track song = track;
+        Func<bool> current = () => (clicked == null || epoch == inputEpoch) && generation == version && Same(song, source.CardTrack);
+        checkAt = DateTime.MaxValue;
+        nextRead = DateTime.UtcNow.AddSeconds(2);
+        saving = true;
+        status = null;
+        ClearHover();
+        Invalidate();
+        try
+        {
+            var result = await Api.CheckLibrary(song, current, clicked);
+            if (generation != version || auth != Api.LibraryVersion) return;
+            library = current() ? result : null;
+            if (library == null) status = "未確認收藏，按愛心重查";
+        }
+        catch (Exception ex)
+        {
+            var web = ex as System.Net.WebException;
+            using (var response = web == null ? null : web.Response as System.Net.HttpWebResponse)
+            {
+                if (auth != Api.LibraryVersion) return;
+                if (response != null && ((int)response.StatusCode == 401 || (int)response.StatusCode == 403))
+                    Api.ForgetLibrary();
+                if (response != null && (int)response.StatusCode == 429)
+                {
+                    int seconds;
+                    if (!int.TryParse(response.Headers["Retry-After"], out seconds)) seconds = 30;
+                    retryAfter = DateTime.UtcNow.AddSeconds(Math.Max(2, seconds));
+                }
+            }
+            if (generation == version)
+            {
+                library = null;
+                status = Api.CanSave ? "收藏未確認，請稍後重查" : "請重新授權收藏";
+            }
+        }
+        finally
+        {
+            saving = false;
+            if (!IsDisposed) { ClearHover(); Invalidate(); }
+        }
+    }
+
+    private static void DrawSkip(Graphics g, Brush brush, int center, int direction)
+    {
+        g.FillPolygon(brush, new Point[] { new Point(center - 6 * direction, 31),
+            new Point(center - 6 * direction, 45), new Point(center + 4 * direction, 38) });
+        g.FillRectangle(brush, center + 6 * direction - 1, 31, 2, 14);
+    }
+
+    private const int SurfaceAlpha = 202;
+    private Bitmap glass;
+    private CardPalette glassPalette;
+
+    private static void Glow(Graphics g, Rectangle bounds, Color color)
+    {
+        using (var path = new GraphicsPath())
+        {
+            path.AddEllipse(bounds);
+            using (var brush = new PathGradientBrush(path))
+            {
+                brush.CenterColor = color;
+                brush.SurroundColors = new[] { Color.FromArgb(0, color) };
+                g.FillPath(brush, path);
+            }
+        }
+    }
+
+    // Compose the color field on an opaque plane. Apply opacity just once so
+    // highlights and the inner rim never build up alpha during a transition.
+    private Bitmap GlassSurface()
+    {
+        if (glass != null && glass.Size == ClientSize && glassPalette == palette) return glass;
+        if (glass != null) glass.Dispose();
+        glassPalette = null;
+        glass = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using (var plane = new Bitmap(Width, Height, glass.PixelFormat))
+        using (var opacity = new System.Drawing.Imaging.ImageAttributes())
+        using (var target = Graphics.FromImage(glass))
+        {
+            using (var g = Graphics.FromImage(plane))
+            using (var gradient = new LinearGradientBrush(ClientRectangle, BackColor, BackColor, LinearGradientMode.Horizontal))
+            using (var rim = new GraphicsPath())
+            using (var sheen = new LinearGradientBrush(new Rectangle(0, -1, 440, 78),
+                Color.FromArgb(52, Color.White), Color.FromArgb(5, Color.White), LinearGradientMode.Vertical))
+            using (var pen = new Pen(sheen, 1f))
+            {
+                gradient.InterpolationColors = palette.Surface;
+                g.FillRectangle(gradient, ClientRectangle);
+                g.ScaleTransform(Width / 440f, Height / 76f);
+                Glow(g, new Rectangle(-90, -65, 324, 165), Color.FromArgb(42, palette.Tint));
+                Glow(g, new Rectangle(125, 15, 295, 140), Color.FromArgb(25, palette.Accent));
+                Glow(g, new Rectangle(208, -40, 310, 80), Color.FromArgb(36, Color.White));
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                rim.AddArc(1, 1, 74, 74, 90, 180);
+                rim.AddArc(365, 1, 74, 74, 270, 180);
+                rim.CloseFigure();
+                g.DrawPath(pen, rim);
+            }
+            opacity.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = SurfaceAlpha / 255f });
+            target.CompositingMode = CompositingMode.SourceCopy;
+            target.DrawImage(plane, ClientRectangle, 0, 0, Width, Height, GraphicsUnit.Pixel, opacity);
+        }
+        glassPalette = palette;
+        return glass;
+    }
+
+    private CardPalette PaintContent(Bitmap frame)
+    {
+        long ms = clock.ElapsedMilliseconds;
+        bool leaving = outgoing != null && ms < fadeOutMs;
+        using (var g = Graphics.FromImage(frame))
+        {
+            g.CompositingMode = CompositingMode.SourceCopy;
+            if (leaving) g.Clear(Color.FromArgb(SurfaceAlpha, BackColor));
+            else DrawContent(g);
+        }
+        if (outgoing == null) return palette;
+        float p = leaving ? (float)ms / fadeOutMs : Math.Min(1f, (float)(ms - fadeOutMs) / fadeInMs);
+        p = p * p * (3 - 2 * p);
+        if (outgoing.Size != frame.Size)
+        {
+            var resized = new Bitmap(frame.Width, frame.Height, frame.PixelFormat);
+            using (var g = Graphics.FromImage(resized))
+            using (var wrap = new System.Drawing.Imaging.ImageAttributes())
+            {
+                wrap.SetWrapMode(WrapMode.TileFlipXY);
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImage(outgoing, ClientRectangle, 0, 0, outgoing.Width, outgoing.Height, GraphicsUnit.Pixel, wrap);
+            }
+            outgoing.Dispose();
+            outgoing = resized;
+        }
+        // Interpolate premultiplied channels (including alpha) instead of stacking two translucent surfaces.
+        BlendFrame(frame, leaving || artOnly ? outgoing : null, (int)Math.Round(256 * (1 - p)));
+        if (artOnly) return p < 0.5f ? previousPalette : palette;
+        if (leaving) return p < 0.5f ? previousPalette : CardPalette.Neutral;
+        return p < 0.5f ? CardPalette.Neutral : palette;
+    }
+
+    private unsafe void BlendFrame(Bitmap frame, Bitmap before, int weight)
+    {
+        if (weight == 0) return;
+        var bits = frame.LockBits(ClientRectangle, System.Drawing.Imaging.ImageLockMode.ReadWrite, frame.PixelFormat);
+        System.Drawing.Imaging.BitmapData old = null;
+        try
+        {
+            if (before != null)
+                old = before.LockBits(ClientRectangle, System.Drawing.Imaging.ImageLockMode.ReadOnly, before.PixelFormat);
+            byte* neutral = stackalloc byte[4];
+            neutral[0] = (byte)((BackColor.B * SurfaceAlpha + 127) / 255);
+            neutral[1] = (byte)((BackColor.G * SurfaceAlpha + 127) / 255);
+            neutral[2] = (byte)((BackColor.R * SurfaceAlpha + 127) / 255);
+            neutral[3] = SurfaceAlpha;
+            for (int y = 0; y < bits.Height; y++)
+            {
+                byte* dst = (byte*)bits.Scan0 + y * bits.Stride;
+                byte* src = old == null ? null : (byte*)old.Scan0 + y * old.Stride;
+                for (int x = 0; x < bits.Width * 4; x++)
+                {
+                    int a = src == null ? neutral[x & 3] : src[x];
+                    dst[x] = (byte)((a * weight + dst[x] * (256 - weight) + 128) >> 8);
+                }
+            }
+        }
+        finally
+        {
+            if (old != null) before.UnlockBits(old);
+            frame.UnlockBits(bits);
+        }
+    }
+
+
+    private void DrawContent(Graphics g)
+    {
+        float s = Height / 76f;
+        g.DrawImageUnscaled(GlassSurface(), 0, 0);
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        int d = Height - (int)(16 * s);
+        var art = new Rectangle((Height - d) / 2, (Height - d) / 2, d, d);
+        if (cover != null)
+        {
+            using (var brush = new TextureBrush(cover, WrapMode.TileFlipXY))
+            {
+                brush.TranslateTransform(art.X, art.Y);
+                brush.ScaleTransform((float)d / cover.Width, (float)d / cover.Height);
+                g.FillEllipse(brush, art);
+            }
+        }
+        else
+        {
+            using (var brush = new LinearGradientBrush(art, Color.Teal, Color.MidnightBlue, 45f)) g.FillEllipse(brush, art);
+            Label(g, "♪", 0, 0, 76, 76, 28, Color.White, true);
+        }
+        Label(g, track == null ? "等待播放" : track.Title, 80, 12, InfoRight - 80, 27, 16, palette.Ink, false);
+        Label(g, status ?? (track == null ? "拖曳移動小卡" : track.Artist), 81, 39, InfoRight - 81, 23, 13,
+            status == null ? palette.Secondary : palette.Accent, false);
+
+    }
+
+    private void DrawCard(Graphics g, CardPalette colors)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float s = Height / 76f;
+        g.ScaleTransform(Width / 440f, s);
+        if (track != null && hover >= 1 && hover <= 4)
+        {
+            int center = hover == 4 ? 406 : 294 + (hover - 1) * 36;
+            using (var highlight = new SolidBrush(Color.FromArgb(38, colors.Ink)))
+                g.FillEllipse(highlight, center - 16, 22, 32, 32);
+        }
+        // Use the gap between the label and previous-track glyph without changing hit testing.
+        if (track != null && track.Playing)
+        {
+            double phase = (Environment.TickCount & 0x7fffffff) / 165.0;
+            using (var pen = new Pen(colors.Accent, 2.4f))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round;
+                const float middle = (InfoRight + ControlsLeft) / 2f;
+                for (int i = -2; i <= 2; i++)
+                {
+                    float x = middle + i * 4.2f;
+                    float half = (float)(4.5 + 2.8 * Math.Sin(phase + i * 1.6));
+                    g.DrawLine(pen, x, 38 - half, x, 38 + half);
+                }
+            }
+        }
+        using (var controls = new SolidBrush(track == null ? colors.Secondary : colors.Ink))
+        {
+            DrawSkip(g, controls, 294, -1);
+            DrawSkip(g, controls, 366, 1);
+            if (track != null && track.Playing)
+            {
+                g.FillRectangle(controls, 324, 30, 4, 16);
+                g.FillRectangle(controls, 332, 30, 4, 16);
+            }
+            else g.FillPolygon(controls, new Point[] { new Point(325, 29), new Point(325, 47), new Point(339, 38) });
+        }
+        using (var pen = new Pen(library != null && !saving ? colors.Accent : colors.Secondary, 2))
+        using (var heart = new GraphicsPath())
+        {
+            heart.AddBezier(406, 33, 400, 25, 389, 34, 398, 42);
+            heart.AddLine(398, 42, 406, 49);
+            heart.AddLine(406, 49, 414, 42);
+            heart.AddBezier(414, 42, 423, 34, 412, 25, 406, 33);
+            heart.CloseFigure();
+            pen.LineJoin = LineJoin.Round;
+            if (library == null || saving) pen.DashStyle = DashStyle.Dot;
+            else if (library.Saved)
+                using (var fill = pen.Brush) g.FillPath(fill, heart);
+            g.DrawPath(pen, heart);
+            pen.DashStyle = DashStyle.Solid;
+            pen.StartCap = pen.EndCap = LineCap.Round;
+            g.ResetTransform();
+            pen.Color = Color.FromArgb(88, colors.Ink);
+            pen.Width = 2 * s;
+            g.DrawLine(pen, Height / 2, Height - 3 * s, Width - Height / 2, Height - 3 * s);
+            pen.Color = colors.Accent;
+            int filled = scrubbing == null ? progress : (int)(previewFraction * (Width - Height));
+            if (filled > 0) g.DrawLine(pen, Height / 2, Height - 3 * s, Height / 2 + filled, Height - 3 * s);
+        }
+        if (timeX >= 0) DrawTime(g, s);
+    }
+
+    private void Label(Graphics g, string text, int x, int y, int w, int h, int size, Color color, bool center)
+    {
+        float s = Height / 76f;
+        using (var font = new Font("Microsoft JhengHei UI", size * s, size >= 16 ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+        using (var brush = new SolidBrush(color))
+        using (var format = new StringFormat(StringFormatFlags.NoWrap))
+        {
+            format.Alignment = center ? StringAlignment.Center : StringAlignment.Near;
+            format.LineAlignment = StringAlignment.Center;
+            format.Trimming = StringTrimming.EllipsisCharacter;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.DrawString(text, font, brush, new RectangleF(x*s, y*s, w*s, h*s), format);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !IsDisposed)
+        {
+            generation++;
+            EndFade();
+            transition.Dispose();
+            cardLayer.Dispose();
+            if (glass != null) glass.Dispose();
+            if (content != null) content.Dispose();
+            tip.Dispose();
+            if (cover != null) cover.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}

@@ -300,7 +300,7 @@ internal sealed partial class SyncedLyrics
 
     // skip > 0 asks for a later search result of the same catalog ("換一個歌詞版本").
     internal static List<Line> ProviderLyrics(int source, Track track, CancellationToken token, Request send = null,
-        int skip = 0, Action<List<Line>> preview = null)
+        int skip = 0, Action<List<Line>> preview = null, bool japaneseOriginal = false)
     {
         token.ThrowIfCancellationRequested();
         if (source == Lrclib) return skip > 0 ? null : Download(track, token);
@@ -310,11 +310,12 @@ internal sealed partial class SyncedLyrics
         string title = CatalogTitle(track.Title, artist);
         string query = title + " " + (lead == "sakanaction" ? "サカナクション" : artist);
         // Japanese titles keep their kanji; Chinese ones are searched in Simplified.
-        if (!ContainsKana(query) && !JapaneseArtist(artist)) query = Simplified(query);
+        bool japaneseTitle = japaneseOriginal || JapaneseArtist(artist) || (lead == "eve" && title == "廻廻奇譚");
+        if (!ContainsKana(query) && !japaneseTitle) query = Simplified(query);
         var found = SearchCatalog(source, query, token, send).ToList();
         string alternate = LocalArtist(lead);
         if (!found.Any(x => Matches(source, x, track, artist)) &&
-            (alternate != null || (title != track.Title && JapaneseArtist(artist)) ||
+            (alternate != null || (title != track.Title && japaneseTitle) ||
                 Regex.IsMatch(track.Title, @"(Korean|Japanese|English|Chinese) Ver", RegexOptions.IgnoreCase)))
         {
             token.ThrowIfCancellationRequested();
@@ -349,6 +350,7 @@ internal sealed partial class SyncedLyrics
             });
             if (rows != null && (track.Length <= 0 || rows.Last().Seconds <= track.Length + 3))
             {
+                if (japaneseOriginal && LatinSubstitute(rows)) continue;
                 double length = Duration(source, song);
                 foreach (var row in rows) row.RecordingLength = length;
                 return rows;
@@ -364,8 +366,8 @@ internal sealed partial class SyncedLyrics
         {
             int i = PairedCue(line, lines, readings);
             if (i < 0) continue;
-            string value = readings[i].Text.Trim();
-            if (value.Length > 0 && value.Length <= 1024 && Regex.IsMatch(value, "[a-zA-Z]") &&
+            string value = CleanExtra(readings[i].Text.Trim());
+            if (!string.IsNullOrEmpty(value) && value.Length <= 1024 && Regex.IsMatch(value, "[a-zA-Z]") &&
                 !ContainsHan(value) && !ContainsKana(value) && !Regex.IsMatch(value, "[가-힣]") &&
                 (ContainsHan(line.Text) || ContainsKana(line.Text) || Regex.IsMatch(line.Text, "[가-힣]")))
                 line.Reading = value;
@@ -511,7 +513,7 @@ internal sealed partial class SyncedLyrics
     internal static List<Line> FastSelection(int translation, CancellationToken token,
         Func<int, CancellationToken, List<Line>> fetch, Action<int, List<Line>> preview,
         bool readings = false, bool timing = false, int[] priority = null, double duration = 0,
-        bool quality = false, bool japanese = false)
+        bool quality = false, bool japanese = false, bool preferOriginal = false)
     {
         using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
         {
@@ -582,6 +584,16 @@ internal sealed partial class SyncedLyrics
                     selected = ChooseQuality(selected, candidates, duration, translation, japanese);
                     token.ThrowIfCancellationRequested();
                 }
+                if (preferOriginal && !custom && selected != null)
+                {
+                    foreach (int id in completed)
+                    {
+                        var other = jobs[id].Result;
+                        if (!MatchesSideField(selected, other, duration)) continue;
+                        selected = other;
+                        break;
+                    }
+                }
                 double correction = ConsensusOffset(selected, completed.Select(id => jobs[id].Result));
                 foreach (int id in completed)
                     if (jobs.ContainsKey(id) && jobs[id].Status == TaskStatus.RanToCompletion)
@@ -611,27 +623,93 @@ internal sealed partial class SyncedLyrics
         }
     }
 
-    private List<Line> Fetch(Track track, CancellationToken token, Action<List<Line>> publish, CatalogBatch batch)
+    // Only recording-level evidence can exclude a fluent Latin-only candidate.
+    // An unrelated album, an artist's origin and a title's script are not evidence.
+    private static bool RequiresNativeScript(Track track)
+    {
+        if (track == null || string.IsNullOrWhiteSpace(track.Title)) return false;
+        string title = SongKey(track.Title, track.Artist);
+        const string version = @" (?:japanese|korean|chinese) version$";
+        if (Regex.IsMatch(title, version)) return true;
+        if (title.EndsWith(" english version", StringComparison.Ordinal)) return false;
+        if (!string.IsNullOrWhiteSpace(track.Album) && track.Length > 0)
+        {
+            string album = SongKey(track.Album, track.Artist);
+            if (Regex.IsMatch(album, version) && Regex.Replace(album, version, "") == title) return true;
+        }
+        return JapaneseOriginal(track);
+    }
+
+    private static bool Substitute(List<Line> rows, bool native)
+    {
+        return rows != null && ((native && LatinSubstitute(rows)) || ReadingOnly(rows));
+    }
+
+    // Use only already completed, metadata-matched recordings. A different script
+    // alone says nothing: the selected text must match the other provider's side field.
+    internal static bool MatchesSideField(List<Line> selected, List<Line> original, double duration)
+    {
+        if (duration <= 0 || original == null || selected == null || selected == original || original.Count < 3 ||
+            selected.Count < 3 || !(original[0].RecordingLength > 0 && selected[0].RecordingLength > 0) ||
+            Math.Abs(original[0].RecordingLength - duration) > 1 ||
+            Math.Abs(selected[0].RecordingLength - duration) > 1 ||
+            Math.Abs(original[0].RecordingLength - selected[0].RecordingLength) > 0.5) return false;
+        var evidence = new HashSet<string>();
+        int checkedRows = 0, paired = 0;
+        foreach (var row in selected.Take(16))
+        {
+            if (string.IsNullOrWhiteSpace(row.Text)) continue;
+            checkedRows++;
+            int i = PairedCue(row, selected, original);
+            if (i < 0) continue;
+            var main = original[i];
+            if (string.IsNullOrEmpty(main.Reading) && string.IsNullOrEmpty(main.Chinese)) continue;
+            string text = Compact(row.Text);
+            if (text.Length < 3 || text == Compact(main.Text)) continue;
+            if (text != Compact(main.Reading) && text != Compact(main.Chinese)) continue;
+            evidence.Add(text);
+            paired++;
+        }
+        return evidence.Count >= 3 && paired * 5 >= checkedRows * 4;
+    }
+
+    private bool DefaultOriginal(Track track)
+    {
+        return Provider == Automatic && track.Identity == null && SourceOrder.SequenceEqual(AutomaticOrder);
+    }
+
+    internal List<Line> Fetch(Track track, CancellationToken token, Action<List<Line>> publish, CatalogBatch batch)
     {
         string key = track.Identity ?? track.Key;
         int variant = VariantFor(key);
         if (Provider == Automatic && variant == 0)
         {
+            bool preferOriginal = DefaultOriginal(track);
+            bool native = preferOriginal && RequiresNativeScript(track);
+            Func<List<Line>, List<Line>> qualify = lines =>
+            {
+                var clean = StripCredits(lines, track);
+                if (clean == null || !clean.Any(row => !string.IsNullOrWhiteSpace(row.Text))) return null;
+                return preferOriginal && Substitute(clean, native) ? null : clean;
+            };
             int shown = 0;
             Action<int, List<Line>> preview = (source, lines) =>
             {
-                if (token.IsCancellationRequested || Volatile.Read(ref shown) != 0) return;
+                if (lines == null || token.IsCancellationRequested || Volatile.Read(ref shown) != 0) return;
                 // KRC and MatchTiming can still mutate the provider's rows.
                 var snapshot = lines.Select(x => new Line { Source = source, Text = x.Text,
                     Seconds = x.Seconds, Chinese = x.Chinese, Reading = x.Reading, RecordingLength = x.RecordingLength, Words = x.Words }).ToList();
-                var clean = StripCredits(snapshot, track);
+                var clean = qualify(snapshot);
                 if (clean != null && clean.Count > 0 && Interlocked.CompareExchange(ref shown, 1, 0) == 0)
                     publish(clean);
             };
             var best = FastSelection(Translation, token, (id, ct) =>
-                batch.Read(id, ct, lines => preview(id, lines)), preview, Romanize, Karaoke, SourceOrder, track.Length,
-                QualitySelection && track.Identity == null && offset == 0, JapaneseArtist(track.Artist));
-            return StripCredits(best, track);
+            {
+                var candidate = batch.Read(id, ct, lines => preview(id, lines));
+                return qualify(candidate);
+            }, preview, Romanize, Karaoke, SourceOrder, track.Length,
+                QualitySelection && track.Identity == null && offset == 0, JapaneseArtist(track.Artist), preferOriginal);
+            return best;
         }
         // Manual Kugou can publish its validated LRC before the optional KRC.
         if (Provider == Kugou && variant == 0)
@@ -798,9 +876,11 @@ internal sealed partial class SyncedLyrics
                     throw;
                 }
             };
+            bool automatic = skip == 0 && DefaultOriginal(track) && VariantFor(track.Key) == 0;
             var rows = id == Lrclib && skip == 0
-                ? FindLyrics(track, token, Get<Record>, Get<List<Record>>, instrumental)
-                : ProviderLyrics(id, track, token, send, skip, preview);
+                ? FindLyrics(track, token, Get<Record>, Get<List<Record>>, instrumental,
+                    automatic)
+                : ProviderLyrics(id, track, token, send, skip, preview, automatic && JapaneseOriginal(track));
             token.ThrowIfCancellationRequested();
             if (rows != null) foreach (var row in rows) row.Source = id;
             if (!failed) RecordSuccess(id, elapsed.Elapsed.TotalMilliseconds,

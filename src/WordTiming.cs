@@ -214,11 +214,11 @@ internal sealed partial class SyncedLyrics
             if (other.Chinese == null && other.Reading == null) continue;
             string key = Compact(row.Text);
             if (key.Length == 0 || key != Compact(other.Text)) continue;
-            if (translations && row.Chinese == null) row.Chinese = other.Chinese;
+            if (translations && row.Chinese == null) row.Chinese = CleanExtra(other.Chinese);
             if ((row.Reading == null || row.ReadingChecked) && other.Reading != null && !other.ReadingChecked)
             {
                 row.ReadingEnds = null;
-                row.Reading = other.Reading;
+                row.Reading = CleanExtra(other.Reading);
                 row.ReadingChecked = false;
             }
         }
@@ -267,7 +267,12 @@ internal sealed partial class SyncedLyrics
         // Similar timestamps alone do not establish that two texts match.
         // Allow a romanized track to be replaced by its native script.
         bool nativeScript = !a.Any(x => ContainsKana(x.Text) || ContainsHan(x.Text) || Regex.IsMatch(x.Text, "[가-힣]")) &&
-            b.Any(x => ContainsKana(x.Text) || Regex.IsMatch(x.Text, "[가-힣]"));
+            b.Any(x => ContainsKana(x.Text) || Regex.IsMatch(x.Text, "[가-힣]")) &&
+            (ReadingOnly(a) || MatchesSideField(a, b, a[0].RecordingLength) ||
+             b.Take(12).Where(x => Regex.IsMatch(x.Text, "[가-힣]")).Count(x => {
+                 int i = PairedCue(x, b, a);
+                 return i >= 0 && Compact(Romanization.ConvertLine(x.Text, false)) == Compact(a[i].Text);
+             }) >= 2);
         if (!nativeScript)
         {
             var keys = new HashSet<string>(b.Select(x => Compact(x.Text)).Where(x => x.Length != 0));
@@ -279,7 +284,7 @@ internal sealed partial class SyncedLyrics
         {
             if (row.Chinese != null || row.Text.Trim().Length == 0) continue;
             int match = PairedCue(row, b, a);
-            if (match >= 0) row.Chinese = a[match].Chinese;
+            if (match >= 0) row.Chinese = CleanExtra(a[match].Chinese);
         }
         return timed;
     }

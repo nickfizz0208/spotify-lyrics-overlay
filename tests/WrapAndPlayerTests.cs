@@ -217,8 +217,146 @@ internal static partial class OverlayUpdateTests
         }
     }
 
+    private static void CheckTitleHeaders()
+    {
+        var song = new SyncedLyrics.Track { Title = "ただ声一つ", Artist = "Rokudenashi", Duration = 90 };
+        const string header = "ロクデナシ - ただ声一つ (只想说一声)";
+        var rows = SyncedLyrics.Parse("[00:00]" + header + "\n[00:07.25]テスト");
+        rows[0].Reading = "old reading";
+        rows[0].Chinese = "舊標頭";
+        rows[1].Chinese = "測試";
+        rows[1].Reading = "tesuto";
+        var result = SyncedLyrics.StripCredits(rows, song);
+        Assert(result.Count == 1 && result[0] == rows[1] && result[0].Seconds == 7.25 &&
+            result[0].Chinese == "測試" && result[0].Reading == "tesuto", "kana artist and translated title leave timed cue intact");
+        var engine = new SyncedLyrics((t, ct) => null, key => null) { UseDisk = true };
+        engine.Provider = SyncedLyrics.Kugou;
+        List<SyncedLyrics.Line> preview = null;
+        var batch = new SyncedLyrics.CatalogBatch((id, token, publish, skip) =>
+        {
+            publish(rows);
+            return rows;
+        });
+        var fetched = engine.Fetch(song, System.Threading.CancellationToken.None, lines => preview = lines, batch);
+        Assert(preview.Single().Text == "テスト" && fetched.Single().Text == "テスト",
+            "source preview and final selection exclude header before translation");
+        engine.Provider = SyncedLyrics.Automatic;
+        foreach (var row in rows) row.Source = SyncedLyrics.NetEase;
+        int variant;
+        engine.WriteStored(song, rows, 0);
+        var cached = engine.ReadStored(song, out variant);
+        Assert(cached != null && cached.Count == 1 && cached[0].Text == "テスト" && cached[0].Chinese == "測試",
+            "automatic cache retains real translation only");
+        engine.WriteStored(song, rows, 1);
+        cached = engine.ReadStored(song, out variant);
+        Assert(cached != null && variant == 1 && cached.Count == 1 && cached[0].Seconds == 7.25,
+            "old cache drops header without changing manual variant");
+        Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse("[00:00]" + header), song).Single().Text == "",
+            "a header alone cannot become a caption");
+        var demo = new SyncedLyrics.Track { Title = "Blue Window", Artist = "Mika" };
+        foreach (var text in new[] { "Blue Window（藍窗） — ミカ", "ミカ - Blue Window", "Blue Window - Mika (ミカ)" })
+            Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse("[00:00]" + text + "\n[00:03]Cue"), demo).Single().Text == "Cue",
+                "bounded header " + text);
+        foreach (var text in new[] { "Blue Window", "Blue Window Mika says hello", "Mika - Blue Window opens",
+            "Mika: Blue Window", "Wait - Blue Window (藍窗)", "Blue Window - Mikado", "Blue Window - Hello (Mika)", "Blue Window - Mika - wait" })
+            Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse("[00:00]" + text + "\n[00:03]Cue"), demo).Count == 2,
+                "preserve sung title or dialogue " + text);
+        Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse("[00:01]Cue\n[00:05]ミカ - Blue Window\n[00:07]Next"), demo).Count == 3,
+            "never infer headers mid-song");
+    }
+
+    private static void CheckCaptionCredits()
+    {
+        var track = new SyncedLyrics.Track { Title = "Fixture", Artist = "Test", Duration = 60 };
+        var row = new SyncedLyrics.Line { Source = SyncedLyrics.NetEase, Seconds = 4,
+            Text = "[作詞：甲]Blue sky (Produced by Z)", Chinese = "藍天（翻译：測試者）", Reading = "【번역: 가】blue sky [サビ]" };
+        int prefix = row.Text.IndexOf("Blue", StringComparison.Ordinal);
+        row.Words = new[] {
+            new SyncedLyrics.Word { Start = 4, End = 5, Until = prefix + 4 },
+            new SyncedLyrics.Word { Start = 5, End = 6, Until = prefix + 8 },
+            new SyncedLyrics.Word { Start = 6, End = 7, Until = row.Text.Length } };
+        var cleaned = SyncedLyrics.StripCredits(new List<SyncedLyrics.Line> { row }, track);
+        Assert(cleaned.Single().Chinese == "藍天", "keep translation before a full-width translator credit");
+        Assert(row.Text == "Blue sky" && row.Reading == "blue sky", "clean original and reading independently");
+        Assert(row.Seconds == 4 && row.Words.Length == 2 && row.Words[0].Until == 4 &&
+            row.Words[1].Until == 8 && row.Words[1].Start == 5, "credit removal preserves timed glyph boundaries");
+        var cues = SyncedLyrics.Parse("[00:01]Wait: (stay)\n[00:02]【歌詞提供：測試】\n[00:03][후렴]\n[00:04](oh) stay\n[00:06]【間奏】");
+        cues[0].Chinese = "（等等）我說：留下";
+        cues[0].Reading = "(oh) stay";
+        cues[3].Chinese = "(Translated by Test)";
+        cues[3].Reading = "번역: Test";
+        var kept = SyncedLyrics.StripCredits(cues, track);
+        Assert(kept.Count == 2 && kept[0].Chinese == "（等等）我說：留下" && kept[0].Text == "Wait: (stay)" &&
+            kept[0].Reading == "(oh) stay" && kept[1].Text == "(oh) stay", "keep sung asides and colons");
+        Assert(kept[1].Chinese == null && kept[1].Reading == null &&
+            SyncedLyrics.DisplayIndex(kept, 3.5, 60) == 0, "metadata never replaces the sung cue");
+        var tagged = SyncedLyrics.Parse("[00:01]First\n[00:02]作曲：甲\n[00:04]作曲 : this is sung\n[00:06]Last");
+        Assert(SyncedLyrics.StripCredits(tagged, track).Select(x => x.Text).SequenceEqual(
+            new[] { "First", "作曲 : this is sung", "Last" }), "isolated credit does not swallow adjacent lyric");
+        var late = SyncedLyrics.Parse("[00:01]あお");
+        SyncedLyrics.AttachReadings(late, SyncedLyrics.Parse("[00:01]ao（翻訳：乙）"));
+        SyncedLyrics.AttachTranslations(late, SyncedLyrics.Parse("[00:01]藍（翻譯：甲）"));
+        Assert(late[0].Reading == "ao" && late[0].Chinese == "藍", "late layers cleaned before script checks");
+        var engine = new SyncedLyrics { Translation = SyncedLyrics.ExistingTranslation };
+        const string reported = "（註釋：這裡指有名的酒桌遊戲Apartment Game）";
+        foreach (string label in new[] { "註釋", "注釋", "注释", "備註", "备注", "譯註", "译注", "註解", "注解",
+            "注釈", "訳注", "주석", "Translator's note", "translator\u2019s note" })
+        {
+            var original = SyncedLyrics.Parse("[00:01]First\n[00:03]" + label + ": example\n[00:05]Last");
+            original[0].Chinese = "甲（" + label + "：說明 (A)【B】）乙（唱）";
+            original[2].Reading = "[" + label + ": demo] test";
+            var result = SyncedLyrics.StripCredits(original, track);
+            Assert(result.Count == 2 && result[0].Chinese == "甲乙（唱）" && result[1].Reading == "test" &&
+                result[1].Seconds == 5 && SyncedLyrics.DisplayIndex(result, 3.1, 60) == 0, "labelled note " + label);
+        }
+        var timed = new SyncedLyrics.Line { Seconds = 12, Text = "甲" + reported + "乙",
+            Chinese = "甲（註釋：第一行\n第二行）乙\r\n備註：刪除此行\r\n（唱）", Words = new[] {
+                new SyncedLyrics.Word { Start = 12, End = 13, Until = 1 },
+                new SyncedLyrics.Word { Start = 13, End = 14, Until = reported.Length + 1 },
+                new SyncedLyrics.Word { Start = 14, End = 15, Until = reported.Length + 2 } } };
+        SyncedLyrics.StripCredits(new List<SyncedLyrics.Line> { timed }, track);
+        Assert(timed.Text == "甲乙" && timed.Seconds == 12 && timed.Words.Length == 2 && timed.Words[0].Until == 1 &&
+            timed.Words[1].Until == 2 && timed.Words[1].Start == 14 && timed.Words[1].End == 15 &&
+            timed.Chinese == "甲乙\r\n（唱）", "nested multiline note and timed inline removal");
+        var plain = SyncedLyrics.Parse("[00:01]I say: (wait) 11:59\n[00:05]（註釋也是歌詞）");
+        plain[0].Chinese = "你說：再見（唱）";
+        plain[1].Chinese = reported;
+        SyncedLyrics.StripCredits(plain, track);
+        Assert(plain[0].Text == "I say: (wait) 11:59" && plain[0].Chinese == "你說：再見（唱）" &&
+            plain[1].Text == "（註釋也是歌詞）" && plain[1].Chinese == null, "only explicit notes are removed");
+        var extra = SyncedLyrics.Parse("[00:01]あお");
+        SyncedLyrics.AttachTranslations(extra, SyncedLyrics.Parse("[00:01]藍" + reported));
+        Assert(extra[0].Chinese == "藍", "late provider translation excludes annotation");
+        row.Chinese = "【翻譯者：乙】藍天" + reported + " (Lyrics provided by Test)";
+        engine.WriteStored(track, cleaned, 2);
+        int variant;
+        var cached = engine.ReadStored(track, out variant);
+        Assert(variant == 2 && cached.Single().Chinese == "藍天" && row.Chinese.Contains("乙"),
+            "clean single-row cache on read without changing choice or input");
+        var now = DateTimeOffset.UtcNow;
+        track.Playing = true;
+        track.Rate = 1;
+        track.Position = 4.2;
+        track.Updated = now;
+        engine.Remember(track.Key, cached, now.UtcDateTime);
+        engine.ApplyTrack(track).GetAwaiter().GetResult();
+        Assert(engine.LineIndex == 0 && engine.CurrentTranslation == "藍天" &&
+            engine.Lines[0].Display == "Blue sky", "clean cached caption reaches display at its original cue");
+        Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse("[00:00]【翻譯：甲】"), track)[0].Text == "",
+            "metadata alone has no visible caption");
+#if ISOLATED_TESTS
+        string path = Path.Combine(SyncedLyrics.StoreRoot, "manual-note.lrc");
+        string manual = "[00:04]手動（註釋：保留）";
+        File.WriteAllText(path, manual, Encoding.UTF8);
+        Assert(engine.Import(track.Key, path) && engine.Lines.Single().Text == "手動（註釋：保留）" &&
+            File.ReadAllText(path) == manual, "manual LRC import and input file remain intact");
+#endif
+    }
+
     private static void CheckWordSources()
     {
+        CheckTitleHeaders();
+        CheckCaptionCredits();
         string krc = "[id:1]NL[1000,2400]<0,500,0>Hel<500,500,0>lo <1000,1400,0>worldNL[4000,900]<0,400,0>Next<400,500,0> one";
         krc = krc.Replace("NL", "\n");
         Assert(SyncedLyrics.DecodeKrc(EncodeKrc(krc)) == krc, "decode a Kugou KRC payload");
@@ -1020,6 +1158,61 @@ internal static partial class OverlayUpdateTests
         Assert(!hooked && registered.Count == 0, "release all shortcut registrations");
     }
 
+#if ISOLATED_TESTS
+    private static void CheckGameHotkeyWindow()
+    {
+        var source = new SyncedLyrics((song, token) => null, key => null);
+        source.StopReading();
+        using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
+        using (var peer = new System.Windows.Forms.Form())
+        {
+            var map = overlay.Shortcuts;
+            for (int i = 1; i <= ShortcutMap.Game; i++) map.Change(i, 0);
+            int calls = 0, last = -1;
+            var pending = new TaskCompletionSource<bool>();
+            overlay.TestMediaCommand = command =>
+            {
+                calls++;
+                last = command;
+                return calls == 1 ? pending.Task : Task.FromResult(command != SyncedLyrics.PreviousTrack);
+            };
+            Func<bool> free = () =>
+            {
+                bool ok = Native.RegisterHotKey(peer.Handle, 81, 0x4007, 0x86);
+                if (ok) Native.UnregisterHotKey(peer.Handle, 81);
+                return ok;
+            };
+            IntPtr old = overlay.Handle;
+            Assert(free() && map.Change(4, 0x786) == null && map.Change(2, 0x785) == null &&
+                map.Start() == "" && !free(), "custom media shortcuts registered");
+            try
+            {
+                map.AutoGameMode = true;
+                map.UpdateForeground("NBA2K27", false);
+                Assert(map.GameMode && !free(), "game mode keeps next track registered");
+                typeof(System.Windows.Forms.Control).GetMethod("RecreateHandle",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(overlay, null);
+                Assert(old != overlay.Handle && !free() && map.ActionFor(4) == 4, "replacement HWND owns the custom shortcut");
+                Action<int, int> press = (id, vk) => SendMessage(overlay.Handle, 0x0312, new IntPtr(id), new IntPtr((vk << 16) | 7));
+                press(4, 0x86);
+                Assert(calls == 1 && last == SyncedLyrics.NextTrack && overlay.LastMediaHotkey.Contains("等待"), "game WM_HOTKEY next");
+                press(2, 0x85);
+                Assert(calls == 2 && last == SyncedLyrics.PreviousTrack && overlay.LastMediaHotkey.Contains("未確認"), "report unconfirmed skip");
+                pending.SetResult(true);
+                System.Windows.Forms.Application.DoEvents();
+                Assert(overlay.LastMediaHotkey.Contains("未確認"), "late response cannot mask a later error");
+                map.UpdateForeground("other", false);
+                press(4, 0x86);
+                Assert(!map.GameMode && calls == 3 && overlay.LastMediaHotkey.Contains("已接受"), "desktop WM_HOTKEY next");
+                map.Change(4, 0);
+                press(4, 0x86);
+                Assert(free() && calls == 3, "disabled shortcut stays inactive");
+            }
+            finally { map.Stop(); }
+        }
+    }
+#endif
+
     private static void CheckNativeShortcut()
     {
         // Reserve F23 on a different window, then attempt to replace F24 with it.
@@ -1099,7 +1292,7 @@ internal static partial class OverlayUpdateTests
             SettingsGlass.Material(SettingsWindow.Accent).A == 255 &&
             SettingsGlass.Material(SettingsWindow.Side).A > SettingsGlass.Material(SettingsWindow.CardColor).A,
             "glass separates the sidebar and cards while leaving text and accents opaque");
-        foreach (int dpi in new[] { 96, 120, 144 })
+        foreach (int dpi in new[] { 96, 120, 144, 192 })
         {
             using (var sample = new Bitmap(150, 54, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
             using (var font = new Font(SettingsWindow.FontName, 10.5f, FontStyle.Bold))
@@ -1133,6 +1326,9 @@ internal static partial class OverlayUpdateTests
             using (var overlay = new Overlay(new IntPtr(1), new string[0], source))
             {
                 CheckNativeShortcut();
+#if ISOLATED_TESTS
+                CheckGameHotkeyWindow();
+#endif
                 var window = overlay.OpenSettings();
                 await System.Threading.Tasks.Task.Delay(30);
                 Assert(window.Visible && window.BackColor == SettingsWindow.Surface && overlay.OpenSettings() == window,
@@ -1326,7 +1522,10 @@ internal static partial class OverlayUpdateTests
                     strip.Border == Color.Empty && strip.Controls.Cast<System.Windows.Forms.Control>().All(c => c.BackColor == SettingsWindow.Field) &&
                     SettingsGlass.Material(SettingsWindow.Field).A == 255 &&
                     field.BorderStyle == System.Windows.Forms.BorderStyle.None, "search field and lens share a borderless opaque background");
-                Assert(SettingsWindow.SearchField.Cue == Color.FromArgb(207, 210, 218) &&
+                Assert(SettingsWindow.Muted.GetBrightness() >= 0.72f &&
+                    SettingsWindow.Muted.GetBrightness() < SettingsWindow.Ink.GetBrightness(),
+                    "secondary text stays legible and distinct from headings");
+                Assert(SettingsWindow.SearchField.Cue == Color.FromArgb(220, 222, 228) &&
                     SettingsWindow.SearchField.Cue.GetBrightness() > SettingsWindow.Muted.GetBrightness() &&
                     field.TextLength == 0, "brighter hint is separate from search input");
                 field.Text = "透明度";

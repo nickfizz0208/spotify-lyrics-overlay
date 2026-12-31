@@ -106,6 +106,7 @@ internal sealed partial class Overlay : Form
 
     protected override void OnHandleDestroyed(EventArgs e)
     {
+        if (Shortcuts != null) Shortcuts.WindowDestroyed();
         refreshWindow = null;
         layer.Dispose();
         System.Threading.Interlocked.Exchange(ref waitingForRefresh, 0);
@@ -136,6 +137,54 @@ internal sealed partial class Overlay : Form
     private IntPtr mouseHook;
     private bool mousePressed, adjusting, showingPlacementSample;
     private Rectangle lyricHitArea;
+    private HoverFade hover;
+    internal bool DimOnHover { get; private set; }
+
+    internal struct HoverFade
+    {
+        private bool inside;
+        private double from;
+        private long start;
+        internal bool Running { get; private set; }
+
+        private double Amount(long now)
+        {
+            double target = inside ? 1 : 0;
+            if (!Running) return target;
+            double progress = (now - start) * 1000.0 / Stopwatch.Frequency / 150;
+            if (progress >= 1) { Running = false; return target; }
+            return from + (target - from) * progress;
+        }
+
+        internal bool Update(bool over, long now)
+        {
+            if (over == inside) return false;
+            from = Amount(now);
+            start = now;
+            inside = over;
+            Running = true;
+            return true;
+        }
+
+        internal byte Apply(byte opacity, long now)
+        {
+            return (byte)Math.Round(opacity * (1 - 0.6 * Amount(now)));
+        }
+    }
+
+    internal bool SetDimOnHover(bool on)
+    {
+        DimOnHover = on;
+        SaveAppearance();
+        if (Visible && !adjusting) UpdateHover();
+        return on;
+    }
+
+    private void UpdateHover()
+    {
+        bool over = DimOnHover && hasFrame && lyricHitArea.Contains(Cursor.Position);
+        if (hover.Update(over, Stopwatch.GetTimestamp())) DrawFrame();
+    }
     private Bitmap shownFrame, previousFrame;
     private byte fadeFrom, fadeTarget;
     private int fadeDuration;
@@ -375,6 +424,7 @@ internal sealed partial class Overlay : Form
             updates.Start(rolledBack);
         };
         timer.Interval = 150;
+        if (testSource == IntPtr.Zero) LoadCard();
         timer.Tick += delegate { UpdateOverlay(); };
         animation.Interval = 64; // Watchdog for a stalled compositor.
         animation.Tick += delegate
@@ -456,6 +506,7 @@ internal sealed partial class Overlay : Form
                 Shortcuts.Load(key);
                 Motion = Math.Max(0, Math.Min(3, key.GetValue("Motion") as int? ?? 0));
                 Intensity = Math.Max(0, Math.Min(2, key.GetValue("MotionIntensity") as int? ?? 1));
+                DimOnHover = (key.GetValue("DimOnHover") as int? ?? 0) != 0;
                 AdaptiveGame = (key.GetValue("AdaptiveGame") as int? ?? 1) != 0;
                 syncedLyrics.CleanMode = Math.Max(0, Math.Min(3, key.GetValue("CleanMode") as int? ?? 0));
                 FrameLimit = Math.Max(0, Math.Min(Limits.Length - 1, key.GetValue("MotionLimit") as int? ?? 0));
@@ -560,6 +611,7 @@ internal sealed partial class Overlay : Form
                 key.SetValue("MotionIntensity", Intensity);
                 key.SetValue("MotionLimit", FrameLimit);
                 key.SetValue("CleanMode", syncedLyrics.CleanMode);
+                key.SetValue("DimOnHover", DimOnHover ? 1 : 0);
                 key.SetValue("AdaptiveGame", AdaptiveGame ? 1 : 0);
                 key.SetValue("LineSpacing", Array.ConvertAll(syncedLyrics.Spacing, x => (byte)x));
                 key.SetValue("Presentation", Array.ConvertAll(syncedLyrics.Presentation, x => (byte)x));
@@ -655,6 +707,7 @@ internal sealed partial class Overlay : Form
 
     private void RefreshEditCommands()
     {
+        RefreshCardInput();
         menu.GameMode.Checked = Shortcuts.ManualGameMode;
         menu.GameMode.ToolTipText = Shortcuts.Describe(ShortcutMap.Game);
         if (tray != null) tray.Icon = Shortcuts.GameMode ? gameIcon : trayIcon;
@@ -758,6 +811,11 @@ internal sealed partial class Overlay : Form
     protected override void OnHandleCreated(EventArgs args)
     {
         base.OnHandleCreated(args);
+        if (Shortcuts != null)
+        {
+            string failed = Shortcuts.RestoreKeyboard();
+            if (failed.Length != 0) Hint("快捷鍵未恢復", failed + "。請在設定 → 快捷鍵確認。");
+        }
         LyricsFrame.Present(Handle, ClientSize, null);
         retryFrame = shownFrame != null;
     }
@@ -800,6 +858,12 @@ internal sealed partial class Overlay : Form
         }
     }
 
+    internal string LastMediaHotkey { get; private set; }
+    private int mediaSequence;
+#if ISOLATED_TESTS
+    internal Func<int, Task<bool>> TestMediaCommand { get; set; }
+#endif
+
     private async void HandleHotkey(int id)
     {
         if (id == ShortcutMap.Game) { ToggleGameMode(); return; }
@@ -810,7 +874,16 @@ internal sealed partial class Overlay : Form
         if (id == 6) { ShiftLyrics(-SyncedLyrics.OffsetStep); return; }
         if (id < 2 || id > 4) return;
         int command = id == 2 ? SyncedLyrics.PreviousTrack : id == 3 ? SyncedLyrics.TogglePlayback : SyncedLyrics.NextTrack;
-        await syncedLyrics.SendCommand(command);
+        int sequence = ++mediaSequence;
+        string label = DateTime.Now.ToString("HH:mm:ss") + " " + ShortcutMap.Titles[id] + " · ";
+        LastMediaHotkey = label + "已收到，等待播放器";
+#if ISOLATED_TESTS
+        bool sent = await (TestMediaCommand ?? syncedLyrics.SendCommand)(command);
+#else
+        bool sent = await syncedLyrics.SendCommand(command);
+#endif
+        if (sequence == mediaSequence)
+            LastMediaHotkey = label + (sent ? "播放器已接受" : "未確認執行，請檢查播放器");
         if (!IsDisposed) UpdateOverlay();
     }
 
@@ -919,6 +992,7 @@ internal sealed partial class Overlay : Form
         if (Visible)
         {
             Hide();
+            if (CardEnabled && CardFollowsLyrics) RefreshCard();
             ClearFrame();
             UpdateSyncedFrame();
         }
@@ -951,6 +1025,13 @@ internal sealed partial class Overlay : Form
         catch (InvalidOperationException) { }
     }
 
+    internal void RefreshCountdown()
+    {
+        // Tick updates the dots without invalidating an unrelated lyric transition.
+        SaveAppearance();
+        UpdateOverlay();
+    }
+
     internal void RefreshPresentation()
     {
         SaveAppearance();
@@ -961,8 +1042,18 @@ internal sealed partial class Overlay : Form
 
     private void UpdateOverlay()
     {
-        if (!Visible || IsDisposed || adjusting) return;
-        CheckProfile();
+        if (IsDisposed) return;
+        if (Visible && !adjusting || CardEnabled) CheckProfile();
+        if (CardEnabled)
+        {
+            if (!Visible || adjusting)
+            {
+                if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
+                timer.Interval = 250;
+            }
+            RefreshCard();
+        }
+        if (!Visible || adjusting) return;
         SampleLoad();
         if (testSource == IntPtr.Zero) syncedLyrics.Refresh();
         var now = DateTimeOffset.UtcNow;
@@ -979,7 +1070,10 @@ internal sealed partial class Overlay : Form
                 delay = Math.Min(delay, syncedLyrics.HighlightDelay((KaraokeMask)shownFrame.Tag, now, Shortcuts.GameMode || gameLoad.Cap(0) != 0));
             }
         }
+        UpdateHover();
         int wake = syncedLyrics.WakeDelay(delay, now);
+        if (DimOnHover && hasFrame) wake = Math.Min(wake, 100);
+        if (CardEnabled) wake = Math.Min(wake, 250);
         timer.Interval = Shortcuts.AutoGameMode ? Math.Min(wake, 250) : wake;
     }
 
@@ -1003,6 +1097,7 @@ internal sealed partial class Overlay : Form
     private void ClearFrame()
     {
         animation.Stop();
+        hover = new HoverFade();
         fade.Reset();
         fadeTarget = 0;
         ReplaceFrame(null, 0);
@@ -1045,6 +1140,7 @@ internal sealed partial class Overlay : Form
         bool refreshDuringSlide = !changedTrack && difference == 0 && previousFrame != null;
         bool switchesTitle = (line == SyncedLyrics.Intro && shownSyncedLine >= 0) ||
             (line >= 0 && shownSyncedLine == SyncedLyrics.Intro);
+        bool leavingDots = shownDots > 0 && line >= 0;
         shownDots = dots;
         shownTitle = syncedLyrics.Title;
         shownArtist = syncedLyrics.Artist;
@@ -1081,7 +1177,8 @@ internal sealed partial class Overlay : Form
             else
             {
                 bool blend = ProfileRows == 1 || MotionMode == 1;
-                int dissolve = newSong ? (rapid ? 100 : 180) : switchesTitle ? 150 :
+                // Dots already have full window opacity, so fade between the two masks.
+                int dissolve = newSong ? (rapid ? 100 : 180) : leavingDots ? FadeInMilliseconds : switchesTitle ? 150 :
                     adjacent && blend ? (MotionMode == 1 ? 120 + Strength * 45 : 100) : 0;
                 ReplaceFrame(frame, adjacent && !blend ? Math.Sign(difference) : 0, dissolve);
             }
@@ -1155,7 +1252,8 @@ internal sealed partial class Overlay : Form
             previousFrame.Dispose();
             previousFrame = null;
         }
-        bool animate = fade.IsRunning || previousFrame != null;
+        byte surfaceOpacity = hover.Apply(opacity, started);
+        bool animate = fade.IsRunning || previousFrame != null || hover.Running;
         animation.Enabled = animate;
         System.Threading.Interlocked.Exchange(ref lastDraw, started);
         animationLimit = gameLoad.Cap(Limits[Styled ? activeProfile[12] : FrameLimit]);
@@ -1163,11 +1261,11 @@ internal sealed partial class Overlay : Form
         if (!Visible || (!hasFrame && shownFrame == null)) return;
         float scale = TextScales[activeProfile == null ? textSize : activeProfile[4]];
         Bitmap visibleFrame = opacity == 0 ? null : shownFrame;
-        if (previousFrame != null && visibleFrame != null && fadeTarget != 0 && visibleFrame.Tag is KaraokeMask)
+        if ((previousFrame != null || hover.Running) && visibleFrame != null && fadeTarget != 0 && visibleFrame.Tag is KaraokeMask)
             syncedLyrics.AdvanceHighlight(visibleFrame, DateTimeOffset.UtcNow);
-        // Only the animation fade applies to the complete composited surface.
+        // Apply hover after the normal fade, leaving both saved opacity settings intact.
         retryFrame = !LyricsFrame.Present(Handle, ClientSize, visibleFrame, previousFrame, progress, slideDirection,
-            scale, CurrentShadow == 1, true, opacity, CurrentCenter, 0xffffff, Styled ? gameCaption : CurrentStyle(),
+            scale, CurrentShadow == 1, true, surfaceOpacity, CurrentCenter, 0xffffff, Styled ? gameCaption : CurrentStyle(),
             TextOpacities[activeProfile == null ? textOpacity : activeProfile[5]], layer, MotionMode, Strength);
         long elapsed = Stopwatch.GetTimestamp() - started;
         pressure = Math.Max(0, Math.Min(16, pressure + (elapsed > Stopwatch.Frequency * 7 / 1000 ? 2 : -1)));
@@ -1182,6 +1280,7 @@ internal sealed partial class Overlay : Form
         hasFrame = visibleFrame != null;
         if (!hasFrame)
         {
+            hover = new HoverFade();
             lyricHitArea = Rectangle.Empty;
             return;
         }
@@ -1302,6 +1401,7 @@ internal sealed partial class Overlay : Form
         }
         syncedLyrics.Changed -= UpdateSyncedFrame;
         timer.Stop();
+        if (playingCard != null) playingCard.Dispose();
         syncedLyrics.StopReading();
         timer.Dispose();
         Shortcuts.Stop();
