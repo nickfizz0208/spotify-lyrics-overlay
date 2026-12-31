@@ -590,7 +590,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     private Card LockCard()
     {
         var card = new Card();
-        card.AddRow(new Row("目前播放小卡", "拖曳小卡可移動位置，按愛心可授權查詢、加入或取消收藏",
+        card.AddRow(new Row("目前播放小卡", "按中鍵切換位置調整，左鍵拖曳移動。按愛心可授權查詢或切換收藏",
             new ToggleSwitch(overlay.CardEnabled, overlay.SetCardEnabled)));
         card.AddRow(new Row("小卡跟隨歌詞顯示", "暫停、停止播放或手動隱藏歌詞時一併隱藏小卡，間奏時仍顯示",
             new ToggleSwitch(overlay.CardFollowsLyrics, overlay.SetCardFollowsLyrics)));

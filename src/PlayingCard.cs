@@ -172,7 +172,8 @@ internal sealed class PlayingCard : Form
     private Track track;
     private Bitmap cover;
     private CardPalette palette = CardPalette.Neutral, previousPalette = CardPalette.Neutral;
-    private bool loadingCover, saving, dragging;
+    private bool loadingCover, saving, dragging, adjusting;
+    private Point dragStart;
     private int coverAttempts, lastCoverRevision;
     private long nextCoverRead;
     private Bitmap cachedCover;
@@ -194,7 +195,8 @@ internal sealed class PlayingCard : Form
     {
         pressed = -1;
         pressedState = null;
-        dragging = false;
+        adjusting = false;
+        Cursor = Cursors.Default;
         ClearHover();
         CancelPreview();
     }
@@ -812,7 +814,24 @@ internal sealed class PlayingCard : Form
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (visibilityTarget == 0 || passThrough || e.Button != MouseButtons.Left) return;
+        if (visibilityTarget == 0 || passThrough) return;
+        if (e.Button == MouseButtons.Middle)
+        {
+            bool enter = !adjusting;
+            CancelInteraction();
+            adjusting = enter;
+            if (enter) Cursor = Cursors.SizeAll;
+            return;
+        }
+        if (e.Button != MouseButtons.Left) return;
+        if (adjusting)
+        {
+            grab = e.Location;
+            dragStart = Location;
+            dragging = true;
+            Capture = true;
+            return;
+        }
         if (OnBar(e.Location))
         {
             ClearHover();
@@ -824,11 +843,10 @@ internal sealed class PlayingCard : Form
             return;
         }
         SetTimeX(-1);
-        grab = e.Location;
         pressed = Part(e.X);
+        if (pressed == 0) { pressed = -1; Capture = false; return; }
         pressedState = library;
         if (pressed == 4 && saving) pressed = -1;
-        dragging = pressed == 0;
         Capture = true;
     }
 
@@ -836,7 +854,8 @@ internal sealed class PlayingCard : Form
     {
         if (!Capture)
         {
-            dragging = false;
+            pressed = -1;
+            if (dragging) { dragging = false; Location = dragStart; }
             if (scrubbing != null) { scrubbing = null; SetTimeX(-1); }
         }
         base.OnMouseCaptureChanged(e);
@@ -854,6 +873,7 @@ internal sealed class PlayingCard : Form
             Location = Overlay.ClampLocation(new Point(p.X - grab.X, p.Y - grab.Y), Size, area);
             return;
         }
+        if (adjusting) return;
         if (!ClientRectangle.Contains(e.Location)) { ClearHover(); SetTimeX(-1); return; }
         if (OnBar(e.Location))
         {
@@ -871,7 +891,7 @@ internal sealed class PlayingCard : Form
         if (part == hover) return;
         hover = part;
         Invalidate();
-        Cursor = part == 0 ? Cursors.SizeAll : Cursors.Hand;
+        Cursor = part == 0 ? Cursors.Default : Cursors.Hand;
         string hint = part == 0 ? TrackHint() : null;
         if (part == 4 && track != null)
         {
@@ -896,15 +916,23 @@ internal sealed class PlayingCard : Form
             finally { seekPending = false; }
             return;
         }
+        bool commit = dragging && adjusting && Location != dragStart;
+        dragging = false;
+        int button = pressed;
+        pressed = -1;
         Capture = false;
-        if (pressed == 0) { placed = true; preferred = Location; moved(Location); return; }
-        if (OnBar(e.Location) || pressed != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
-        if (pressed >= 1 && pressed <= Commands.Length)
+        if (adjusting)
         {
-            await CardCommand(Commands[pressed - 1]);
+            if (commit) { placed = true; preferred = Location; moved(Location); }
             return;
         }
-        if (pressed != 4 || !Eligible || saving || pressedState != library) return;
+        if (OnBar(e.Location) || button != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
+        if (button >= 1 && button <= Commands.Length)
+        {
+            await CardCommand(Commands[button - 1]);
+            return;
+        }
+        if (button != 4 || !Eligible || saving || pressedState != library) return;
         if (!Api.CanSave)
         {
             SettingsWindow.AuthorizeSpotify(this, true);

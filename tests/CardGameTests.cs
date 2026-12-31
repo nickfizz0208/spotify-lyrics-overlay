@@ -436,12 +436,14 @@ internal static class CardGameTests
             }
             using (var reopened = new Overlay(IntPtr.Zero, new string[0], source))
                 Check(mode == "palette" ? !reopened.CardGradient && reopened.CardTransparency == 22 :
-                    reopened.CardFollowsGame && !reopened.CardFollowsLyrics, "preference survived reopen");
+                    reopened.CardFollowsGame && !reopened.CardFollowsLyrics && (Point?)typeof(Overlay).GetField("cardPosition", Flags).GetValue(reopened) == savedPosition, "preference survived reopen");
             return 0;
         }
         catch (Exception ex) { Console.WriteLine(ex); return 1; }
         finally { Registry.CurrentUser.DeleteSubKeyTree(UpdateWorker.SettingsKey, false); }
     }
+
+    static Point? savedPosition;
 
     static void GameInput(Overlay overlay, SyncedLyrics source, Func<string, SettingsWindow.ToggleSwitch> toggle, Form under)
     {
@@ -475,8 +477,24 @@ internal static class CardGameTests
         Func<string, object> state = name => typeof(PlayingCard).GetField(name, Flags).GetValue(card);
         overlay.ToggleGameMode();
         hit(false, "manual unlinked");
+        Action middle = () => {
+            foreach (string name in new[] { "OnMouseDown", "OnMouseUp" })
+                typeof(PlayingCard).GetMethod(name, Flags).Invoke(card, new object[] {
+                    new MouseEventArgs(MouseButtons.Middle, 1, 120, 38, 0) });
+        };
+        Point start = card.Location;
+        mouse("OnMouseDown", 120, 38);
+        mouse("OnMouseMove", 160, 20);
+        mouse("OnMouseUp", 160, 20);
+        Check(card.Location == start && !card.Capture, "normal left cannot move");
+        middle();
+        mouse("OnMouseDown", 210, 71);
+        mouse("OnMouseMove", 250, 50);
+        Check(card.Location != start && state("scrubbing") == null, "adjust instead of seek");
         follow.Flip();
         hit(true, "linked manual");
+        middle();
+        Check(card.Location == start && !card.Capture && !(bool)state("adjusting"), "game cancels drag and blocks middle");
         follow.Flip();
         hit(false, "unlink while playing");
         overlay.ToggleGameMode();
@@ -486,6 +504,7 @@ internal static class CardGameTests
         Action<string> foreground = name => typeof(Overlay).GetMethod("UpdateGameInput", Flags).Invoke(overlay, new object[]{ name, false });
         foreach (int x in new[]{ 120, 294, 330, 366, 406, 210 })
         {
+            if (x == 120) middle();
             int y = x == 210 ? 71 : 38;
             mouse("OnMouseMove", x, y);
             mouse("OnMouseDown", x, y);
@@ -503,6 +522,7 @@ internal static class CardGameTests
         mouse("OnMouseUp", 210, 71);
         Application.DoEvents();
         Check(seeks == 1, "seek restored");
+        middle();
         mouse("OnMouseDown", 120, 38);
         Check(card.Capture && (bool)state("dragging"), "drag restored");
         mouse("OnMouseUp", 120, 38);
@@ -515,6 +535,22 @@ internal static class CardGameTests
         hit(true, "manual survives auto exit and recreate");
         overlay.ToggleGameMode();
         hit(false, "exit manual");
+        middle();
+        mouse("OnMouseDown", 330, 38);
+        mouse("OnMouseMove", 360, 20);
+        mouse("OnMouseUp", 360, 20);
+        Check(card.Location != start && (Point)state("preferred") == card.Location && !card.Capture, "commit drag over controls");
+        middle();
+        savedPosition = card.Location;
+        Check(!(bool)state("adjusting"), "middle exits adjustment");
+        int commands = 0;
+        source.TestTransport = command => { commands++; return System.Threading.Tasks.Task.FromResult(true); };
+        mouse("OnMouseDown", 330, 38);
+        mouse("OnMouseUp", 330, 38);
+        Check(commands == 1, "playback restored after adjustment");
+        card.SetShown(false, true);
+        middle();
+        Check(!(bool)state("adjusting") && !card.Capture, "fade blocks middle");
     }
 
     static Control Find(Control parent, string title)
