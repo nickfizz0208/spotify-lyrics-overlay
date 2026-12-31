@@ -26,15 +26,52 @@ internal sealed class ShortcutMap
     internal bool Locked { get; private set; }
     internal int this[int action] { get { return bindings[action]; } }
     internal bool ManualGameMode { get; private set; }
-    internal bool AutoGameMode { get; set; }
-    internal bool ForegroundGame { get; private set; }
-    internal bool GameMode { get { return ManualGameMode || ForegroundGame; } }
-
-    internal bool UpdateForeground(string processName, bool configured)
+    // AutoGameMode is the legacy opt-in for configured executables.
+    internal bool AutoGameMode { get; private set; }
+    internal bool DetectGames { get; private set; }
+    internal void SetDetection(bool detect, bool enabled)
     {
-        bool enabled = AutoGameMode && !string.IsNullOrEmpty(processName) &&
-            (configured || string.Equals(processName, "NBA2K27", StringComparison.OrdinalIgnoreCase));
+        DetectGames = detect && enabled;
+        AutoGameMode = !detect && enabled;
+    }
+    private int registeredGame;
+    internal int ProfileKey { get; private set; }
+    internal string GameKeyError(int value)
+    {
+        if (value > 0 && value < 256 && (value < (int)Keys.F1 || value > (int)Keys.F24))
+            return "請使用組合鍵或 F1 至 F24，避免占用一般按鍵。";
+        if (!Valid(Game, value)) return "請選擇有效的按鍵。";
+        for (int i = 1; i < Game; ++i)
+            if (value != 0 && bindings[i] == value) return "按鍵已用於「" + Titles[i] + "」。";
+        return null;
+    }
+
+    internal bool UseGameKey(int value)
+    {
+        bool valid = GameKeyError(value) == null;
+        if (!valid) value = 0;
+        ProfileKey = value;
+        if (!started || needsKeyboardRestore) return valid;
+        if (Activate(Game, value == 0 ? bindings[Game] : value)) return valid;
+        // Never leave the previous game's key registered on a different foreground.
+        ProfileKey = 0;
+        if (value == 0 || !Activate(Game, bindings[Game])) Release(Game);
+        return false;
+    }
+    internal bool ForegroundGame { get; private set; }
+    private bool? localGame;
+    internal bool GameMode { get { return localGame ?? (ManualGameMode || ForegroundGame); } }
+    internal bool ToggleProfileMode()
+    {
+        localGame = !GameMode;
+        return !Mouse(bindings[Edit]) || RefreshEdit();
+    }
+
+    internal bool UpdateForeground(string processName, bool configured, bool verified = false)
+    {
+        bool enabled = !string.IsNullOrEmpty(processName) && (DetectGames ? verified : AutoGameMode && configured);
         bool before = GameMode;
+        localGame = null;
         ForegroundGame = enabled;
         return before == GameMode || !Mouse(bindings[Edit]) || RefreshEdit();
     }
@@ -124,7 +161,8 @@ internal sealed class ShortcutMap
     internal void Load(RegistryKey root)
     {
         ForegroundGame = false;
-        AutoGameMode = object.Equals(root.GetValue("AutoGameMode"), 1);
+        bool detect = object.Equals(root.GetValue("DetectPackagedGames"), 1);
+        SetDetection(detect, detect || object.Equals(root.GetValue("AutoGameMode"), 1));
         ManualGameMode = object.Equals(root.GetValue("GameMode"), 1);
         Locked = object.Equals(root.GetValue("EditLocked"), 1);
         using (var key = root.OpenSubKey("Shortcuts"))
@@ -141,6 +179,8 @@ internal sealed class ShortcutMap
     internal void Save(RegistryKey root)
     {
         root.SetValue("AutoGameMode", AutoGameMode ? 1 : 0);
+        if (DetectGames) root.SetValue("DetectPackagedGames", 1);
+        else root.DeleteValue("DetectPackagedGames", false);
         root.SetValue("GameMode", ManualGameMode ? 1 : 0);
         root.SetValue("EditLocked", Locked ? 1 : 0);
         using (var key = root.CreateSubKey("Shortcuts"))
@@ -151,8 +191,9 @@ internal sealed class ShortcutMap
     {
         started = true;
         var failed = new List<string>();
-        for (int i = 1; i <= Game; i++)
+        for (int i = 1; i < Game; i++)
             if (!Suspended(i, bindings[i]) && !Activate(i, bindings[i])) failed.Add(Titles[i]);
+        if (!UseGameKey(ProfileKey)) failed.Add(Titles[Game]);
         return string.Join("、", failed);
     }
 
@@ -171,9 +212,10 @@ internal sealed class ShortcutMap
         if (!started || !needsKeyboardRestore) return "";
         needsKeyboardRestore = false;
         var failed = new List<string>();
-        for (int i = 1; i <= Game; i++)
+        for (int i = 1; i < Game; i++)
             if (bindings[i] != 0 && !Mouse(bindings[i]) && !Suspended(i, bindings[i]) &&
                 !Activate(i, bindings[i])) failed.Add(Titles[i]);
+        if (!UseGameKey(ProfileKey)) failed.Add(Titles[Game]);
         return string.Join("、", failed);
     }
 
@@ -202,11 +244,12 @@ internal sealed class ShortcutMap
             hooked = true;
             return true;
         }
-        if (value == bindings[action] && ids[action] != 0) return true;
+        if (value == (action == Game ? registeredGame : bindings[action]) && ids[action] != 0) return true;
         int id = ids[action] == action ? action + Game : action;
         if (!register(id, value)) return false;
         Release(action);
         ids[action] = id;
+        if (action == Game) registeredGame = value;
         return true;
     }
 
@@ -215,11 +258,13 @@ internal sealed class ShortcutMap
         if (!Valid(action, value)) return "請選擇有效的按鍵。";
         for (int i = 1; i <= Game; i++)
             if (i != action && value != 0 && bindings[i] == value) return "這組按鍵已用於「" + Titles[i] + "」。";
+        if (action != Game && value != 0 && value == ProfileKey) return "按鍵已用於目前遊戲。";
         bool suspended = Suspended(action, value);
         if (started && !(suspended && Mouse(value)) && !Activate(action, value))
             return "無法啟用，可能是系統保留或其他程式已使用。原設定已保留。";
         if (suspended) Release(action);
         bindings[action] = value;
+        if (action == Game && ProfileKey != 0) UseGameKey(ProfileKey);
         return null;
     }
 
@@ -231,6 +276,7 @@ internal sealed class ShortcutMap
 
     internal bool SetGameMode(bool enabled)
     {
+        localGame = null;
         ManualGameMode = enabled;
         return !Mouse(bindings[Edit]) || RefreshEdit();
     }
@@ -271,11 +317,13 @@ internal sealed class ShortcutDialog : GlassDialog
     private readonly int action;
     private readonly Overlay overlay;
 
-    internal ShortcutDialog(Overlay overlay, int action)
+    private readonly string profile;
+    internal ShortcutDialog(Overlay overlay, int action, string profile = null)
     {
         this.overlay = overlay;
         this.action = action;
-        Text = "快捷鍵 · " + ShortcutMap.Titles[action];
+        this.profile = profile;
+        Text = "快捷鍵 · " + ShortcutMap.Titles[action] + (profile == null ? "" : " · " + profile);
         Font = new Font(SettingsWindow.FontName, 10);
         ForeColor = SettingsWindow.Ink;
         BackColor = SettingsWindow.Surface;
@@ -284,7 +332,7 @@ internal sealed class ShortcutDialog : GlassDialog
         MaximizeBox = MinimizeBox = ShowInTaskbar = false;
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(438, 248);
-        int current = overlay.Shortcuts[action];
+        int current = profile == null ? overlay.Shortcuts[action] : overlay.ProfileKey(profile);
         preview.SetBounds(20, 14, 398, 34);
         preview.ForeColor = SettingsWindow.Accent;
         Controls.Add(preview);
@@ -308,12 +356,12 @@ internal sealed class ShortcutDialog : GlassDialog
         }
         key.SelectedIndexChanged += delegate { RefreshChoice(); };
         key.SelectedIndex = values.IndexOf(current & 255);
-        var hint = new Label { Text = action == ShortcutMap.Edit ?
+        var hint = new Label { Text = profile != null ? "只在此遊戲位於前景時切換遊戲模式。離開後還原。若按鍵被占用，將嘗試沿用全域鍵。" : action == ShortcutMap.Edit ?
             "滑鼠按鍵只在歌詞範圍內生效，全螢幕或遊戲模式時放行。鍵盤組合全域生效。" :
             "全域快捷鍵會影響其他程式。建議搭配修飾鍵，避免占用一般輸入。", ForeColor = SettingsWindow.Muted };
         hint.SetBounds(20, 132, 398, 54);
         Controls.Add(hint);
-        var disable = Button("停用", 20);
+        var disable = Button(profile == null ? "停用" : "沿用全域", 20);
         disable.Click += delegate { Apply(0); };
         var cancel = Button("取消", 222);
         cancel.DialogResult = DialogResult.Cancel;
@@ -335,7 +383,7 @@ internal sealed class ShortcutDialog : GlassDialog
     private void Add(int value)
     {
         values.Add(value);
-        key.Items.Add(ShortcutMap.Label(value));
+        key.Items.Add(profile != null && value == 0 ? "沿用全域" : ShortcutMap.Label(value));
     }
     private int Choice()
     {
@@ -348,11 +396,11 @@ internal sealed class ShortcutDialog : GlassDialog
     {
         int value = Choice();
         foreach (var check in modifiers) check.Enabled = value != 0 && !ShortcutMap.Mouse(value);
-        preview.Text = ShortcutMap.Label(value);
+        preview.Text = profile != null && value == 0 ? "沿用全域 · " + ShortcutMap.Label(overlay.Shortcuts[action]) : ShortcutMap.Label(value);
     }
     private void Apply(int value)
     {
-        string error = overlay.ChangeShortcut(action, value);
+        string error = profile == null ? overlay.ChangeShortcut(action, value) : overlay.SetProfileKey(profile, value);
         if (error == null) DialogResult = DialogResult.OK;
         else MessageBox.Show(this, error, "無法設定快捷鍵", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }

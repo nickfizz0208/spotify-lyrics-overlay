@@ -176,6 +176,10 @@ internal sealed partial class SyncedLyrics
 
     internal sealed class Track
     {
+        internal int ArtworkRevision;
+        internal bool Paused;
+        internal string AudioApp;
+        internal object ArtworkSession;
         internal Func<System.Drawing.Bitmap> Artwork;
         internal SeekRange Seek;
         internal string Title, Artist, Album;

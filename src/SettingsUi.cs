@@ -587,25 +587,72 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         return card;
     }
 
-    private Card LockCard()
+    private static readonly string[] CardTitles = { "目前播放小卡", "小卡跟隨歌詞顯示", "小卡跟隨遊戲模式", "漸層背景", "小卡背景透明度", "小卡大小" };
+
+    private Card PlayingCardSettings(string query = "")
     {
         var card = new Card();
-        card.AddRow(new Row("目前播放小卡", "拖曳小卡可移動位置，按愛心可授權查詢、加入或取消收藏",
+        if (CardTitles[0].Contains(query)) card.AddRow(new Row(CardTitles[0], "按中鍵切換位置調整，左鍵拖曳移動。按愛心可授權查詢或切換收藏",
             new ToggleSwitch(overlay.CardEnabled, overlay.SetCardEnabled)));
-        card.AddRow(new Row("小卡跟隨歌詞顯示", "暫停、停止播放或手動隱藏歌詞時一併隱藏小卡，間奏時仍顯示",
+        if (CardTitles[1].Contains(query)) card.AddRow(new Row(CardTitles[1], "外部暫停、停止或隱藏歌詞時淡出。按小卡暫停時仍可直接恢復",
             new ToggleSwitch(overlay.CardFollowsLyrics, overlay.SetCardFollowsLyrics)));
-        card.AddRow(new Row("小卡跟隨遊戲模式", "遊戲模式中小卡保持顯示，滑鼠可穿透小卡操作遊戲",
+        if (CardTitles[2].Contains(query)) card.AddRow(new Row(CardTitles[2], "遊戲模式中小卡保持顯示，滑鼠可穿透小卡操作遊戲",
             new ToggleSwitch(overlay.CardFollowsGame, overlay.SetCardFollowsGame)));
-        card.AddRow(new Row("小卡大小", "70% 至 150%，預設 100%", new CardScaleSlider(overlay)));
+        if (CardTitles[3].Contains(query)) card.AddRow(new Row(CardTitles[3], "關閉時使用專輯封面取色的純色玻璃背景",
+            new ToggleSwitch(overlay.CardGradient, overlay.SetCardGradient)));
+        if (CardTitles[4].Contains(query)) card.AddRow(new Row(CardTitles[4], "0% 至 35%，只調整背景，預設 21%", new CardScaleSlider(overlay, true)));
+        if (CardTitles[5].Contains(query)) card.AddRow(new Row(CardTitles[5], "70% 至 150%，預設 100%", new CardScaleSlider(overlay)));
+        return card;
+    }
+
+    private void ManageGame(string name, bool remove)
+    {
+        if (overlay.ManageProfile(this, name, remove) && !IsDisposed) RefreshLock();
+    }
+
+    private Card GameSettings()
+    {
+        var card = new Card();
         card.AddRow(new Row("遊戲模式", "暫停滑鼠編輯，鍵盤和托盤仍可調整位置",
             new ToggleSwitch(overlay.Shortcuts.ManualGameMode, on =>
             {
                 if (on != overlay.Shortcuts.ManualGameMode) overlay.ToggleGameMode();
                 return overlay.Shortcuts.ManualGameMode;
             })));
-        card.AddRow(new Row("自動遊戲模式", "已設定的遊戲在前景時暫停滑鼠編輯，建議使用無邊框或全螢幕視窗",
-            new ToggleSwitch(overlay.Shortcuts.AutoGameMode, overlay.SetAutoGameMode)));
-        card.AddRow(new Row("滑鼠懸停時淡化", "滑鼠移到歌詞上時，歌詞與底色會一起變淡，移開後恢復",
+        var auto = new ToggleSwitch(overlay.Shortcuts.DetectGames, on => overlay.SetDetection(true, on));
+        var custom = new ToggleSwitch(overlay.Shortcuts.AutoGameMode, on => overlay.SetDetection(false, on));
+        auto.Changed += delegate { custom.Sync(overlay.Shortcuts.AutoGameMode); };
+        custom.Changed += delegate { auto.Sync(overlay.Shortcuts.DetectGames); };
+        card.AddRow(new Row("自動遊戲模式", "僅辨識可核對 Xbox 遊戲資訊的 Windows 套件。其他遊戲請使用自訂模式", auto));
+        card.AddRow(new Row("自訂指定遊戲", "只在下方清單的遊戲位於前景時啟用。與自動模式互斥，可同時關閉", custom));
+        var names = overlay.ProfileNames;
+        card.AddRow(new Row("遊戲專屬設定", names.Length == 0 ? "尚未新增遊戲，選擇遊戲執行檔即可建立設定" :
+            "已儲存 " + names.Length + " 個遊戲，切到遊戲時自動套用", new FlatButton("新增遊戲", false, () => ManageGame(null, false))));
+        foreach (string name in names)
+        {
+            int value = overlay.ProfileKey(name);
+            string label = value == 0 ? "全域 · " + ShortcutMap.Label(overlay.Shortcuts[ShortcutMap.Game]) : ShortcutMap.Label(value);
+            var binding = new FlatButton(label, false, delegate {
+                using (var dialog = new ShortcutDialog(overlay, ShortcutMap.Game, name))
+                    if (dialog.ShowDialog(this) == DialogResult.OK && !IsDisposed) RefreshLock();
+            });
+            var row = new Row(name, overlay.ProfileSummary(name), new ButtonPair(
+                new FlatButton("查看／修改", false, () => ManageGame(name, false)),
+                new ButtonPair(binding, new FlatButton("移除", false, () => ManageGame(name, true)))));
+            Action update = () => row.SetHint(overlay.ProfileSummary(name));
+            overlay.ProfileChanged += update;
+            row.Disposed += delegate { overlay.ProfileChanged -= update; };
+            card.AddRow(row);
+        }
+        card.AddRow(new Row("共用快捷鍵", "點選遊戲列的按鍵可單獨設定，全域遊戲模式鍵為 " + overlay.Shortcuts.Describe(ShortcutMap.Game),
+            new FlatButton("快捷鍵設定", false, delegate { search.Text = ""; ShowCategory(5); })));
+        return card;
+    }
+
+    private Card LockCard()
+    {
+        var card = new Card();
+        card.AddRow(new Row("滑鼠懸停時淡化", "滑鼠移到歌詞上時，歌詞與底色會一起淡至全透明，移開後恢復",
             new ToggleSwitch(overlay.DimOnHover, overlay.SetDimOnHover)));
         card.AddRow(new Row("鎖定字幕編輯", "只鎖定調整工具列，歌詞和播放控制照常",
             new ToggleSwitch(overlay.Shortcuts.Locked, on =>
@@ -637,8 +684,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         using (var cancel = new System.Threading.CancellationTokenSource(TimeSpan.FromMinutes(4)))
         {
             var hint = new Label { Left = 16, Top = 14, Width = 440, Height = 58,
-                Text = (library ? "同意讀取目前播放、查詢這首歌的收藏狀態及加入或取消收藏後，請輸入 Client ID。" : "輸入 Spotify 開發者應用程式的 Client ID，請勿輸入密鑰。") + "\r\n請先登記 http://127.0.0.1:43819/callback" };
-            var id = new TextBox { Left = 16, Top = 78, Width = 432 };
+                Text = (library ? "輸入 Client ID，授權讀取目前播放、查詢及修改收藏。授權將加密保存在此 Windows 帳戶。" : "輸入 Spotify 開發者應用程式的 Client ID，請勿輸入密鑰。") + "\r\n請先登記 http://127.0.0.1:43819/callback" };
+            var id = new TextBox { Left = 16, Top = 78, Width = 432, Text = library ? SyncedLyrics.SpotifyQueueApi.LibraryClient : "" };
             var submit = new Button { Text = "開啟授權頁", Left = 300, Top = 122, Width = 148, Height = 32 };
             form.Controls.AddRange(new Control[] { hint, id, submit });
             form.FormClosing += delegate { cancel.Cancel(); };
@@ -695,15 +742,18 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 bool linked = SyncedLyrics.SpotifyQueueApi.Connected;
                 players.AddRow(new Row("Spotify 背景佇列", linked ? "已連結，關閉側欄也能讀取下一首" : "選用，授權讀取播放狀態及佇列",
                     new FlatButton(linked ? "解除連結" : "連結 Spotify", false, delegate { LinkQueue(linked); })));
+                if (SyncedLyrics.SpotifyQueueApi.CanSave)
+                    players.AddRow(new Row("Spotify 收藏", "已加密保存授權，解除本機連結不會移除收藏或背景佇列",
+                        new FlatButton("解除連結", false, delegate {
+                            try { SyncedLyrics.SpotifyQueueApi.ForgetLibrary(); ShowCategory(2); }
+                            catch (Exception) { MessageBox.Show(this, "無法解除本機收藏連結。"); }
+                        })));
                 blocks.Add(players);
                 break;
             case 3:
                 blocks.Add(Heading("浮窗", "調整快捷鍵　" + overlay.Shortcuts.Describe(ShortcutMap.Edit)));
                 blocks.Add(LockCard());
                 var window = new Card();
-                window.AddRow(new Row("遊戲專屬設定", "依遊戲切換位置、字型、背景、動畫與更新率", new ButtonPair(
-                    new FlatButton("儲存", false, delegate { overlay.ManageProfile(this, false); }),
-                    new FlatButton("移除", false, delegate { overlay.ManageProfile(this, true); }))));
                 window.AddRow(new Row("顯示浮窗", overlay.Shortcuts.Describe(1), new ToggleSwitch(overlay.Visible, on =>
                 {
                     if (on != overlay.Visible) overlay.ToggleOverlay();
@@ -713,6 +763,10 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                     new FlatButton(overlay.Shortcuts.Locked ? "已鎖定" : "開啟調整", false,
                         delegate { overlay.PlaceOverlay(); }) { Enabled = !overlay.Shortcuts.Locked }));
                 blocks.Add(window);
+                blocks.Add(Heading("目前播放小卡", "設定播放資訊、連動和小卡外觀。"));
+                blocks.Add(PlayingCardSettings());
+                blocks.Add(Heading("遊戲模式", "管理遊戲中的滑鼠操作和專屬浮窗設定。"));
+                blocks.Add(GameSettings());
                 break;
             case 4:
                 blocks.Add(Heading("一般", "啟動與更新。"));
@@ -767,11 +821,13 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             (Hints.ContainsKey(item.Text) && Hints[item.Text].IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) ||
             item.DropDownItems.Cast<ToolStripItem>().Any(choice => choice.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
             .Where(item => item.HasDropDownItems || item.CheckOnClick || IsToggle(item)).ToList();
-        bool lockResult = "小卡大小".Contains(query) || "目前播放小卡".Contains(query) || "滑鼠懸停時淡化".Contains(query) ||
-            "鎖定字幕編輯".Contains(query) || "自動遊戲模式".Contains(query);
+        bool cardResult = CardTitles.Any(x => x.Contains(query));
+        bool gameResult = "遊戲專屬設定".Contains(query) || "自訂指定遊戲".Contains(query) || "自動遊戲模式".Contains(query) ||
+            overlay.ProfileNames.Any(x => x.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+        bool lockResult = "滑鼠懸停時淡化".Contains(query) || "鎖定字幕編輯".Contains(query);
         bool themeResult = MotionLabels.Any(x => x.Contains(query)) || SpacingLabels.Any(x => x.Contains(query)) || DisplayNames.Any(name => name.Contains(query)) || "毛玻璃模糊度".Contains(query) || "毛玻璃透明度".Contains(query) || "主色調".Contains(query);
         bool shortcutResult = "快捷鍵".Contains(query);
-        var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !lockResult && !themeResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
+        var blocks = new List<Control> { Heading("搜尋結果", found.Count == 0 && !cardResult && !gameResult && !lockResult && !themeResult && !shortcutResult ? "沒有符合「" + query + "」的設定。" : "符合「" + query + "」的設定。") };
         if (found.Count > 0) blocks.Add(SettingsCard(found));
         if (themeResult)
         {
@@ -781,6 +837,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             blocks.Add(theme);
         }
         if (lockResult) blocks.Add(LockCard());
+        if (cardResult) blocks.Add(PlayingCardSettings(query));
+        if (gameResult) blocks.Add(GameSettings());
         if (shortcutResult) blocks.Add(ShortcutCard());
         Place(blocks);
         content.ResumeLayout(true);
@@ -1437,10 +1495,16 @@ internal sealed class SettingsWindow : Form, IMessageFilter
     internal sealed class CardScaleSlider : Painted
     {
         private readonly Overlay owner;
-        internal CardScaleSlider(Overlay overlay)
+        private readonly bool transparency;
+        private readonly int minimum, range;
+        private int Value { get { return transparency ? owner.CardTransparency : owner.CardScale; } }
+        internal CardScaleSlider(Overlay overlay, bool transparency = false)
         {
             owner = overlay;
-            AccessibleName = "小卡大小";
+            this.transparency = transparency;
+            minimum = transparency ? 0 : 70;
+            range = transparency ? Overlay.MaxCardTransparency : 80;
+            AccessibleName = transparency ? "小卡背景透明度" : "小卡大小";
             AccessibleRole = AccessibleRole.Slider;
             TabStop = true;
         }
@@ -1450,10 +1514,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         public override Size GetPreferredSize(Size proposed) { return new Size(190 + LabelWidth, 34); }
         private void Set(int value)
         {
-            owner.SetCardScale(Math.Max(70, Math.Min(150, value)));
+            value = Math.Max(minimum, Math.Min(minimum + range, value));
+            if (transparency) owner.SetCardTransparency(value);
+            else owner.SetCardScale(value);
             Invalidate();
         }
-        private void Slide(int x) { Set(70 + (int)Math.Round((x - 9) * 80.0 / Span)); }
+        private void Slide(int x) { Set(minimum + (int)Math.Round((x - 9) * (double)range / Span)); }
         protected override void OnMouseDown(MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left || e.X > Width - LabelWidth) return;
@@ -1474,7 +1540,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right)
             {
-                Set(owner.CardScale + (e.KeyCode == Keys.Left ? -1 : 1));
+                Set(Value + (e.KeyCode == Keys.Left ? -1 : 1));
                 e.Handled = true;
             }
             else base.OnKeyDown(e);
@@ -1483,13 +1549,13 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            int x = 9 + (int)Math.Round(Span * (owner.CardScale - 70) / 80.0);
+            int x = 9 + (int)Math.Round(Span * (Value - minimum) / (double)range);
             int y = Height / 2;
             using (var pen = new Pen(Muted, 3)) g.DrawLine(pen, 9, y, 9 + Span, y);
             using (var pen = new Pen(Accent, 4)) g.DrawLine(pen, 9, y, x, y);
             using (var brush = new SolidBrush(Accent)) g.FillEllipse(brush, x - 7, y - 7, 14, 14);
             if (Focused) using (var pen = new Pen(Ink)) g.DrawEllipse(pen, x - 8, y - 8, 16, 16);
-            SettingsGlass.DrawText(g, owner.CardScale + "%", Font, new Rectangle(Width - LabelWidth, 0, LabelWidth, Height),
+            SettingsGlass.DrawText(g, Value + "%", Font, new Rectangle(Width - LabelWidth, 0, LabelWidth, Height),
                 Ink, TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         }
     }
@@ -1630,6 +1696,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         internal ToggleSwitch(bool on, Func<bool, bool> change) { On = on; this.change = change; }
         public override Size GetPreferredSize(Size proposed) { return new Size(52, 28); }
         internal event Action Changed;
+        internal void Sync(bool value) { On = value; Invalidate(); }
         internal void Flip()
         {
             On = change(!On);

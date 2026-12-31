@@ -168,7 +168,7 @@ internal sealed partial class Overlay : Form
 
         internal byte Apply(byte opacity, long now)
         {
-            return (byte)Math.Round(opacity * (1 - 0.6 * Amount(now)));
+            return (byte)Math.Round(opacity * (1 - Amount(now)));
         }
     }
 
@@ -180,9 +180,9 @@ internal sealed partial class Overlay : Form
         return on;
     }
 
-    private void UpdateHover()
+    private void UpdateHover(Point? cursor = null)
     {
-        bool over = DimOnHover && hasFrame && lyricHitArea.Contains(Cursor.Position);
+        bool over = DimOnHover && hasFrame && lyricHitArea.Contains(cursor ?? Cursor.Position);
         if (hover.Update(over, Stopwatch.GetTimestamp())) DrawFrame();
     }
     private Bitmap shownFrame, previousFrame;
@@ -833,7 +833,25 @@ internal sealed partial class Overlay : Form
             }
             return;
         }
-        if (message.Msg == 0x0312) HandleHotkey(Shortcuts.ActionFor(message.WParam.ToInt32()));
+        if (message.Msg == 0x0312)
+        {
+            int action = Shortcuts.ActionFor(message.WParam.ToInt32());
+            if (action == ShortcutMap.Game && Shortcuts.ProfileKey != 0)
+            {
+                int pid;
+                GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+                int data = message.LParam.ToInt32();
+                if (pid == previousPid && pid != 0 && Shortcuts.ProfileKey == (((data & 15) << 8) | ((data >> 16) & 255)))
+                {
+                    if (!Shortcuts.ToggleProfileMode()) Hint("遊戲模式", "無法恢復滑鼠編輯。");
+                    mousePressed = false;
+                    editGeneration++;
+                    RefreshEditCommands();
+                }
+                else { nextProfile = 0; CheckProfile(); }
+            }
+            else HandleHotkey(action);
+        }
         base.WndProc(ref message);
         const int displayChange = 0x007e, compositionChange = 0x031e, powerBroadcast = 0x0218;
         bool resume = message.Msg == powerBroadcast && (message.WParam.ToInt64() == 18 || message.WParam.ToInt64() == 7);
@@ -1043,7 +1061,8 @@ internal sealed partial class Overlay : Form
     private void UpdateOverlay()
     {
         if (IsDisposed) return;
-        if (Visible && !adjusting || CardEnabled) CheckProfile();
+        if (Visible && !adjusting || CardEnabled || WatchGames) CheckProfile();
+        if (WatchGames && (!Visible || adjusting)) timer.Interval = 200;
         if (CardEnabled)
         {
             if (!Visible || adjusting)
@@ -1074,7 +1093,7 @@ internal sealed partial class Overlay : Form
         int wake = syncedLyrics.WakeDelay(delay, now);
         if (DimOnHover && hasFrame) wake = Math.Min(wake, 100);
         if (CardEnabled) wake = Math.Min(wake, 250);
-        timer.Interval = Shortcuts.AutoGameMode ? Math.Min(wake, 250) : wake;
+        timer.Interval = WatchGames ? Math.Min(wake, 200) : wake;
     }
 
     internal void ImportLyrics()

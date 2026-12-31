@@ -45,9 +45,9 @@ internal static class ForegroundGameTests
                 var map = Create();
                 map.Load(root);
                 map.Start();
-                map.UpdateForeground("NBA2K27", false);
+                map.UpdateForeground("NBA2K27", true);
                 Check(Editable(map), "opt-in default");
-                map.AutoGameMode = true;
+                map.SetDetection(false, true);
                 foreach (var style in new[] { FormBorderStyle.Sizable, FormBorderStyle.None })
                 using (var form = new Form { FormBorderStyle = style, Size = new Size(480, 300) })
                 {
@@ -55,13 +55,13 @@ internal static class ForegroundGameTests
                     string name;
                     Check(Overlay.ReadGameWindow(form.Handle, ref pid, out name) && name == "NBA2K27",
                         "Win32 owner " + style);
-                    map.UpdateForeground(name, false);
+                    map.UpdateForeground(name, name != null);
                     Check(!hooked && map.GameMode, "mouse released " + style);
                     Overlay.ReadGameWindow(IntPtr.Zero, ref pid, out name);
-                    map.UpdateForeground(name, false);
+                    map.UpdateForeground(name, name != null);
                     Check(Editable(map), "lost foreground " + style);
                 }
-                map.UpdateForeground("nba2k27", false);
+                map.UpdateForeground("nba2k27", true);
                 Check(!hooked && map.MouseKey == 0 && map.GameMode, "windowed NBA2K27");
                 map.UpdateForeground("chrome", false);
                 Check(Editable(map), "Alt-Tab to browser");
@@ -70,10 +70,10 @@ internal static class ForegroundGameTests
                 map.UpdateForeground("vlc", false);
                 Check(Editable(map), "video player");
                 map.SetGameMode(true);
-                map.UpdateForeground("NBA2K27", false);
+                map.UpdateForeground("NBA2K27", true);
                 map.UpdateForeground(null, false);
                 Check(map.ManualGameMode && !hooked, "manual on survives exit");
-                map.UpdateForeground("NBA2K27", false);
+                map.UpdateForeground("NBA2K27", true);
                 map.SetGameMode(false);
                 Check(!hooked && map.GameMode, "manual off during game");
                 Check(map.Change(ShortcutMap.Game, 0x377) == null, "change shortcut during game");
@@ -97,12 +97,12 @@ internal static class ForegroundGameTests
                 Check(map.AutoGameMode && !map.GameMode && Editable(map) &&
                     map[ShortcutMap.Game] == 0x377, "reload without sticky game state");
                 map.SetLocked(true);
-                map.UpdateForeground("NBA2K27", false);
+                map.UpdateForeground("NBA2K27", true);
                 map.UpdateForeground(null, false);
                 Check(map.Locked && !hooked, "lock survives exit");
                 map.SetLocked(false);
-                map.UpdateForeground("NBA2K27", false);
-                map.AutoGameMode = false;
+                map.UpdateForeground("NBA2K27", true);
+                map.SetDetection(false, false);
                 map.UpdateForeground(null, false);
                 Check(Editable(map), "disable while active");
                 map.Stop();

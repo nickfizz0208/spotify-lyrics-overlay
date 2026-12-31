@@ -70,6 +70,7 @@ using System.Reflection;
         'src\QueuePreload.cs'
         'src\SpotifyQueueApi.cs'
         'src\PlayingCard.cs'
+        'src\CardSpectrum.cs'
         'src\OverlayOptions.cs'
         'src\GameLoad.cs'
         'src\InkDialog.cs'

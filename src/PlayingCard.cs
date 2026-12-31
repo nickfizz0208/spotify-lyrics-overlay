@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using System.Threading.Tasks;
@@ -12,6 +13,30 @@ internal sealed partial class Overlay
     private PlayingCard playingCard;
     private Point? cardPosition;
     internal int CardScale = 100;
+    internal bool CardGradient = true;
+    internal int CardTransparency = 21;
+    internal const int MaxCardTransparency = 35;
+
+    internal bool SetCardGradient(bool enabled)
+    {
+        CardGradient = enabled;
+        SaveCardSurface();
+        return enabled;
+    }
+
+    internal void SetCardTransparency(int percent)
+    {
+        if (CardTransparency == percent || percent < 0 || percent > MaxCardTransparency) return;
+        CardTransparency = percent;
+        SaveCardSurface();
+    }
+
+    private void SaveCardSurface()
+    {
+        if (playingCard != null && !playingCard.IsDisposed)
+            playingCard.SetSurface(CardGradient, CardTransparency);
+        SaveCard();
+    }
 
     internal void SetCardScale(int percent)
     {
@@ -58,6 +83,10 @@ internal sealed partial class Overlay
                 if (key == null) return;
                 CardFollowsLyrics = !object.Equals(key.GetValue("FollowLyrics"), 0);
                 CardFollowsGame = object.Equals(key.GetValue("FollowGameMode"), 1);
+                CardGradient = !object.Equals(key.GetValue("Gradient"), 0);
+                object transparency = key.GetValue("Transparency");
+                if (transparency is int && (int)transparency >= 0 && (int)transparency <= MaxCardTransparency)
+                    CardTransparency = (int)transparency;
                 object scale = key.GetValue("Scale");
                 if (scale is int && (int)scale >= 70 && (int)scale <= 150) CardScale = (int)scale;
                 syncedLyrics.WantArtwork = object.Equals(key.GetValue("Enabled"), 1);
@@ -76,6 +105,8 @@ internal sealed partial class Overlay
             {
                 key.SetValue("Enabled", CardEnabled ? 1 : 0);
                 key.SetValue("Scale", CardScale);
+                key.SetValue("Gradient", CardGradient ? 1 : 0);
+                key.SetValue("Transparency", CardTransparency);
                 key.SetValue("FollowLyrics", CardFollowsLyrics ? 1 : 0);
                 key.SetValue("FollowGameMode", CardFollowsGame ? 1 : 0);
                 if (cardPosition.HasValue)
@@ -93,7 +124,6 @@ internal sealed partial class Overlay
         syncedLyrics.WantArtwork = enabled;
         if (!enabled)
         {
-            Api.ForgetLibrary();
             if (playingCard != null) playingCard.Dispose();
             playingCard = null;
         }
@@ -110,18 +140,25 @@ internal sealed partial class Overlay
         {
             // A skip can briefly lack metadata. Keep the existing frame until the
             // media clock settles, but never override an explicit hide or pause.
-            if (Visible && current == null && syncedLyrics.CardTrackPending) return;
-            if (!Visible || current == null || !current.Playing)
+            if (Visible && current == null && syncedLyrics.CardTrackPending)
             {
-                if (playingCard != null && !playingCard.IsDisposed && playingCard.Visible) playingCard.Hide();
+                if (playingCard != null) playingCard.StopSpectrum();
+                return;
+            }
+            bool ownPause = playingCard != null && !playingCard.IsDisposed && playingCard.KeepCardPause(current);
+            if (!Visible || current == null || (!current.Playing && !ownPause))
+            {
+                if (playingCard != null && !playingCard.IsDisposed) playingCard.SetShown(false, true);
                 return;
             }
         }
         if (playingCard == null || playingCard.IsDisposed)
         {
             playingCard = new PlayingCard(syncedLyrics, cardPosition, p => { cardPosition = p; SaveCard(); }, CardScale);
+            playingCard.SetSurface(CardGradient, CardTransparency);
             RefreshCardInput();
         }
+        playingCard.SetShown(true, CardFollowsLyrics);
         playingCard.UpdateTrack(current, Styled ? activeProfile[21] : syncedLyrics.Presentation[6], Shortcuts.GameMode);
     }
 }
@@ -134,12 +171,19 @@ internal sealed class PlayingCard : Form
     private Track track;
     private Bitmap cover;
     private CardPalette palette = CardPalette.Neutral, previousPalette = CardPalette.Neutral;
-    private bool requested, saving, dragging;
-    private volatile int generation;
+    private bool loadingCover, saving, dragging, adjusting;
+    private Point dragStart;
+    private int coverAttempts, lastCoverRevision;
+    private long nextCoverRead;
+    private Bitmap cachedCover;
+    private Track cachedSong;
+    private CardPalette cachedPalette;
+    private volatile int generation, coverVersion;
     private int progress, pressed, hover = -1;
     private double progressFraction;
     private Api.LibraryState library, pressedState;
     private DateTime checkAt = DateTime.MaxValue, nextRead, retryAfter;
+    private bool retriedAuth;
     private Point grab;
     private string status;
 
@@ -151,7 +195,8 @@ internal sealed class PlayingCard : Form
     {
         pressed = -1;
         pressedState = null;
-        dragging = false;
+        adjusting = false;
+        Cursor = Cursors.Default;
         ClearHover();
         CancelPreview();
     }
@@ -221,7 +266,7 @@ internal sealed class PlayingCard : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         SetStyle(ControlStyles.Opaque, true);
-        BackColor = Color.FromArgb(25, 27, 33);
+        BackColor = Color.FromArgb(28, 28, 28);
         placed = position.HasValue;
         var area = placed ? Screen.FromPoint(position.Value).Bounds : Screen.PrimaryScreen.WorkingArea;
         preferred = position ?? area.Location;
@@ -248,7 +293,7 @@ internal sealed class PlayingCard : Form
         }
         CardPalette colors = PaintContent(content);
         using (var g = Graphics.FromImage(content)) DrawCard(g, colors);
-        LyricsFrame.PresentLayer(Handle, ClientSize, 255, PaintCapsule, null, cardLayer);
+        LyricsFrame.PresentLayer(Handle, ClientSize, visibilityAlpha, PaintCapsule, null, cardLayer);
     }
 
     private void PaintCapsule(Graphics g)
@@ -309,17 +354,123 @@ internal sealed class PlayingCard : Form
         UpdateAnimation();
     }
 
-    // Share the fade timer. Only visible, playing cards need idle animation ticks.
+    // The layer alpha is independent of the content crossfade and the glass material.
+    private readonly Stopwatch visibilityClock = new Stopwatch();
+    private byte visibilityAlpha = 255, visibilityFrom, visibilityTarget = 255;
+    private int visibilityDuration;
+    private bool followsLyrics;
+    private Track pauseRequest;
+    private long pauseDeadline;
+    private bool pauseObserved;
+    private int commandId;
+
+    internal bool KeepCardPause(Track current)
+    {
+        if (pauseRequest == null) return false;
+        if (current == null || !Same(pauseRequest, current) || pauseRequest.ArtworkSession != current.ArtworkSession ||
+            (!pauseObserved && Stopwatch.GetTimestamp() > pauseDeadline) || (pauseObserved && current.Playing))
+        {
+            pauseRequest = null;
+            return false;
+        }
+        if (!current.Playing && !current.Paused) { pauseRequest = null; return false; }
+        if (current.Paused) pauseObserved = true;
+        return pauseObserved;
+    }
+
+    internal void SetShown(bool show, bool linked)
+    {
+        if (!show || !linked) pauseRequest = null;
+        followsLyrics = linked;
+        byte target = show ? (byte)255 : (byte)0;
+        if (target == visibilityTarget && (Visible || !show)) return;
+        if (!show)
+        {
+            StopSpectrum();
+            inputEpoch++;
+            CancelInteraction();
+        }
+        visibilityFrom = Visible ? visibilityAlpha : linked ? (byte)0 : (byte)255;
+        visibilityTarget = target;
+        visibilityAlpha = visibilityFrom;
+        visibilityDuration = Math.Max(1, 180 * Math.Abs(target - visibilityFrom) / 255);
+        if (!show && visibilityAlpha == 0) { Hide(); return; }
+        visibilityClock.Restart();
+        UpdateAnimation();
+        Invalidate();
+    }
+
+    private async Task CardCommand(int command)
+    {
+        var song = track;
+        if (!followsLyrics || command != SyncedLyrics.TogglePlayback || song == null || song.ArtworkSession == null)
+        {
+            await source.SendCommand(command);
+            return;
+        }
+        bool pausing = song.Playing;
+        int id = pausing ? ++commandId : commandId;
+        if (pausing)
+        {
+            // PlaybackChanged can precede the async result. Limit attribution to this request.
+            pauseRequest = song;
+            pauseObserved = false;
+            pauseDeadline = Stopwatch.GetTimestamp() + 2 * Stopwatch.Frequency;
+        }
+        bool sent = await source.SendCommand(command, song);
+        if (!sent && id == commandId && pausing) pauseRequest = null;
+    }
+
+    private CardSpectrum spectrum;
+    private readonly float[] bars = new float[5];
+    private object audioSession;
+    private string audioApp;
+
+    internal void StopSpectrum()
+    {
+        if (spectrum == null) return;
+        spectrum.Stop();
+        spectrum = null;
+        audioSession = null;
+        audioApp = null;
+        Array.Clear(bars, 0, bars.Length);
+        if (Visible && !Disposing && !IsDisposed) Invalidate();
+    }
+
+    private void UpdateSpectrum()
+    {
+        if (Disposing || IsDisposed || !Visible || visibilityTarget == 0 || track == null || !track.Playing ||
+            track.ArtworkSession == null || track.Player != SyncedLyrics.SpotifyPlayer || !CardSpectrum.Supported(track.AudioApp))
+        {
+            StopSpectrum();
+            return;
+        }
+        if (spectrum != null && audioSession == track.ArtworkSession && audioApp == track.AudioApp) return;
+        StopSpectrum();
+        audioSession = track.ArtworkSession;
+        audioApp = track.AudioApp;
+        spectrum = new CardSpectrum(worker => {
+            try
+            {
+                BeginInvoke(new Action(delegate {
+                    if (worker != spectrum || IsDisposed) return;
+                    worker.CopyTo(bars);
+                    Invalidate();
+                }));
+            }
+            catch (InvalidOperationException) { } // Card closed during notification.
+        });
+        spectrum.Start(audioApp);
+    }
+
     private void UpdateAnimation()
     {
         if (Disposing || IsDisposed) return;
-        bool playing = track != null && track.Playing;
-        if (!Visible || (outgoing == null && !playing))
+        if (!Visible || (outgoing == null && visibilityAlpha == visibilityTarget))
         {
             transition.Stop();
             return;
         }
-        transition.Interval = outgoing == null ? 125 : 16;
         transition.Start();
     }
 
@@ -332,16 +483,20 @@ internal sealed class PlayingCard : Form
             EndFade();
         }
         base.OnVisibleChanged(e);
+        UpdateSpectrum();
         UpdateAnimation();
     }
 
     private void AdvanceFade(object sender, EventArgs args)
     {
-        if (outgoing != null && clock.ElapsedMilliseconds >= fadeOutMs + fadeInMs)
+        if (visibilityAlpha != visibilityTarget)
         {
-            EndFade();
-            UpdateAnimation();
+            double t = Math.Min(1, visibilityClock.Elapsed.TotalMilliseconds / visibilityDuration);
+            visibilityAlpha = (byte)Math.Round(visibilityFrom + (visibilityTarget - visibilityFrom) * t * t * (3 - 2 * t));
         }
+        if (visibilityAlpha == 0 && visibilityTarget == 0) { Refresh(); Hide(); return; }
+        if (outgoing != null && clock.ElapsedMilliseconds >= fadeOutMs + fadeInMs) EndFade();
+        UpdateAnimation();
         Invalidate();
     }
 
@@ -358,27 +513,27 @@ internal sealed class PlayingCard : Form
     internal void UpdateTrack(Track next, int speed, bool game = false)
     {
         bool changed = !Same(track, next);
-        bool redraw = changed || (next != null && track.Playing != next.Playing);
+        bool sourceChanged = track != null && next != null && track.ArtworkSession != next.ArtworkSession;
+        bool redraw = changed || sourceChanged || (next != null && track.Playing != next.Playing);
         if (gameMode != game || redraw) ClearHover();
         gameMode = game;
-        if (changed && Visible) BeginFade(speed, false);
+        if ((changed || sourceChanged) && Visible) BeginFade(speed, false);
         if (changed || next == null || track.Length != next.Length) SetTimeX(-1);
+        if (changed || sourceChanged) ResetCover(next);
         track = next;
         if (scrubbing != null && !CanSeek(scrubbing)) CancelPreview();
         if (changed)
         {
             generation++;
             library = pressedState = null;
+            retriedAuth = false;
             checkAt = DateTime.UtcNow.AddMilliseconds(400);
-            requested = false;
             pressed = -1;
             status = null;
-            if (cover != null) cover.Dispose();
-            cover = null;
-            palette = CardPalette.Neutral;
         }
         if (!Visible) { Show(); redraw = true; }
         else if (redraw) UpdateAnimation();
+        UpdateSpectrum();
         if (library != null && (!Api.CanSave || library.Version != Api.LibraryVersion))
         {
             library = null;
@@ -387,7 +542,10 @@ internal sealed class PlayingCard : Form
         }
         if (Eligible && !saving && Api.CanSave && DateTime.UtcNow >= checkAt &&
             DateTime.UtcNow >= nextRead && DateTime.UtcNow >= retryAfter) CheckHeart(null);
-        if (track != null && !requested && track.Artwork != null) LoadCover(track.Artwork, generation, speed);
+        if (track != null && track.Artwork != null && cover == null && !loadingCover &&
+            (coverAttempts < 6 || track.ArtworkRevision != lastCoverRevision) &&
+            Stopwatch.GetTimestamp() >= nextCoverRead)
+            LoadCover(track.Artwork, coverVersion, speed);
         progressFraction = track == null || track.Length <= 0 ? 0 :
             Math.Max(0, Math.Min(1, track.PositionAt(DateTimeOffset.UtcNow) / track.Length));
         int value = (int)(progressFraction * (Width - Height));
@@ -398,7 +556,7 @@ internal sealed class PlayingCard : Form
     {
         internal readonly ColorBlend Surface;
         internal readonly Color Ink, Secondary, Accent, Tint;
-        internal static readonly CardPalette Neutral = new CardPalette(Color.FromArgb(133, 144, 164), false, true);
+        internal static readonly CardPalette Neutral = new CardPalette(Color.FromArgb(54, 54, 54), 48);
 
         private static Color Mix(Color a, Color b, double t)
         {
@@ -406,18 +564,24 @@ internal sealed class PlayingCard : Form
                 (int)(a.B + (b.B - a.B) * t));
         }
 
-        private CardPalette(Color hue, bool light, bool neutral = false)
+        private CardPalette(Color hue, double brightness)
         {
+            bool light = brightness >= 155;
+            int tone = (int)(light ? 223 + (brightness - 155) * 0.26 : 14 + brightness * 0.12);
+            Color baseTone = Color.FromArgb(tone, tone, tone);
+            // Limit only the luminance extremes. Mixing with neutral grey preserves hue.
+            double luma = 0.21 * hue.R + 0.72 * hue.G + 0.07 * hue.B;
+            if (!light && luma > 99) hue = Mix(Color.Black, hue, 99 / luma);
+            if (light && luma < 159) hue = Mix(Color.White, hue, 96 / (255 - luma));
             Tint = hue;
-            Color baseTone = light ? Color.FromArgb(244, 246, 249) : Color.FromArgb(31, 29, 29);
-            double strength = neutral ? 0.22 : light ? 0.36 : 0.47;
+            double strength = light ? 0.62 : 0.56;
             Color left = Mix(baseTone, hue, strength);
             Color middle = Mix(baseTone, hue, strength * 0.74);
             Color right = Mix(baseTone, hue, strength * 0.48);
             Surface = new ColorBlend { Positions = new[] { 0f, 0.46f, 1f }, Colors = new[] {
                 left, middle, right } };
-            Ink = light ? Color.FromArgb(19, 26, 36) : Color.White;
-            Secondary = Mix(Ink, middle, light ? 0.13 : 0.09);
+            Ink = light ? Color.FromArgb(14, 14, 14) : Color.White;
+            Secondary = Mix(Ink, middle, light ? 0.09 : 0.06);
             Accent = Mix(hue, light ? Color.Black : Color.White, light ? 0.68 : 0.84);
         }
 
@@ -425,7 +589,7 @@ internal sealed class PlayingCard : Form
         {
             // Whites and shadows inform surface brightness, but never dilute the winning hue.
             var bins = new int[24, 4];
-            int count = 0;
+            int count = 0, colorful = 0;
             double brightness = 0;
             for (int y = 0; y < 16; y++)
                 for (int x = 0; x < 16; x++)
@@ -436,7 +600,8 @@ internal sealed class PlayingCard : Form
                     brightness += luma;
                     count++;
                     int high = Math.Max(c.R, Math.Max(c.G, c.B)), low = Math.Min(c.R, Math.Min(c.G, c.B));
-                    if (luma < 22 || luma > 235 || high - low < 24) continue;
+                    if (high - low < 16) continue;
+                    colorful++;
                     int bin = (int)((c.GetHue() + 7.5) / 15) % 24;
                     int weight = (int)((high - low) * (0.5 + luma / 255));
                     bins[bin, 0] += weight;
@@ -447,32 +612,64 @@ internal sealed class PlayingCard : Form
             int best = 0;
             for (int i = 1; i < 24; i++)
                 if (bins[i, 0] > bins[best, 0]) best = i;
-            if (bins[best, 0] < 128) return Neutral;
-            bool light = brightness / count >= 155;
-            int r = bins[best, 1], g = bins[best, 2], b = bins[best, 3];
-            int floor = Math.Min(r, Math.Min(g, b));
-            double scale = 230.0 / (Math.Max(r, Math.Max(g, b)) - floor);
-            // Limit green/yellow brightness on dark cards so secondary text stays readable.
-            if (!light) scale = Math.Min(scale, 129 / (0.21 * r + 0.72 * g + 0.07 * b - floor));
-            return new CardPalette(Color.FromArgb((int)((r - floor) * scale), (int)((g - floor) * scale),
-                (int)((b - floor) * scale)), light);
+            if (count == 0) return Neutral;
+            brightness /= count;
+            int total = bins[best, 0];
+            if (colorful * 20 < count || total == 0)
+            {
+                int grey = (int)(brightness < 155 ? 22 + brightness * 0.32 : brightness);
+                return new CardPalette(Color.FromArgb(grey, grey, grey), brightness);
+            }
+            return new CardPalette(Color.FromArgb(bins[best, 1] / total, bins[best, 2] / total,
+                bins[best, 3] / total), brightness);
         }
+    }
+
+    // Keep one decoded cover for a quick return or a momentary metadata gap.
+    // Swap ownership rather than sharing bitmaps between the cache and the renderer.
+    private void ResetCover(Track next)
+    {
+        coverVersion++;
+        loadingCover = false;
+        coverAttempts = 0;
+        nextCoverRead = 0;
+        bool reuse = cachedCover != null && next != null && cachedSong.ArtworkSession == next.ArtworkSession &&
+            Same(cachedSong, next) && cachedSong.Length == next.Length && next.Length > 0;
+        Bitmap previous = cover;
+        var previousColors = palette;
+        cover = reuse ? cachedCover : null;
+        palette = reuse ? cachedPalette : CardPalette.Neutral;
+        if (reuse) { cachedCover = null; cachedSong = null; }
+        if (previous == null) return;
+        if (cachedCover != null) cachedCover.Dispose();
+        cachedCover = previous;
+        cachedSong = track;
+        cachedPalette = previousColors;
     }
 
     private async void LoadCover(Func<Bitmap> read, int version, int speed)
     {
-        requested = true;
-        Bitmap image;
-        try { image = await Task.Run(read).ConfigureAwait(false); }
-        catch (Exception) { return; }
-        if (image == null) return;
+        loadingCover = true;
+        lastCoverRevision = track.ArtworkRevision;
+        coverAttempts = Math.Min(6, coverAttempts + 1);
+        Bitmap image = null;
+        try { image = await Task.Run(() => version == coverVersion ? read() : null).ConfigureAwait(false); }
+        catch (Exception) { } // SMTC may expose a thumbnail before its stream is ready.
         // A WinForms timer must be started on the card's message loop, even if the
         // caller had no WinForms synchronization context. Keep ownership until accepted.
         try
         {
             Invoke(new Action(delegate
             {
-                if (Disposing || IsDisposed || version != generation) return;
+                if (Disposing || IsDisposed || version != coverVersion) return;
+                loadingCover = false;
+                if (image == null)
+                {
+                    // Existing UI refreshes pick up the latest thumbnail. No retry timer.
+                    // After six attempts, only a fresh SMTC metadata notification can retry.
+                    nextCoverRead = Stopwatch.GetTimestamp() + (Stopwatch.Frequency << (coverAttempts - 1)) / 4;
+                    return;
+                }
                 ApplyCover(image, speed);
                 image = null;
             }));
@@ -618,7 +815,24 @@ internal sealed class PlayingCard : Form
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (passThrough || e.Button != MouseButtons.Left) return;
+        if (visibilityTarget == 0 || passThrough) return;
+        if (e.Button == MouseButtons.Middle)
+        {
+            bool enter = !adjusting;
+            CancelInteraction();
+            adjusting = enter;
+            if (enter) Cursor = Cursors.SizeAll;
+            return;
+        }
+        if (e.Button != MouseButtons.Left) return;
+        if (adjusting)
+        {
+            grab = e.Location;
+            dragStart = Location;
+            dragging = true;
+            Capture = true;
+            return;
+        }
         if (OnBar(e.Location))
         {
             ClearHover();
@@ -630,11 +844,10 @@ internal sealed class PlayingCard : Form
             return;
         }
         SetTimeX(-1);
-        grab = e.Location;
         pressed = Part(e.X);
+        if (pressed == 0) { pressed = -1; Capture = false; return; }
         pressedState = library;
         if (pressed == 4 && saving) pressed = -1;
-        dragging = pressed == 0;
         Capture = true;
     }
 
@@ -642,7 +855,8 @@ internal sealed class PlayingCard : Form
     {
         if (!Capture)
         {
-            dragging = false;
+            pressed = -1;
+            if (dragging) { dragging = false; Location = dragStart; }
             if (scrubbing != null) { scrubbing = null; SetTimeX(-1); }
         }
         base.OnMouseCaptureChanged(e);
@@ -650,7 +864,7 @@ internal sealed class PlayingCard : Form
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        if (passThrough) return;
+        if (visibilityTarget == 0 || passThrough) return;
         if (scrubbing != null) { Preview(e.X); return; }
         if (dragging)
         {
@@ -660,6 +874,7 @@ internal sealed class PlayingCard : Form
             Location = Overlay.ClampLocation(new Point(p.X - grab.X, p.Y - grab.Y), Size, area);
             return;
         }
+        if (adjusting) return;
         if (!ClientRectangle.Contains(e.Location)) { ClearHover(); SetTimeX(-1); return; }
         if (OnBar(e.Location))
         {
@@ -677,7 +892,7 @@ internal sealed class PlayingCard : Form
         if (part == hover) return;
         hover = part;
         Invalidate();
-        Cursor = part == 0 ? Cursors.SizeAll : Cursors.Hand;
+        Cursor = part == 0 ? Cursors.Default : Cursors.Hand;
         string hint = part == 0 ? TrackHint() : null;
         if (part == 4 && track != null)
         {
@@ -689,7 +904,7 @@ internal sealed class PlayingCard : Form
 
     protected override async void OnMouseUp(MouseEventArgs e)
     {
-        if (passThrough || e.Button != MouseButtons.Left) return;
+        if (visibilityTarget == 0 || passThrough || e.Button != MouseButtons.Left) return;
         if (scrubbing != null)
         {
             var song = scrubbing;
@@ -702,19 +917,28 @@ internal sealed class PlayingCard : Form
             finally { seekPending = false; }
             return;
         }
+        bool commit = dragging && adjusting && Location != dragStart;
+        dragging = false;
+        int button = pressed;
+        pressed = -1;
         Capture = false;
-        if (pressed == 0) { placed = true; preferred = Location; moved(Location); return; }
-        if (OnBar(e.Location) || pressed != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
-        if (pressed >= 1 && pressed <= Commands.Length)
+        if (adjusting)
         {
-            await source.SendCommand(Commands[pressed - 1]);
+            if (commit) { placed = true; preferred = Location; moved(Location); }
             return;
         }
-        if (pressed != 4 || !Eligible || saving || pressedState != library) return;
+        if (OnBar(e.Location) || button != Part(e.X) || !ClientRectangle.Contains(e.Location) || track == null || !Same(track, source.CardTrack)) return;
+        if (button >= 1 && button <= Commands.Length)
+        {
+            await CardCommand(Commands[button - 1]);
+            return;
+        }
+        if (button != 4 || !Eligible || saving || pressedState != library) return;
         if (!Api.CanSave)
         {
+            int clickedGeneration = generation;
             SettingsWindow.AuthorizeSpotify(this, true);
-            if (IsDisposed) return;
+            if (IsDisposed || clickedGeneration != generation) return;
             if (!Api.CanSave) { status = "尚未授權"; Invalidate(); return; }
             // Authorization never doubles as a request to change the library.
             checkAt = DateTime.UtcNow;
@@ -745,6 +969,7 @@ internal sealed class PlayingCard : Form
             var result = await Api.CheckLibrary(song, current, clicked);
             if (generation != version || auth != Api.LibraryVersion) return;
             library = current() ? result : null;
+            if (library != null) retriedAuth = false;
             if (library == null) status = "未確認收藏，按愛心重查";
         }
         catch (Exception ex)
@@ -753,8 +978,12 @@ internal sealed class PlayingCard : Form
             using (var response = web == null ? null : web.Response as System.Net.HttpWebResponse)
             {
                 if (auth != Api.LibraryVersion) return;
-                if (response != null && ((int)response.StatusCode == 401 || (int)response.StatusCode == 403))
-                    Api.ForgetLibrary();
+                // Retry only a state read, never the click that triggered the 401.
+                if (response != null && (int)response.StatusCode == 401 && generation == version && !retriedAuth)
+                {
+                    retriedAuth = true;
+                    checkAt = nextRead;
+                }
                 if (response != null && (int)response.StatusCode == 429)
                 {
                     int seconds;
@@ -782,7 +1011,18 @@ internal sealed class PlayingCard : Form
         g.FillRectangle(brush, center + 6 * direction - 1, 31, 2, 14);
     }
 
-    private const int SurfaceAlpha = 202;
+    private byte surfaceAlpha = 202;
+    private bool useGradient = true;
+
+    internal void SetSurface(bool gradient, int transparency)
+    {
+        byte alpha = (byte)(255 - 255 * transparency / 100);
+        if (useGradient == gradient && surfaceAlpha == alpha) return;
+        useGradient = gradient;
+        surfaceAlpha = alpha;
+        glassPalette = null;
+        Invalidate();
+    }
     private Bitmap glass;
     private CardPalette glassPalette;
 
@@ -819,12 +1059,19 @@ internal sealed class PlayingCard : Form
                 Color.FromArgb(52, Color.White), Color.FromArgb(5, Color.White), LinearGradientMode.Vertical))
             using (var pen = new Pen(sheen, 1f))
             {
-                gradient.InterpolationColors = palette.Surface;
-                g.FillRectangle(gradient, ClientRectangle);
+                if (useGradient)
+                {
+                    gradient.InterpolationColors = palette.Surface;
+                    g.FillRectangle(gradient, ClientRectangle);
+                }
+                else g.Clear(palette.Surface.Colors[1]);
                 g.ScaleTransform(Width / 440f, Height / 76f);
-                Glow(g, new Rectangle(-90, -65, 324, 165), Color.FromArgb(42, palette.Tint));
-                Glow(g, new Rectangle(125, 15, 295, 140), Color.FromArgb(25, palette.Accent));
-                Glow(g, new Rectangle(208, -40, 310, 80), Color.FromArgb(36, Color.White));
+                if (useGradient)
+                {
+                    Glow(g, new Rectangle(-90, -65, 324, 165), Color.FromArgb(42, palette.Tint));
+                    Glow(g, new Rectangle(125, 15, 295, 140), Color.FromArgb(25, palette.Accent));
+                    Glow(g, new Rectangle(208, -40, 310, 80), Color.FromArgb(36, Color.White));
+                }
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
                 rim.AddArc(1, 1, 74, 74, 90, 180);
@@ -832,7 +1079,7 @@ internal sealed class PlayingCard : Form
                 rim.CloseFigure();
                 g.DrawPath(pen, rim);
             }
-            opacity.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = SurfaceAlpha / 255f });
+            opacity.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = surfaceAlpha / 255f });
             target.CompositingMode = CompositingMode.SourceCopy;
             target.DrawImage(plane, ClientRectangle, 0, 0, Width, Height, GraphicsUnit.Pixel, opacity);
         }
@@ -847,7 +1094,7 @@ internal sealed class PlayingCard : Form
         using (var g = Graphics.FromImage(frame))
         {
             g.CompositingMode = CompositingMode.SourceCopy;
-            if (leaving) g.Clear(Color.FromArgb(SurfaceAlpha, BackColor));
+            if (leaving) g.Clear(Color.FromArgb(surfaceAlpha, BackColor));
             else DrawContent(g);
         }
         if (outgoing == null) return palette;
@@ -883,10 +1130,10 @@ internal sealed class PlayingCard : Form
             if (before != null)
                 old = before.LockBits(ClientRectangle, System.Drawing.Imaging.ImageLockMode.ReadOnly, before.PixelFormat);
             byte* neutral = stackalloc byte[4];
-            neutral[0] = (byte)((BackColor.B * SurfaceAlpha + 127) / 255);
-            neutral[1] = (byte)((BackColor.G * SurfaceAlpha + 127) / 255);
-            neutral[2] = (byte)((BackColor.R * SurfaceAlpha + 127) / 255);
-            neutral[3] = SurfaceAlpha;
+            neutral[0] = (byte)((BackColor.B * surfaceAlpha + 127) / 255);
+            neutral[1] = (byte)((BackColor.G * surfaceAlpha + 127) / 255);
+            neutral[2] = (byte)((BackColor.R * surfaceAlpha + 127) / 255);
+            neutral[3] = surfaceAlpha;
             for (int y = 0; y < bits.Height; y++)
             {
                 byte* dst = (byte*)bits.Scan0 + y * bits.Stride;
@@ -948,7 +1195,6 @@ internal sealed class PlayingCard : Form
         // Use the gap between the label and previous-track glyph without changing hit testing.
         if (track != null && track.Playing)
         {
-            double phase = (Environment.TickCount & 0x7fffffff) / 165.0;
             using (var pen = new Pen(colors.Accent, 2.4f))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round;
@@ -956,7 +1202,7 @@ internal sealed class PlayingCard : Form
                 for (int i = -2; i <= 2; i++)
                 {
                     float x = middle + i * 4.2f;
-                    float half = (float)(4.5 + 2.8 * Math.Sin(phase + i * 1.6));
+                    float half = 1.5f + 6.5f * bars[i + 2];
                     g.DrawLine(pen, x, 38 - half, x, 38 + half);
                 }
             }
@@ -1018,12 +1264,15 @@ internal sealed class PlayingCard : Form
         if (disposing && !IsDisposed)
         {
             generation++;
+            coverVersion++;
+            StopSpectrum();
             EndFade();
             transition.Dispose();
             cardLayer.Dispose();
             if (glass != null) glass.Dispose();
             if (content != null) content.Dispose();
             tip.Dispose();
+            if (cachedCover != null) cachedCover.Dispose();
             if (cover != null) cover.Dispose();
         }
         base.Dispose(disposing);

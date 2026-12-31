@@ -53,18 +53,188 @@ internal sealed partial class SyncedLyrics
         }
 
         private const string LibraryScopes = "user-read-currently-playing user-library-read user-library-modify";
-        private static string libraryToken;
-        private static DateTime libraryExpires;
-        internal static bool CanSave { get { return libraryToken != null && DateTime.UtcNow < libraryExpires; } }
+        private const string LibraryKey = UpdateWorker.SettingsKey + @"\SpotifyLibrary";
+        private static readonly object LibraryGate = new object();
+        private static readonly SemaphoreSlim RefreshGate = new SemaphoreSlim(1, 1);
+        private static string libraryToken, libraryRefresh, libraryClient;
+        private static DateTime libraryExpires, libraryRetry;
         private static volatile int libraryVersion;
+        private static int consent;
         internal static int LibraryVersion { get { return libraryVersion; } }
-        internal static void ForgetLibrary() { libraryToken = null; libraryVersion++; }
+        internal static string LibraryClient { get { lock (LibraryGate) { LoadLibrary(); return libraryClient; } } }
+        internal static bool CanSave
+        {
+            get
+            {
+                lock (LibraryGate)
+                {
+                    LoadLibrary();
+                    return !string.IsNullOrEmpty(libraryRefresh) || (libraryToken != null && DateTime.UtcNow < libraryExpires);
+                }
+            }
+        }
+
+        private static void LoadLibrary()
+        {
+            if (libraryClient != null) return;
+            libraryClient = "";
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(LibraryKey))
+                {
+                    var bytes = key == null ? null : key.GetValue("Grant") as byte[];
+                    if (bytes == null) return;
+                    var fields = Encoding.UTF8.GetString(ProtectedData.Unprotect(bytes, null,
+                        DataProtectionScope.CurrentUser)).Split('\n');
+                    if (fields.Length != 3 || !Regex.IsMatch(fields[0], @"\A[a-fA-F0-9]{32}\z")) return;
+                    libraryClient = fields[0];
+                    if (fields[1] == LibraryScopes) libraryRefresh = fields[2];
+                }
+            }
+            catch (Exception) { } // Unreadable grants are never sent to Spotify.
+        }
+
+        private static void StoreLibrary(string client, string refresh)
+        {
+            var data = Encoding.UTF8.GetBytes(client + "\n" + LibraryScopes + "\n" + refresh);
+            var encrypted = ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser);
+            using (var key = Registry.CurrentUser.CreateSubKey(LibraryKey)) key.SetValue("Grant", encrypted);
+        }
+
+        internal static void ForgetLibrary()
+        {
+            lock (LibraryGate)
+            {
+                if (libraryClient != "")
+                    using (var key = Registry.CurrentUser.OpenSubKey(LibraryKey, true))
+                        if (key != null) key.DeleteValue("Grant", false);
+                ClearLibrary("");
+            }
+        }
+
+        private static void ClearLibrary(string client)
+        {
+            libraryClient = client;
+            libraryRefresh = libraryToken = null;
+            libraryRetry = DateTime.MinValue;
+            consent++;
+            libraryVersion++;
+        }
+
+        private static void RevokeLibrary()
+        {
+            ClearLibrary(libraryClient);
+            StoreLibrary(libraryClient, "");
+        }
+
+        private static bool HasScopes(string scopes)
+        {
+            return LibraryScopes.Split(' ').All(scopes.Split(' ').Contains);
+        }
+
+        internal static void AcceptLibraryToken(object result, string client = null, int? attempt = null)
+        {
+            lock (LibraryGate)
+            {
+                if (attempt.HasValue && consent != attempt.Value) throw new OperationCanceledException();
+                if (client == null) ClearLibrary(""); // Isolated, in-memory grants have no persisted identity.
+                if (!HasScopes(Str(result, "scope"))) throw new InvalidDataException();
+                string refresh = Str(result, "refresh_token");
+                if (client != null && (!Regex.IsMatch(client, @"\A[a-fA-F0-9]{32}\z") || string.IsNullOrWhiteSpace(refresh) || refresh.Contains("\n")))
+                    throw new InvalidDataException();
+                DateTime expiration = Expiration(result);
+                if (client != null) StoreLibrary(client, refresh);
+                if (client != null) ClearLibrary(client);
+                libraryRefresh = client == null ? null : refresh;
+                libraryToken = Str(result, "access_token");
+                libraryExpires = expiration;
+            }
+        }
+
+        private static DateTime Expiration(object result)
+        {
+            int seconds;
+            if (string.IsNullOrWhiteSpace(Str(result, "access_token")) ||
+                !int.TryParse(Str(result, "expires_in"), out seconds) || seconds <= 30) throw new InvalidDataException();
+            return DateTime.UtcNow.AddSeconds(Math.Min(seconds, 3600) - 30);
+        }
+
+        private static object RefreshGrant(string form)
+        {
+            try { return RequestJson("https://accounts.spotify.com/api/token", form, null); }
+            catch (WebException ex)
+            {
+                using (var response = ex.Response as HttpWebResponse)
+                {
+                    if (response == null) throw;
+                    if ((int)response.StatusCode == 429)
+                        return new System.Collections.Generic.Dictionary<string, object> { { "retry", response.Headers["Retry-After"] ?? "30" } };
+                    if ((int)response.StatusCode != 400 && (int)response.StatusCode != 401) throw new IOException();
+                    using (var reader = new StreamReader(response.GetResponseStream()))
+                    {
+                        char[] text = new char[8192];
+                        int n = reader.ReadBlock(text, 0, text.Length);
+                        if (n == text.Length) throw new InvalidDataException();
+                        return new JavaScriptSerializer().DeserializeObject(new string(text, 0, n));
+                    }
+                }
+            }
+        }
+
+        private static async Task<string> LibraryBearer(int version, Func<string, object> exchange)
+        {
+            await RefreshGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                string client, refresh;
+                lock (LibraryGate)
+                {
+                    if (version != libraryVersion || DateTime.UtcNow < libraryRetry) return null;
+                    if (libraryToken != null && DateTime.UtcNow < libraryExpires) return libraryToken;
+                    client = libraryClient;
+                    refresh = libraryRefresh;
+                    if (string.IsNullOrEmpty(refresh)) return null;
+                    libraryRetry = DateTime.UtcNow.AddSeconds(30);
+                }
+                string form = "grant_type=refresh_token&client_id=" + client + "&refresh_token=" + Uri.EscapeDataString(refresh);
+                object result = await Task.Run(() => exchange(form)).ConfigureAwait(false);
+                lock (LibraryGate)
+                {
+                    if (version != libraryVersion) return null;
+                    int delay;
+                    if (int.TryParse(Str(result, "retry"), out delay))
+                    {
+                        libraryRetry = DateTime.UtcNow.AddSeconds(Math.Max(2, delay));
+                        return null;
+                    }
+                    if (Str(result, "error") == "invalid_grant" || Str(result, "error") == "invalid_scope" ||
+                        (Field(result, "scope") != null && !HasScopes(Str(result, "scope"))))
+                    {
+                        RevokeLibrary();
+                        return null;
+                    }
+                    DateTime expiration = Expiration(result);
+                    string next = Str(result, "refresh_token");
+                    if (!string.IsNullOrWhiteSpace(next) && next != refresh)
+                    {
+                        if (next.Contains("\n")) throw new InvalidDataException();
+                        libraryRefresh = next;
+                        StoreLibrary(client, next);
+                    }
+                    libraryExpires = expiration;
+                    libraryRetry = DateTime.MinValue;
+                    return libraryToken = Str(result, "access_token");
+                }
+            }
+            finally { RefreshGate.Release(); }
+        }
 
         internal static async Task Connect(string id, CancellationToken token, bool library = false)
         {
-            if (!Regex.IsMatch(id, "^[a-fA-F0-9]{32}$")) throw new ArgumentException();
+            if (!Regex.IsMatch(id, @"\A[a-fA-F0-9]{32}\z")) throw new ArgumentException();
             int version;
-            lock (Gate) version = library ? generation : ++generation;
+            if (library) { lock (LibraryGate) version = ++consent; }
+            else { lock (Gate) version = ++generation; }
             string state = RandomValue(), verifier = RandomValue(), challenge;
             using (var hash = SHA256.Create()) challenge = Base64(hash.ComputeHash(Encoding.ASCII.GetBytes(verifier)));
             var server = new TcpListener(IPAddress.Loopback, 43819);
@@ -109,7 +279,7 @@ internal sealed partial class SyncedLyrics
                                 var replyToken = await Task.Run(() => RequestJson("https://accounts.spotify.com/api/token",
                                     form + "&client_id=" + id, null), token);
                                 token.ThrowIfCancellationRequested();
-                                AcceptLibraryToken(replyToken);
+                                AcceptLibraryToken(replyToken, id, version);
                             }
                             else await Task.Run(() => Exchange(id, form, version, true), token);
                             return;
@@ -119,17 +289,6 @@ internal sealed partial class SyncedLyrics
                 }
             }
             finally { server.Stop(); }
-        }
-
-        internal static void AcceptLibraryToken(object result)
-        {
-            ForgetLibrary();
-            var scopes = Str(result, "scope").Split(' ');
-            int seconds;
-            if (!LibraryScopes.Split(' ').All(scopes.Contains) || string.IsNullOrWhiteSpace(Str(result, "access_token")) ||
-                !int.TryParse(Str(result, "expires_in"), out seconds) || seconds <= 30) throw new InvalidDataException();
-            libraryExpires = DateTime.UtcNow.AddSeconds(Math.Min(seconds, 3600) - 30);
-            libraryToken = Str(result, "access_token");
         }
 
         internal sealed class LibraryState
@@ -149,14 +308,37 @@ internal sealed partial class SyncedLyrics
         // Only an explicit click can supply a previously confirmed state. Re-read it
         // before writing so a change on another device never reverses the user's intent.
         internal static async Task<LibraryState> CheckLibrary(Track track, Func<bool> current,
-            LibraryState clicked, Func<string, string, string, object> request = null)
+            LibraryState clicked, Func<string, string, string, object> request = null,
+            Func<string, object> exchange = null)
         {
             int version = libraryVersion;
-            string auth = libraryToken;
-            Func<bool> valid = () => version == libraryVersion && CanSave && current();
-            if (!valid() || track == null || track.Player != SpotifyPlayer || track.Length <= 0 ||
+            if (!CanSave || !current() || track == null || track.Player != SpotifyPlayer || track.Length <= 0 ||
                 (clicked != null && clicked.Version != version)) return null;
-            if (request == null) request = (url, bearer, method) => RequestJson(url, null, bearer, method);
+            string auth = await LibraryBearer(version, exchange ?? RefreshGrant);
+            Func<bool> valid = () =>
+            {
+                lock (LibraryGate) return version == libraryVersion && auth != null && auth == libraryToken &&
+                    DateTime.UtcNow < libraryExpires && current();
+            };
+            if (!valid()) return null;
+            if (request == null) request = (url, bearer, method) =>
+            {
+                try { return RequestJson(url, null, bearer, method); }
+                catch (WebException ex)
+                {
+                    var failure = ex.Response as HttpWebResponse;
+                    lock (LibraryGate)
+                    {
+                        if (version == libraryVersion && bearer == libraryToken && failure != null)
+                        {
+                            if ((int)failure.StatusCode == 401) libraryToken = null;
+                            if ((int)failure.StatusCode == 403 &&
+                                (failure.Headers["WWW-Authenticate"] ?? "").Contains("insufficient_scope")) RevokeLibrary();
+                        }
+                    }
+                    throw;
+                }
+            };
             const string api = "https://api.spotify.com/v1/me/";
             var response = await Task.Run(() => request(api + "player/currently-playing", auth, "GET"));
             var item = Field(response, "item");
