@@ -501,6 +501,9 @@ internal sealed class PlayingCard : Form
         Invalidate();
     }
 
+    // Reserve the same lane throughout fades so neither title can overlap the wave.
+    private const int InfoRight = 240, ControlsLeft = 276;
+
     private string TrackHint()
     {
         if (track == null) return null;
@@ -510,8 +513,8 @@ internal sealed class PlayingCard : Form
         using (var artist = new Font("Microsoft JhengHei UI", 13 * s, FontStyle.Regular, GraphicsUnit.Pixel))
         {
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            if (status == null && g.MeasureString(track.Title, title).Width <= 193 * s &&
-                g.MeasureString(track.Artist, artist).Width <= 192 * s) return null;
+            if (status == null && g.MeasureString(track.Title, title).Width <= (InfoRight - 80) * s &&
+                g.MeasureString(track.Artist, artist).Width <= (InfoRight - 81) * s) return null;
             return track.Title + " — " + track.Artist;
         }
     }
@@ -520,7 +523,7 @@ internal sealed class PlayingCard : Form
     private int Part(int x)
     {
         int logical = x * 440 / Width;
-        return logical < 276 ? 0 : logical < 312 ? 1 : logical < 348 ? 2 : logical < 384 ? 3 : 4;
+        return logical < ControlsLeft ? 0 : logical < 312 ? 1 : logical < 348 ? 2 : logical < 384 ? 3 : 4;
     }
 
     private Track scrubbing;
@@ -925,8 +928,8 @@ internal sealed class PlayingCard : Form
             using (var brush = new LinearGradientBrush(art, Color.Teal, Color.MidnightBlue, 45f)) g.FillEllipse(brush, art);
             Label(g, "♪", 0, 0, 76, 76, 28, Color.White, true);
         }
-        Label(g, track == null ? "等待播放" : track.Title, 80, 12, 193, 27, 16, palette.Ink, false);
-        Label(g, status ?? (track == null ? "拖曳移動小卡" : track.Artist), 81, 39, 192, 23, 13,
+        Label(g, track == null ? "等待播放" : track.Title, 80, 12, InfoRight - 80, 27, 16, palette.Ink, false);
+        Label(g, status ?? (track == null ? "拖曳移動小卡" : track.Artist), 81, 39, InfoRight - 81, 23, 13,
             status == null ? palette.Secondary : palette.Accent, false);
 
     }
@@ -949,10 +952,12 @@ internal sealed class PlayingCard : Form
             using (var pen = new Pen(colors.Accent, 2.4f))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round;
-                for (int i = 0; i < 3; i++)
+                const float middle = (InfoRight + ControlsLeft) / 2f;
+                for (int i = -2; i <= 2; i++)
                 {
-                    float half = (float)(4 + 2.5 * Math.Sin(phase + i * 2.1));
-                    g.DrawLine(pen, 274.5f + i * 3.7f, 38 - half, 274.5f + i * 3.7f, 38 + half);
+                    float x = middle + i * 4.2f;
+                    float half = (float)(4.5 + 2.8 * Math.Sin(phase + i * 1.6));
+                    g.DrawLine(pen, x, 38 - half, x, 38 + half);
                 }
             }
         }
