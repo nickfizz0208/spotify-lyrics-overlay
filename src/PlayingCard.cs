@@ -111,7 +111,11 @@ internal sealed partial class Overlay
         {
             // A skip can briefly lack metadata. Keep the existing frame until the
             // media clock settles, but never override an explicit hide or pause.
-            if (Visible && current == null && syncedLyrics.CardTrackPending) return;
+            if (Visible && current == null && syncedLyrics.CardTrackPending)
+            {
+                if (playingCard != null) playingCard.StopSpectrum();
+                return;
+            }
             if (!Visible || current == null || !current.Playing)
             {
                 if (playingCard != null && !playingCard.IsDisposed && playingCard.Visible) playingCard.Hide();
@@ -315,17 +319,56 @@ internal sealed class PlayingCard : Form
         UpdateAnimation();
     }
 
-    // Share the fade timer. Only visible, playing cards need idle animation ticks.
+    private CardSpectrum spectrum;
+    private readonly float[] bars = new float[5];
+    private object audioSession;
+    private string audioApp;
+
+    internal void StopSpectrum()
+    {
+        if (spectrum == null) return;
+        spectrum.Stop();
+        spectrum = null;
+        audioSession = null;
+        audioApp = null;
+        Array.Clear(bars, 0, bars.Length);
+        if (Visible && !Disposing && !IsDisposed) Invalidate();
+    }
+
+    private void UpdateSpectrum()
+    {
+        if (Disposing || IsDisposed || !Visible || track == null || !track.Playing ||
+            track.ArtworkSession == null || track.Player != SyncedLyrics.SpotifyPlayer || !CardSpectrum.Supported(track.AudioApp))
+        {
+            StopSpectrum();
+            return;
+        }
+        if (spectrum != null && audioSession == track.ArtworkSession && audioApp == track.AudioApp) return;
+        StopSpectrum();
+        audioSession = track.ArtworkSession;
+        audioApp = track.AudioApp;
+        spectrum = new CardSpectrum(worker => {
+            try
+            {
+                BeginInvoke(new Action(delegate {
+                    if (worker != spectrum || IsDisposed) return;
+                    worker.CopyTo(bars);
+                    Invalidate();
+                }));
+            }
+            catch (InvalidOperationException) { } // Card closed during notification.
+        });
+        spectrum.Start(audioApp);
+    }
+
     private void UpdateAnimation()
     {
         if (Disposing || IsDisposed) return;
-        bool playing = track != null && track.Playing;
-        if (!Visible || (outgoing == null && !playing))
+        if (!Visible || outgoing == null)
         {
             transition.Stop();
             return;
         }
-        transition.Interval = outgoing == null ? 125 : 16;
         transition.Start();
     }
 
@@ -338,6 +381,7 @@ internal sealed class PlayingCard : Form
             EndFade();
         }
         base.OnVisibleChanged(e);
+        UpdateSpectrum();
         UpdateAnimation();
     }
 
@@ -383,6 +427,7 @@ internal sealed class PlayingCard : Form
         }
         if (!Visible) { Show(); redraw = true; }
         else if (redraw) UpdateAnimation();
+        UpdateSpectrum();
         if (library != null && (!Api.CanSave || library.Version != Api.LibraryVersion))
         {
             library = null;
@@ -986,7 +1031,6 @@ internal sealed class PlayingCard : Form
         // Use the gap between the label and previous-track glyph without changing hit testing.
         if (track != null && track.Playing)
         {
-            double phase = (Environment.TickCount & 0x7fffffff) / 165.0;
             using (var pen = new Pen(colors.Accent, 2.4f))
             {
                 pen.StartCap = pen.EndCap = LineCap.Round;
@@ -994,7 +1038,7 @@ internal sealed class PlayingCard : Form
                 for (int i = -2; i <= 2; i++)
                 {
                     float x = middle + i * 4.2f;
-                    float half = (float)(4.5 + 2.8 * Math.Sin(phase + i * 1.6));
+                    float half = 1.5f + 6.5f * bars[i + 2];
                     g.DrawLine(pen, x, 38 - half, x, 38 + half);
                 }
             }
@@ -1057,6 +1101,7 @@ internal sealed class PlayingCard : Form
         {
             generation++;
             coverVersion++;
+            StopSpectrum();
             EndFade();
             transition.Dispose();
             cardLayer.Dispose();

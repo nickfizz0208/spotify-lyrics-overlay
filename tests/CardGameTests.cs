@@ -165,6 +165,71 @@ internal static class CardGameTests
         }
     }
 
+    static void Spectrum(SyncedLyrics source)
+    {
+        int[] tones = { 90, 300, 1000, 3200, 9600 };
+        for (int band = 0; band < tones.Length; band++)
+        {
+            var bands = new CardSpectrum.Bands();
+            for (int n = 0; n < 1600; n++)
+            {
+                short sample = (short)(6000 * Math.Sin(n * 2 * Math.PI * tones[band] / 48000));
+                bands.Sample(sample, (short)-sample);
+            }
+            bands.Step(1.0 / 30);
+            float peak = bands.Level[band];
+            for (int i = 0; i < 5; i++) if (i != band && bands.Level[i] >= peak) throw new Exception("wrong band");
+            bands.Step(1.0 / 30);
+            Check(peak > 0.25 && peak < 0.8 && bands.Level[band] < peak && bands.Level[band] > peak / 2,
+                "dominant band and release " + tones[band]);
+            for (int i = 0; i < 40; i++) bands.Step(1.0 / 30);
+            Check(!bands.Step(1.0 / 30) && bands.Level[band] == 0, "silent idle " + tones[band]);
+        }
+        var noise = new CardSpectrum.Bands();
+        for (int i = 0; i < 1600; i++) noise.Sample(5, -5);
+        Check(!noise.Step(1.0 / 30), "noise gate");
+        Check(!CardSpectrum.Supported("SpotifyHelper") && !CardSpectrum.Supported("chrome.exe"), "no partial app matches");
+        using (var card = new PlayingCard(source, null, delegate { }))
+        {
+            Func<CardSpectrum> worker = () => (CardSpectrum)typeof(PlayingCard).GetField("spectrum", Flags).GetValue(card);
+            var track = new SyncedLyrics.Track { Playing = true, AudioApp = "Spotify.exe", ArtworkSession = new object(),
+                Title = "Demo", Artist = "Fixture", Player = SyncedLyrics.SpotifyPlayer, Duration = 180 };
+            card.UpdateTrack(track, 1);
+            var first = worker();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 3000 && (first == null || !first.Started))
+            {
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(10);
+            }
+            Check(first != null && first.Started, "WASAPI process loopback opened on isolated test process");
+            var publish = typeof(CardSpectrum).GetMethod("Publish", Flags);
+            var levels = (float[])typeof(PlayingCard).GetField("bars", Flags).GetValue(card);
+            publish.Invoke(first, new object[] { new float[] { 0, 0, 1, 0, 0 } });
+            Application.DoEvents();
+            card.Refresh();
+            Check(levels[2] == 1 && levels[1] == 0, "band update on card thread");
+            card.UpdateTrack(track, 1);
+            Check(first != null && first == worker(), "stable source");
+            track.ArtworkSession = new object();
+            card.UpdateTrack(track, 1);
+            Check(worker() != null && first != worker(), "session replaced");
+            publish.Invoke(first, new object[] { new float[] { 1, 1, 1, 1, 1 } });
+            Application.DoEvents();
+            Check(levels[0] == 0 && levels[2] == 0, "old session callback ignored");
+            track.Playing = false;
+            card.UpdateTrack(track, 1);
+            Check(worker() == null, "paused");
+            track.Playing = true;
+            card.UpdateTrack(track, 1);
+            card.Hide();
+            Check(worker() == null, "hidden");
+            track.Player = SyncedLyrics.BrowserPlayer;
+            card.UpdateTrack(track, 1);
+            Check(worker() == null, "browser fallback");
+        }
+    }
+
     static int Main(string[] args)
     {
         int result = 1;
@@ -185,6 +250,7 @@ internal static class CardGameTests
             SyncedLyrics.StoreRoot = System.IO.Path.Combine("dist", TestIdentity.Id);
             var source = new SyncedLyrics((song, ct) => null, key => null);
             source.StopReading();
+            if (mode == "spectrum") { Spectrum(source); return 0; }
             if (mode == "cover") { Covers(source); return 0; }
             using (var overlay = new Overlay(IntPtr.Zero, new string[0], source))
             using (var under = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual })

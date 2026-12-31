@@ -284,6 +284,7 @@ internal sealed partial class SyncedLyrics
         double duration = (timeline.EndTime - timeline.StartTime).TotalSeconds;
         var song = new Track
         {
+            AudioApp = WantArtwork && player == SpotifyPlayer ? followed : null,
             ArtworkRevision = artworkRevision,
             ArtworkSession = WantArtwork ? session : null,
             Artwork = WantArtwork ? Artwork(properties) : null,
