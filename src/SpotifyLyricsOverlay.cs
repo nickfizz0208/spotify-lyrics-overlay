@@ -168,7 +168,7 @@ internal sealed partial class Overlay : Form
 
         internal byte Apply(byte opacity, long now)
         {
-            return (byte)Math.Round(opacity * (1 - 0.6 * Amount(now)));
+            return (byte)Math.Round(opacity * (1 - Amount(now)));
         }
     }
 
@@ -180,9 +180,9 @@ internal sealed partial class Overlay : Form
         return on;
     }
 
-    private void UpdateHover()
+    private void UpdateHover(Point? cursor = null)
     {
-        bool over = DimOnHover && hasFrame && lyricHitArea.Contains(Cursor.Position);
+        bool over = DimOnHover && hasFrame && lyricHitArea.Contains(cursor ?? Cursor.Position);
         if (hover.Update(over, Stopwatch.GetTimestamp())) DrawFrame();
     }
     private Bitmap shownFrame, previousFrame;

@@ -199,6 +199,55 @@ internal static class CardGameTests
         Check(!overlay.CardEnabled && card() == null, "disabled stays off");
     }
 
+    private static void Hover(Overlay overlay)
+    {
+        long ms = System.Diagnostics.Stopwatch.Frequency / 1000;
+        var fade = new Overlay.HoverFade();
+        fade.Update(true, 0);
+        Check(fade.Apply(200, 75 * ms) == 100 && fade.Apply(200, 160 * ms) == 0, "halfway and fully transparent");
+        fade.Update(false, 200 * ms);
+        Check(fade.Apply(120, 275 * ms) == 60 && fade.Apply(120, 360 * ms) == 120, "restore current base opacity");
+
+        overlay.Show();
+        overlay.SetDimOnHover(true);
+        var type = typeof(Overlay);
+        Func<string, object> get = name => type.GetField(name, Flags).GetValue(overlay);
+        Action draw = () => type.GetMethod("DrawFrame", Flags).Invoke(overlay, null);
+        Action<Point> move = p => type.GetMethod("UpdateHover", Flags).Invoke(overlay, new object[] { p });
+        Action settle = () => { System.Threading.Thread.Sleep(180); draw(); };
+        Func<byte> alpha = () => ((Overlay.HoverFade)get("hover")).Apply((byte)get("fadeTarget"), System.Diagnostics.Stopwatch.GetTimestamp());
+        var frame = new Bitmap(240, 90, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(frame))
+        {
+            g.Clear(Color.FromArgb(150, Color.Black));
+            g.DrawString("Fixture\nReading\nTranslation", SystemFonts.DefaultFont, Brushes.White, 8, 6);
+        }
+        type.GetMethod("ReplaceFrame", Flags).Invoke(overlay, new object[] { frame, 0, 0 });
+        type.GetField("fadeTarget", Flags).SetValue(overlay, (byte)177);
+        draw();
+        var hit = (Rectangle)get("lyricHitArea");
+        var inside = new Point(hit.Left + hit.Width / 2, hit.Top + hit.Height / 2);
+        var outside = new Point(hit.Right + 1, hit.Bottom + 1);
+        move(inside);
+        settle();
+        move(inside);
+        Check(alpha() == 0 && overlay.HasVisibleLyrics && !(bool)get("retryFrame") &&
+            (Rectangle)get("lyricHitArea") == hit && get("shownFrame") == frame, "layer accepts zero and retains frame and hit area");
+        move(outside);
+        settle();
+        Check(alpha() == 177 && overlay.HasVisibleLyrics, "leave restores layer");
+        move(inside);
+        settle();
+        type.GetMethod("StartFade", Flags).Invoke(overlay, new object[] { (byte)0, 60 });
+        settle();
+        move(outside);
+        draw();
+        Check(!overlay.HasVisibleLyrics && get("shownFrame") == null && alpha() == 0, "real playback fade wins over hover exit");
+        overlay.ToggleOverlay();
+        move(outside);
+        Check(!overlay.Visible, "manual hide stays hidden");
+    }
+
     private static void Covers(SyncedLyrics source)
     {
         using (var card = new PlayingCard(source, null, delegate { }))
@@ -424,6 +473,7 @@ internal static class CardGameTests
             using (var overlay = new Overlay(IntPtr.Zero, new string[0], source))
             using (var under = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual })
             {
+                if (mode == "hover") { Hover(overlay); return 0; }
                 overlay.MenuView.Settings.PerformClick();
                 var settings = overlay.OpenSettings();
                 settings.ShowCategory(3);

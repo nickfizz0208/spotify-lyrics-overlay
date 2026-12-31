@@ -608,7 +608,7 @@ internal sealed class SettingsWindow : Form, IMessageFilter
             })));
         card.AddRow(new Row("自動遊戲模式", "已設定的遊戲在前景時暫停滑鼠編輯，建議使用無邊框或全螢幕視窗",
             new ToggleSwitch(overlay.Shortcuts.AutoGameMode, overlay.SetAutoGameMode)));
-        card.AddRow(new Row("滑鼠懸停時淡化", "滑鼠移到歌詞上時，歌詞與底色會一起變淡，移開後恢復",
+        card.AddRow(new Row("滑鼠懸停時淡化", "滑鼠移到歌詞上時，歌詞與底色會一起淡至全透明，移開後恢復",
             new ToggleSwitch(overlay.DimOnHover, overlay.SetDimOnHover)));
         card.AddRow(new Row("鎖定字幕編輯", "只鎖定調整工具列，歌詞和播放控制照常",
             new ToggleSwitch(overlay.Shortcuts.Locked, on =>
