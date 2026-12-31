@@ -992,6 +992,7 @@ internal sealed partial class Overlay : Form
         if (Visible)
         {
             Hide();
+            if (CardEnabled && CardFollowsLyrics) RefreshCard();
             ClearFrame();
             UpdateSyncedFrame();
         }

@@ -23,6 +23,16 @@ internal sealed partial class Overlay
 
     internal bool CardEnabled { get { return syncedLyrics.WantArtwork; } }
 
+    internal bool CardFollowsLyrics = true;
+
+    internal bool SetCardFollowsLyrics(bool enabled)
+    {
+        CardFollowsLyrics = enabled;
+        SaveCard();
+        if (CardEnabled) RefreshCard();
+        return enabled;
+    }
+
     internal bool CardFollowsGame { get; private set; }
 
     internal bool SetCardFollowsGame(bool enabled)
@@ -46,6 +56,7 @@ internal sealed partial class Overlay
             using (var key = Registry.CurrentUser.OpenSubKey(SettingsKey + @"\PlayingCard"))
             {
                 if (key == null) return;
+                CardFollowsLyrics = !object.Equals(key.GetValue("FollowLyrics"), 0);
                 CardFollowsGame = object.Equals(key.GetValue("FollowGameMode"), 1);
                 object scale = key.GetValue("Scale");
                 if (scale is int && (int)scale >= 70 && (int)scale <= 150) CardScale = (int)scale;
@@ -65,6 +76,7 @@ internal sealed partial class Overlay
             {
                 key.SetValue("Enabled", CardEnabled ? 1 : 0);
                 key.SetValue("Scale", CardScale);
+                key.SetValue("FollowLyrics", CardFollowsLyrics ? 1 : 0);
                 key.SetValue("FollowGameMode", CardFollowsGame ? 1 : 0);
                 if (cardPosition.HasValue)
                 {
@@ -92,12 +104,25 @@ internal sealed partial class Overlay
 
     private void RefreshCard()
     {
+        if (!CardEnabled) return;
+        var current = syncedLyrics.CardTrack;
+        if (CardFollowsLyrics)
+        {
+            // A skip can briefly lack metadata. Keep the existing frame until the
+            // media clock settles, but never override an explicit hide or pause.
+            if (Visible && current == null && syncedLyrics.CardTrackPending) return;
+            if (!Visible || current == null || !current.Playing)
+            {
+                if (playingCard != null && !playingCard.IsDisposed && playingCard.Visible) playingCard.Hide();
+                return;
+            }
+        }
         if (playingCard == null || playingCard.IsDisposed)
         {
             playingCard = new PlayingCard(syncedLyrics, cardPosition, p => { cardPosition = p; SaveCard(); }, CardScale);
             RefreshCardInput();
         }
-        playingCard.UpdateTrack(syncedLyrics.CardTrack, Styled ? activeProfile[21] : syncedLyrics.Presentation[6], Shortcuts.GameMode);
+        playingCard.UpdateTrack(current, Styled ? activeProfile[21] : syncedLyrics.Presentation[6], Shortcuts.GameMode);
     }
 }
 
@@ -300,7 +325,12 @@ internal sealed class PlayingCard : Form
 
     protected override void OnVisibleChanged(EventArgs e)
     {
-        if (!Visible) CancelInteraction();
+        if (!Visible && !Disposing && !IsDisposed)
+        {
+            inputEpoch++;
+            CancelInteraction();
+            EndFade();
+        }
         base.OnVisibleChanged(e);
         UpdateAnimation();
     }

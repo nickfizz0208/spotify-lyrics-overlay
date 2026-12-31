@@ -592,6 +592,8 @@ internal sealed class SettingsWindow : Form, IMessageFilter
         var card = new Card();
         card.AddRow(new Row("目前播放小卡", "拖曳小卡可移動位置，按愛心可授權查詢、加入或取消收藏",
             new ToggleSwitch(overlay.CardEnabled, overlay.SetCardEnabled)));
+        card.AddRow(new Row("小卡跟隨歌詞顯示", "暫停、停止播放或手動隱藏歌詞時一併隱藏小卡，間奏時仍顯示",
+            new ToggleSwitch(overlay.CardFollowsLyrics, overlay.SetCardFollowsLyrics)));
         card.AddRow(new Row("小卡跟隨遊戲模式", "遊戲模式中小卡保持顯示，滑鼠可穿透小卡操作遊戲",
             new ToggleSwitch(overlay.CardFollowsGame, overlay.SetCardFollowsGame)));
         card.AddRow(new Row("小卡大小", "70% 至 150%，預設 100%", new CardScaleSlider(overlay)));

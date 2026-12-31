@@ -225,6 +225,7 @@ internal sealed partial class SyncedLyrics
 
     private bool cardMetadataPending;
     internal Track CardTrack { get { return metadataPending || cardMetadataPending ? null : latestTrack; } }
+    internal bool CardTrackPending { get { return timeline.Waiting || DateTimeOffset.UtcNow < retryMetadataUntil; } }
     internal volatile bool WantArtwork;
 
     private static Func<System.Drawing.Bitmap> Artwork(GlobalSystemMediaTransportControlsSessionMediaProperties properties)
