@@ -707,6 +707,7 @@ internal sealed partial class Overlay : Form
 
     private void RefreshEditCommands()
     {
+        RefreshCardInput();
         menu.GameMode.Checked = Shortcuts.ManualGameMode;
         menu.GameMode.ToolTipText = Shortcuts.Describe(ShortcutMap.Game);
         if (tray != null) tray.Icon = Shortcuts.GameMode ? gameIcon : trayIcon;

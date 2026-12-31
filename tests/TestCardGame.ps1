@@ -1,0 +1,14 @@
+$ErrorActionPreference = 'Stop'
+Push-Location (Split-Path $PSScriptRoot)
+try {
+    . .\Build.ps1
+    $id = [Guid]::NewGuid().ToString("N")
+    $fixture = New-Item -ItemType Directory -Path "dist\$id"
+    $exe = Join-Path $fixture.FullName 'CardGameTests.exe'
+    $identity = Join-Path $fixture.FullName 'TestIdentity.cs'
+    'internal static class TestIdentity { internal const string Id = "' + $id + '"; }' | Set-Content $identity -Encoding ASCII
+    & $compiler $options /define:ISOLATED_TESTS /target:exe "/out:$exe" $references $testRefs $sources $icon $identity /main:CardGameTests tests\CardGameTests.cs
+    if ($LASTEXITCODE) { throw 'Card test compilation failed' }
+    & $exe
+    if ($LASTEXITCODE) { throw 'Card game test failed' }
+} finally { Pop-Location }

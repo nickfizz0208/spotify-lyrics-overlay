@@ -23,6 +23,22 @@ internal sealed partial class Overlay
 
     internal bool CardEnabled { get { return syncedLyrics.WantArtwork; } }
 
+    internal bool CardFollowsGame { get; private set; }
+
+    internal bool SetCardFollowsGame(bool enabled)
+    {
+        CardFollowsGame = enabled;
+        RefreshCardInput();
+        SaveCard();
+        return enabled;
+    }
+
+    private void RefreshCardInput()
+    {
+        if (playingCard != null && !playingCard.IsDisposed)
+            playingCard.SetPassThrough(CardFollowsGame && Shortcuts.GameMode);
+    }
+
     private void LoadCard()
     {
         try
@@ -30,6 +46,7 @@ internal sealed partial class Overlay
             using (var key = Registry.CurrentUser.OpenSubKey(SettingsKey + @"\PlayingCard"))
             {
                 if (key == null) return;
+                CardFollowsGame = object.Equals(key.GetValue("FollowGameMode"), 1);
                 object scale = key.GetValue("Scale");
                 if (scale is int && (int)scale >= 70 && (int)scale <= 150) CardScale = (int)scale;
                 syncedLyrics.WantArtwork = object.Equals(key.GetValue("Enabled"), 1);
@@ -48,6 +65,7 @@ internal sealed partial class Overlay
             {
                 key.SetValue("Enabled", CardEnabled ? 1 : 0);
                 key.SetValue("Scale", CardScale);
+                key.SetValue("FollowGameMode", CardFollowsGame ? 1 : 0);
                 if (cardPosition.HasValue)
                 {
                     key.SetValue("X", cardPosition.Value.X);
@@ -75,7 +93,10 @@ internal sealed partial class Overlay
     private void RefreshCard()
     {
         if (playingCard == null || playingCard.IsDisposed)
+        {
             playingCard = new PlayingCard(syncedLyrics, cardPosition, p => { cardPosition = p; SaveCard(); }, CardScale);
+            RefreshCardInput();
+        }
         playingCard.UpdateTrack(syncedLyrics.CardTrack, Styled ? activeProfile[21] : syncedLyrics.Presentation[6], Shortcuts.GameMode);
     }
 }
@@ -98,10 +119,37 @@ internal sealed class PlayingCard : Form
     private string status;
 
     protected override bool ShowWithoutActivation { get { return true; } }
+    private bool passThrough;
+    private int inputEpoch;
+
+    private void CancelInteraction()
+    {
+        pressed = -1;
+        pressedState = null;
+        dragging = false;
+        ClearHover();
+        CancelPreview();
+    }
+
+    internal void SetPassThrough(bool enabled)
+    {
+        if (passThrough == enabled) return;
+        passThrough = enabled;
+        inputEpoch++;
+        CancelInteraction();
+        if (IsHandleCreated) UpdateStyles();
+    }
+
     protected override CreateParams CreateParams
     {
         // Request TOPMOST at creation. Form.TopMost calls SetWindowPos without NOACTIVATE.
-        get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x00080000 | 0x80 | 0x08; return cp; }
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x08000000 | 0x00080000 | 0x80 | 0x08;
+            if (passThrough) cp.ExStyle |= 0x20; // WS_EX_TRANSPARENT on a layered window
+            return cp;
+        }
     }
 
     private int cardDpi = 96, percent;
@@ -252,12 +300,7 @@ internal sealed class PlayingCard : Form
 
     protected override void OnVisibleChanged(EventArgs e)
     {
-        if (!Visible)
-        {
-            ClearHover();
-            SetTimeX(-1);
-            if (scrubbing != null) CancelPreview();
-        }
+        if (!Visible) CancelInteraction();
         base.OnVisibleChanged(e);
         UpdateAnimation();
     }
@@ -542,7 +585,7 @@ internal sealed class PlayingCard : Form
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left) return;
+        if (passThrough || e.Button != MouseButtons.Left) return;
         if (OnBar(e.Location))
         {
             ClearHover();
@@ -574,6 +617,7 @@ internal sealed class PlayingCard : Form
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
+        if (passThrough) return;
         if (scrubbing != null) { Preview(e.X); return; }
         if (dragging)
         {
@@ -612,7 +656,7 @@ internal sealed class PlayingCard : Form
 
     protected override async void OnMouseUp(MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left) return;
+        if (passThrough || e.Button != MouseButtons.Left) return;
         if (scrubbing != null)
         {
             var song = scrubbing;
@@ -654,9 +698,9 @@ internal sealed class PlayingCard : Form
 
     private async void CheckHeart(Api.LibraryState clicked)
     {
-        int version = generation, auth = Api.LibraryVersion;
+        int version = generation, auth = Api.LibraryVersion, epoch = inputEpoch;
         Track song = track;
-        Func<bool> current = () => generation == version && Same(song, source.CardTrack);
+        Func<bool> current = () => (clicked == null || epoch == inputEpoch) && generation == version && Same(song, source.CardTrack);
         checkAt = DateTime.MaxValue;
         nextRead = DateTime.UtcNow.AddSeconds(2);
         saving = true;
