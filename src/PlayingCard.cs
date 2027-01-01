@@ -1123,6 +1123,53 @@ internal sealed class PlayingCard : Form
 
     // Compose the color field on an opaque plane. Apply opacity just once so
     // highlights and the inner rim never build up alpha during a transition.
+    private static double LinearLight(double channel)
+    {
+        double v = channel / 255;
+        return v <= .04045 ? v / 12.92 : Math.Pow((v + .055) / 1.055, 2.4);
+    }
+
+    private static double Luminance(Color c, double scale, double offset)
+    {
+        return .2126 * LinearLight(c.R * scale + offset) + .7152 * LinearLight(c.G * scale + offset)
+            + .0722 * LinearLight(c.B * scale + offset);
+    }
+
+    // Sample the finished glass (including glows) only on a cache miss. Black
+    // and white bound desktop luminance after source-over composition.
+    private void ProtectLabels(Bitmap plane)
+    {
+        bool dark = palette.Ink.R > 128;
+        double ink = Luminance(palette.Secondary, 1, 0) + .05;
+        double limit = (dark ? ink / 4.65 : ink * 4.65) - .05;
+        int shade = 0;
+        for (int y = 12; y <= 62; y += 10)
+            for (int x = 80; x <= InfoRight; x += 10)
+            {
+                Color pixel = plane.GetPixel(x * Width / 440, y * Height / 76);
+                while (shade < 255)
+                {
+                    double scale = (255 - shade) * surfaceAlpha / 65025.0;
+                    double light = Luminance(pixel, scale, dark ? 255 - surfaceAlpha : surfaceAlpha * shade / 255.0);
+                    if (dark ? light <= limit : light >= limit) break;
+                    shade = Math.Min(255, shade + 8);
+                }
+            }
+        if (shade == 0) return;
+        // Feather under the cover and before the controls. Apply on the opaque
+        // plane so the user's glass alpha is unchanged even behind the type.
+        Color tint = dark ? Color.Black : Color.White;
+        Color edge = Color.FromArgb(0, tint), center = Color.FromArgb(shade, tint);
+        using (var g = Graphics.FromImage(plane))
+        using (var veil = new LinearGradientBrush(new Rectangle(28, 0, 248, 76), edge, edge, 0f))
+        {
+            veil.InterpolationColors = new ColorBlend {
+                Positions = new[] { 0f, .19f, .87f, 1f }, Colors = new[] { edge, center, center, edge } };
+            g.ScaleTransform(Width / 440f, Height / 76f);
+            g.FillRectangle(veil, 28, 0, 248, 76);
+        }
+    }
+
     private Bitmap GlassSurface()
     {
         if (glass != null && glass.Size == ClientSize && glassPalette == palette) return glass;
@@ -1160,6 +1207,7 @@ internal sealed class PlayingCard : Form
                 rim.CloseFigure();
                 g.DrawPath(pen, rim);
             }
+            ProtectLabels(plane);
             opacity.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = surfaceAlpha / 255f });
             target.CompositingMode = CompositingMode.SourceCopy;
             target.DrawImage(plane, ClientRectangle, 0, 0, Width, Height, GraphicsUnit.Pixel, opacity);

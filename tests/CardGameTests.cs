@@ -631,6 +631,53 @@ internal static class CardGameTests
         field.SetValue(card, actual);
     }
 
+    static double RelativeLight(Color c)
+    {
+        Func<byte,double> component = b => b <= 10 ? b / 3294.6 : Math.Pow((b / 255.0 + .055) / 1.055, 2.4);
+        return .05 + .2126 * component(c.R) + .7152 * component(c.G) + .0722 * component(c.B);
+    }
+
+    static void CheckLabelContrast(PlayingCard card)
+    {
+        var field = typeof(PlayingCard).GetField("palette", Flags);
+        var original = field.GetValue(card);
+        var type = field.FieldType;
+        var create = type.GetConstructors(Flags)[0];
+        var glass = typeof(PlayingCard).GetField("glass", Flags);
+        double minimum = 100;
+        int count = 0;
+        foreach (double brightness in new[]{.18, .49, .689, .69, .78, .94})
+        foreach (double chroma in new[]{.08, .16})
+        for (int hue = 25; hue < 360; hue += 30)
+        {
+            var colors = create.Invoke(new object[]{ brightness, chroma, (double)hue, (double)hue, chroma });
+            field.SetValue(card, colors);
+            foreach (bool gradient in new[]{true, false})
+            foreach (int transparency in new[]{0, 21, 35})
+            {
+                card.SetSurface(gradient, transparency);
+                card.Refresh();
+                var bg = (Bitmap)glass.GetValue(card);
+                foreach (int desktop in new[]{0, 255})
+                foreach (int x in new[]{81, 160, 239})
+                foreach (string label in new[]{"Ink", "Secondary"})
+                {
+                    Color c = bg.GetPixel(x * bg.Width / 440, (label == "Ink" ? 25 : 51) * bg.Height / 76);
+                    if (c.A != 255 - 255 * transparency / 100) throw new Exception("label alpha");
+                    Func<int,int> composite = v => (v*c.A + desktop*(255-c.A) + 127) / 255;
+                    double backdrop = RelativeLight(Color.FromArgb(composite(c.R), composite(c.G), composite(c.B)));
+                    double text = RelativeLight((Color)type.GetField(label, Flags).GetValue(colors));
+                    minimum = Math.Min(minimum, Math.Max(text/backdrop, backdrop/text));
+                    count++;
+                }
+            }
+        }
+        field.SetValue(card, original);
+        card.SetSurface(false, 21);
+        card.Refresh();
+        Check(count == 10368 && minimum >= 4.5, "glass label contrast cases=" + count + " min=" + minimum);
+    }
+
     static void Palette(Overlay overlay, SyncedLyrics source, Control page)
     {
         var gradient = (SettingsWindow.ToggleSwitch)Find(page, "漸層背景");
@@ -723,6 +770,7 @@ internal static class CardGameTests
                 }
                 Check(card.Visible && overlay.CardScale == 100, "surface modes and alpha " + colors[i].Name);
             }
+            CheckLabelContrast(card);
             compare.Save("dist/card-compare.png", System.Drawing.Imaging.ImageFormat.Png);
             sheet.Save("dist/card-palette.png", System.Drawing.Imaging.ImageFormat.Png);
         }
