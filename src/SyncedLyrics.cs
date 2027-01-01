@@ -133,7 +133,8 @@ internal sealed partial class SyncedLyrics
             }
             List<Line> lyrics;
             if (TryGetCachedLyrics(activeTrack, DateTime.UtcNow, out lyrics))
-                return cache[activeTrack].Instrumental ? "來源標示為純音樂，暫停自動重查" : "找不到同步歌詞，稍後會重試";
+                return cache[activeTrack].Instrumental ? "來源標示為純音樂，暫停自動重查" :
+                    cache[activeTrack].Rejected ? "未找到符合此錄音的同步歌詞，稍後會重試" : "找不到同步歌詞，稍後會重試";
             if (lookup != null) return "正在查詢同步歌詞…";
             if (DateTime.UtcNow < BlockedUntil(Provider)) return "歌詞服務暫時限制查詢，稍後會重試";
             if (DateTime.UtcNow < retryAfter) return lookupError ?? "歌詞服務暫時連不上";
@@ -209,7 +210,7 @@ internal sealed partial class SyncedLyrics
     {
         internal List<Line> Lines;
         internal DateTime Expires, Used;
-        internal bool Instrumental;
+        internal bool Instrumental, Rejected;
     }
 
     internal string IdleStatus
@@ -413,9 +414,10 @@ internal sealed partial class SyncedLyrics
         Track query = QueryFor(track);
         var timer = System.Diagnostics.Stopwatch.StartNew();
         bool instrumental = false;
+        int rejected = 0;
         loadStatus = "";
         var batch = new CatalogBatch((id, ct, show, skip) =>
-            FromSource(id, query, ct, skip, show, () => instrumental = true));
+            FromSource(id, query, ct, skip, show, () => instrumental = true, () => Interlocked.Exchange(ref rejected, 1)));
         try
         {
             // Imported LRCs remain available offline and during a server cooldown.
@@ -490,7 +492,7 @@ internal sealed partial class SyncedLyrics
             if (lyrics != null && loadStatus.Length == 0)
                 loadStatus = (corrected ? " · 本機校正 " : fromDisk ? " · 快取 " : " · 首筆 ") + timer.ElapsedMilliseconds + " ms";
             if (lyrics != null && Translation != OriginalOnly) FillRepeated(lyrics);
-            Remember(key, lyrics, DateTime.UtcNow, instrumental);
+            Remember(key, lyrics, DateTime.UtcNow, instrumental, Volatile.Read(ref rejected) != 0);
             SetTrack(latestTrack, lyrics);
             // Publish originals immediately. An import or track switch invalidates this request.
             if (corrected || lyrics == null || lyrics[0].Source == 0) return;
@@ -606,7 +608,7 @@ internal sealed partial class SyncedLyrics
         return true;
     }
 
-    internal void Remember(string key, List<Line> lyrics, DateTime now, bool instrumental = false)
+    internal void Remember(string key, List<Line> lyrics, DateTime now, bool instrumental = false, bool rejected = false)
     {
         cache.Remove(key);
         int total = (lyrics == null ? 0 : lyrics.Count) + cache.Values.Sum(x => x.Lines == null ? 0 : x.Lines.Count);
@@ -618,7 +620,7 @@ internal sealed partial class SyncedLyrics
         }
         cache[key] = new CachedLyrics
         {
-            Lines = lyrics, Used = now, Instrumental = instrumental && lyrics == null,
+            Lines = lyrics, Used = now, Rejected = rejected && lyrics == null, Instrumental = instrumental && lyrics == null,
             Expires = lyrics == null ? now.AddMinutes(instrumental ? 30 : 1) : DateTime.MaxValue
         };
     }
@@ -814,7 +816,7 @@ internal sealed partial class SyncedLyrics
     }
 
     internal static List<Line> FindLyrics(Track track, CancellationToken token,
-        Func<string, Record> get, Func<string, List<Record>> search, Action instrumental = null, bool preferOriginal = true)
+        Func<string, Record> get, Func<string, List<Record>> search, Action instrumental = null, bool preferOriginal = true, Action rejected = null)
     {
         token.ThrowIfCancellationRequested();
         string titleQuery = "track_name=" + Uri.EscapeDataString(track.Title);
@@ -882,6 +884,7 @@ internal sealed partial class SyncedLyrics
             }
         }
         if (lyrics != null) return lyrics;
+        if (rejected != null && candidates != null && candidates.Count != 0) rejected();
         if (alternate != null)
         {
             candidates = search(searchByArtist + Uri.EscapeDataString(alternate));
@@ -892,10 +895,28 @@ internal sealed partial class SyncedLyrics
         // A localized artist string can exclude the right recording from both queries.
         // Never relax the artist check using just a title or an estimated timeline.
         string album = NormalizeMetadata(track.Album);
-        if (track.Length < 1 || !SpecificAlbum(album, NormalizeMetadata(track.Title))) return null;
-        var byAlbum = search("/search?" + titleQuery + "&album_name=" + Uri.EscapeDataString(track.Album));
+        if (track.Length < 1) return null;
+        if (SpecificAlbum(album, NormalizeMetadata(track.Title)))
+        {
+            var byAlbum = search("/search?" + titleQuery + "&album_name=" + Uri.EscapeDataString(track.Album));
+            token.ThrowIfCancellationRequested();
+            var localized = MatchLocalizedArtist(byAlbum, track, japaneseOriginal);
+            if (localized != null) return localized;
+            if (rejected != null && byAlbum != null && byAlbum.Count != 0) rejected();
+        }
+        string relaxed = DiscoveryTitle(CatalogTitle(track.Title, lead));
+        if (relaxed == null || string.IsNullOrWhiteSpace(lead)) return null;
         token.ThrowIfCancellationRequested();
-        return MatchLocalizedArtist(byAlbum, track, japaneseOriginal);
+        var extra = search("/search?track_name=" + Uri.EscapeDataString(relaxed));
+        token.ThrowIfCancellationRequested();
+        if (extra == null || extra.Count == 0) return null;
+        var eligible = extra.Where(r => r != null && DiscoveryArtist(lead, r.artistName) &&
+            Math.Abs(r.duration - track.Length) <= 2 && SameRecordingTitle(track.Title, r.trackName, track.Artist, track.Length)).ToList();
+        var names = eligible.Select(r => ArtistKey(r.artistName)).Distinct().ToList();
+        var recovered = names.Count == 1 ? BestLyrics(eligible, track.Title, names[0], track.Album, track.Length, japaneseOriginal) : null;
+        if (recovered != null && !(preferOriginal && ReadingOnly(recovered))) return recovered;
+        if (rejected != null) rejected();
+        return null;
     }
 
     internal static T Get<T>(string endpoint)
@@ -1023,6 +1044,24 @@ internal sealed partial class SyncedLyrics
             if (key == "uma to shika") return NormalizeMetadata("馬と鹿");
         }
         return key;
+    }
+
+    // Retrieval only: keep edition words and interior punctuation. Never use
+    // this spelling for identity, local files, or recording validation.
+    private static string DiscoveryTitle(string title)
+    {
+        string value = title.Trim('「', '」', '『', '』', '“', '”', '"', '《', '》', ' ', '…');
+        value = Regex.Replace(value, @"(?:\.{2,}|…+)$", "").Trim();
+        return value != title && Compact(value).Length >= 2 ? value : null;
+    }
+
+    private static bool DiscoveryArtist(string wanted, string found)
+    {
+        if (string.IsNullOrWhiteSpace(found) || string.IsNullOrWhiteSpace(wanted)) return false;
+        if (ArtistKey(wanted) == ArtistKey(found)) return true;
+        string key = Compact(wanted).ToLowerInvariant();
+        return key.Length >= 4 && Regex.IsMatch(key, @"^[a-z]+$") &&
+            Regex.IsMatch(found.Trim(), @"^[ぁ-ゖァ-ヶー]+$") && Compact(Romanization.ReadKana(found.Trim())).ToLowerInvariant() == key;
     }
 
     internal static string CatalogTitle(string title, string artist)

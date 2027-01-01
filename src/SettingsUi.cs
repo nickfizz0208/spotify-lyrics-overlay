@@ -803,6 +803,12 @@ internal sealed class SettingsWindow : Form, IMessageFilter
                 {
                     using (var help = new HelpDialog(overlay.Shortcuts)) help.ShowDialog(this);
                 })));
+                about.AddRow(new Row("第三方授權", "Melos 小卡取色與背景配色（MIT）", new FlatButton("查看", false, delegate
+                {
+                    using (var stream = typeof(SettingsWindow).Assembly.GetManifestResourceStream("Melos.NOTICE.txt"))
+                    using (var reader = new System.IO.StreamReader(stream))
+                        MessageBox.Show(this, reader.ReadToEnd(), "Melos — MIT License", MessageBoxButtons.OK);
+                })));
                 blocks.Add(about);
                 break;
         }

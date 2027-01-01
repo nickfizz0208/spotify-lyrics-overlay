@@ -105,6 +105,7 @@ using System.Reflection;
         '/resource:src\Ipadic.gz,Ipadic.gz'
         '/resource:src\Ipadic.NOTICE.txt,Ipadic.NOTICE.txt'
         '/resource:src\JapaneseReadings.NOTICE.txt,JapaneseReadings.NOTICE.txt'
+        '/resource:src\Melos.NOTICE.txt,Melos.NOTICE.txt'
     )
     $options = @('/nologo', '/unsafe', '/platform:x64', '/optimize+', '/warnaserror+', '/codepage:65001')
     $exe = 'dist\SpotifyLyricsOverlay.exe'
@@ -207,6 +208,17 @@ using System.Reflection;
     }
 
     if ($Package) {
+        # Verify the actual distribution executable without running or locking it.
+        $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Resolve-Path $exe).Path))
+        $notice = $assembly.GetManifestResourceStream('Melos.NOTICE.txt')
+        if (!$notice) { throw 'Missing Melos MIT notice.' }
+        try {
+            $expected = (Get-FileHash -LiteralPath 'src\Melos.NOTICE.txt' -Algorithm SHA256).Hash
+            if ((Get-FileHash -InputStream $notice -Algorithm SHA256).Hash -cne $expected) {
+                throw 'Embedded Melos MIT notice differs from source.'
+            }
+            Write-Host "Melos MIT notice verified: $expected"
+        } finally { $notice.Dispose() }
         $zip = 'dist\SpotifyLyricsOverlay-win-x64.zip'
         Compress-Archive -LiteralPath $exe -DestinationPath $zip -CompressionLevel Optimal -Force
         $checksum = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()

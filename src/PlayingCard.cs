@@ -556,7 +556,7 @@ internal sealed class PlayingCard : Form
     {
         internal readonly ColorBlend Surface;
         internal readonly Color Ink, Secondary, Accent, Tint;
-        internal static readonly CardPalette Neutral = new CardPalette(Color.FromArgb(54, 54, 54), 48);
+        internal static readonly CardPalette Neutral = new CardPalette(.36, 0, 0, 0);
 
         private static Color Mix(Color a, Color b, double t)
         {
@@ -564,64 +564,145 @@ internal sealed class PlayingCard : Form
                 (int)(a.B + (b.B - a.B) * t));
         }
 
-        private CardPalette(Color hue, double brightness)
+        // OKLCH sampling and album field adapted from Melos (see Melos.NOTICE.txt).
+        private struct Sample
         {
-            bool light = brightness >= 155;
-            int tone = (int)(light ? 223 + (brightness - 155) * 0.26 : 14 + brightness * 0.12);
-            Color baseTone = Color.FromArgb(tone, tone, tone);
-            // Limit only the luminance extremes. Mixing with neutral grey preserves hue.
-            double luma = 0.21 * hue.R + 0.72 * hue.G + 0.07 * hue.B;
-            if (!light && luma > 99) hue = Mix(Color.Black, hue, 99 / luma);
-            if (light && luma < 159) hue = Mix(Color.White, hue, 96 / (255 - luma));
-            Tint = hue;
-            double strength = light ? 0.62 : 0.56;
-            Color left = Mix(baseTone, hue, strength);
-            Color middle = Mix(baseTone, hue, strength * 0.74);
-            Color right = Mix(baseTone, hue, strength * 0.48);
-            Surface = new ColorBlend { Positions = new[] { 0f, 0.46f, 1f }, Colors = new[] {
-                left, middle, right } };
-            Ink = light ? Color.FromArgb(14, 14, 14) : Color.White;
-            Secondary = Mix(Ink, middle, light ? 0.09 : 0.06);
-            Accent = Mix(hue, light ? Color.Black : Color.White, light ? 0.68 : 0.84);
+            internal double L, C, H, Alpha;
+            private static double Linear(byte channel)
+            {
+                double v = channel / 255.0;
+                return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+            }
+            internal Sample(Color color)
+            {
+                Alpha = color.A / 255.0;
+                double r = Linear(color.R), g = Linear(color.G), b = Linear(color.B);
+                double l = Math.Pow(.4122214708*r + .5363325363*g + .0514459929*b, 1.0/3);
+                double m = Math.Pow(.2119034982*r + .6806995451*g + .1073969566*b, 1.0/3);
+                double s = Math.Pow(.0883024619*r + .2817188376*g + .6299787005*b, 1.0/3);
+                L = .2104542553*l + .793617785*m - .0040720468*s;
+                double x = 1.9779984951*l - 2.428592205*m + .4505937099*s;
+                double y = .0259040371*l + .7827717662*m - .808675766*s;
+                C = Math.Sqrt(x*x + y*y);
+                H = (Math.Atan2(y, x)*180/Math.PI + 360) % 360;
+            }
         }
+
+        private static int Channel(double linear)
+        {
+            double v = linear <= .0031308 ? 12.92 * linear : 1.055 * Math.Pow(linear, 1 / 2.4) - .055;
+            return (int)Math.Round(255 * Math.Max(0, Math.Min(1, v)));
+        }
+
+        // Reduce chroma at the sRGB boundary instead of clipping the hue.
+        private static Color Tone(double lightness, double chroma, double degrees)
+        {
+            double cos = Math.Cos(degrees * Math.PI / 180), sin = Math.Sin(degrees * Math.PI / 180);
+            for (;; chroma *= .88)
+            {
+                double a = chroma * cos, b = chroma * sin;
+                double l = Math.Pow(lightness + .3963377774*a + .2158037573*b, 3);
+                double m = Math.Pow(lightness - .1055613458*a - .0638541728*b, 3);
+                double s = Math.Pow(lightness - .0894841775*a - 1.291485548*b, 3);
+                double red = 4.0767416621*l - 3.3077115913*m + .2309699292*s;
+                double green = -1.2684380046*l + 2.6097574011*m - .3413193965*s;
+                double blue = -.0041960863*l - .7034186147*m + 1.707614701*s;
+                if (chroma < .0001 || (red >= 0 && green >= 0 && blue >= 0 && red <= 1 && green <= 1 && blue <= 1))
+                    return Color.FromArgb(Channel(red), Channel(green), Channel(blue));
+            }
+        }
+
+#if ISOLATED_TESTS
+        internal readonly double[] Pigments;
+#endif
+        private CardPalette(double brightness, double chroma, double hue, double edge, double edgeChroma = 0)
+        {
+#if ISOLATED_TESTS
+            Pigments = new[] { brightness, chroma, hue, edge };
+#endif
+            bool light = brightness >= .69;
+            double shift = light ? .32 * (brightness - .82) : Math.Max(-.09, .41 * (brightness - .45));
+            double middleHue = hue + (edge - hue) * .10;
+            Tint = Tone((light ? .87 : .33) + shift, Math.Min(chroma, .11), hue);
+            Color middle = Tone((light ? .90 : .26) + shift, Math.Min(chroma * .78, .09), middleHue);
+            Color end = Tone((light ? .93 : .21) + shift, Math.Min(edgeChroma * .66, .075), edge);
+            Surface = new ColorBlend { Positions = new[] { 0f, .46f, 1f }, Colors = new[] { Tint, middle, end } };
+            Ink = light ? Color.FromArgb(14, 14, 14) : Color.White;
+            Secondary = Mix(Ink, middle, light ? .09 : .06);
+            Accent = Tone(light ? .31 : .90, Math.Min(chroma, .085), hue);
+        }
+
+        private static double Delta(double a, double b) { return (a - b + 540) % 360 - 180; }
 
         internal static CardPalette FromCover(Bitmap image)
         {
-            // Whites and shadows inform surface brightness, but never dilute the winning hue.
-            var bins = new int[24, 4];
-            int count = 0, colorful = 0;
-            double brightness = 0;
-            for (int y = 0; y < 16; y++)
-                for (int x = 0; x < 16; x++)
-                {
-                    Color c = image.GetPixel((2 * x + 1) * image.Width / 32, (2 * y + 1) * image.Height / 32);
-                    if (c.A < 128) continue;
-                    double luma = 0.21 * c.R + 0.72 * c.G + 0.07 * c.B;
-                    brightness += luma;
-                    count++;
-                    int high = Math.Max(c.R, Math.Max(c.G, c.B)), low = Math.Min(c.R, Math.Min(c.G, c.B));
-                    if (high - low < 16) continue;
-                    colorful++;
-                    int bin = (int)((c.GetHue() + 7.5) / 15) % 24;
-                    int weight = (int)((high - low) * (0.5 + luma / 255));
-                    bins[bin, 0] += weight;
-                    bins[bin, 1] += weight * c.R;
-                    bins[bin, 2] += weight * c.G;
-                    bins[bin, 3] += weight * c.B;
-                }
-            int best = 0;
-            for (int i = 1; i < 24; i++)
-                if (bins[i, 0] > bins[best, 0]) best = i;
-            if (count == 0) return Neutral;
-            brightness /= count;
-            int total = bins[best, 0];
-            if (colorful * 20 < count || total == 0)
+            const int side = 32, bins = 36;
+            var samples = new Sample[side * side];
+            double area = 0, brightness = 0;
+            for (int i = 0; i < samples.Length; i++)
             {
-                int grey = (int)(brightness < 155 ? 22 + brightness * 0.32 : brightness);
-                return new CardPalette(Color.FromArgb(grey, grey, grey), brightness);
+                var p = new Sample(image.GetPixel((2*(i%side)+1)*image.Width/(2*side),
+                    (2*(i/side)+1)*image.Height/(2*side)));
+                samples[i] = p;
+                area += p.Alpha;
+                brightness += p.L * p.Alpha;
             }
-            return new CardPalette(Color.FromArgb(bins[best, 1] / total, bins[best, 2] / total,
-                bins[best, 3] / total), brightness);
+            if (area < 1) return Neutral;
+            brightness /= area;
+            var weights = new double[bins];
+            var support = new double[bins];
+            var chroma = new double[bins];
+            var angle = new double[bins];
+            var edge = new double[bins];
+            var right = new double[bins];
+            var saturation = new double[bins];
+            for (int i = 0; i < samples.Length; i++)
+            {
+                var p = samples[i];
+                if (p.Alpha == 0 || p.C < .019 || p.L < .085 || p.L > .98) continue;
+                int x = i % side, y = i / side, coherent = 0;
+                for (int j = 0; j < 4; j++)
+                {
+                    int k = i + (j == 0 ? -1 : j == 1 ? 1 : j == 2 ? -side : side);
+                    if (k < 0 || k >= samples.Length || Math.Abs(k % side - x) > 1) continue;
+                    var n = samples[k];
+                    if (n.Alpha > .4 && n.C >= .015 && Math.Abs(Delta(n.H, p.H)) < 32) coherent++;
+                }
+                // Saturation is a bounded tie-breaker. A broad warm field still wins.
+                double w = p.Alpha * (.42 + .145 * coherent) * (.76 + .24 * Math.Min(1, p.C / .12));
+                if (x >= 9 && x < 23 && y >= 5 && y < 27 && p.H >= 24 && p.H <= 76 &&
+                    p.L > .38 && p.L < .87 && p.C < .18) w *= .54;
+                int center = (int)Math.Round(p.H / 10);
+                for (int j = -3; j <= 3; j++)
+                {
+                    int bin = (center + j + bins) % bins;
+                    double d = Delta(p.H, bin * 10);
+                    double vote = w * Math.Max(0, 1 - d*d/1225);
+                    weights[bin] += vote;
+                    support[bin] += p.Alpha * (.25 * coherent);
+                    chroma[bin] += vote * p.C;
+                    angle[bin] += vote * d;
+                    if (x >= 22) { edge[bin] += vote * d; right[bin] += vote; saturation[bin] += vote * p.C; }
+                }
+            }
+            int best = 0;
+            for (int i = 1; i < bins; i++)
+                if (weights[i] > weights[best]) best = i;
+            double total = weights[best];
+            if (total == 0 || support[best] < .055 * area) return new CardPalette(brightness, 0, 0, 0);
+            double hue = best * 10 + angle[best] / total;
+            double strength = Math.Min(1, support[best] / (.25 * area));
+            double mainC = chroma[best] / total * strength;
+            // A coherent second field can tint the far end without replacing the main hue.
+            int second = best;
+            for (int i = 0; i < bins; i++)
+                if (support[i] >= .07 * area && right[i] > right[second]) second = i;
+            double weight = right[second];
+            if (weight <= .04 * area) return new CardPalette(brightness, mainC, hue, hue, mainC);
+            double blend = Math.Min(.92, (weight / area - .04) / .16);
+            double edgeHue = hue + Delta(second * 10 + edge[second] / weight, hue) * blend;
+            double edgeC = mainC + (saturation[second] / weight - mainC) * blend;
+            return new CardPalette(brightness, mainC, hue, edgeHue, edgeC);
         }
     }
 
@@ -1042,6 +1123,53 @@ internal sealed class PlayingCard : Form
 
     // Compose the color field on an opaque plane. Apply opacity just once so
     // highlights and the inner rim never build up alpha during a transition.
+    private static double LinearLight(double channel)
+    {
+        double v = channel / 255;
+        return v <= .04045 ? v / 12.92 : Math.Pow((v + .055) / 1.055, 2.4);
+    }
+
+    private static double Luminance(Color c, double scale, double offset)
+    {
+        return .2126 * LinearLight(c.R * scale + offset) + .7152 * LinearLight(c.G * scale + offset)
+            + .0722 * LinearLight(c.B * scale + offset);
+    }
+
+    // Sample the finished glass (including glows) only on a cache miss. Black
+    // and white bound desktop luminance after source-over composition.
+    private void ProtectLabels(Bitmap plane)
+    {
+        bool dark = palette.Ink.R > 128;
+        double ink = Luminance(palette.Secondary, 1, 0) + .05;
+        double limit = (dark ? ink / 4.65 : ink * 4.65) - .05;
+        int shade = 0;
+        for (int y = 12; y <= 62; y += 10)
+            for (int x = 80; x <= InfoRight; x += 10)
+            {
+                Color pixel = plane.GetPixel(x * Width / 440, y * Height / 76);
+                while (shade < 255)
+                {
+                    double scale = (255 - shade) * surfaceAlpha / 65025.0;
+                    double light = Luminance(pixel, scale, dark ? 255 - surfaceAlpha : surfaceAlpha * shade / 255.0);
+                    if (dark ? light <= limit : light >= limit) break;
+                    shade = Math.Min(255, shade + 8);
+                }
+            }
+        if (shade == 0) return;
+        // Feather under the cover and before the controls. Apply on the opaque
+        // plane so the user's glass alpha is unchanged even behind the type.
+        Color tint = dark ? Color.Black : Color.White;
+        Color edge = Color.FromArgb(0, tint), center = Color.FromArgb(shade, tint);
+        using (var g = Graphics.FromImage(plane))
+        using (var veil = new LinearGradientBrush(new Rectangle(28, 0, 248, 76), edge, edge, 0f))
+        {
+            veil.InterpolationColors = new ColorBlend {
+                Positions = new[] { 0f, .19f, .87f, 1f }, Colors = new[] { edge, center, center, edge } };
+            g.ScaleTransform(Width / 440f, Height / 76f);
+            g.FillRectangle(veil, 28, 0, 248, 76);
+        }
+    }
+
     private Bitmap GlassSurface()
     {
         if (glass != null && glass.Size == ClientSize && glassPalette == palette) return glass;
@@ -1079,6 +1207,7 @@ internal sealed class PlayingCard : Form
                 rim.CloseFigure();
                 g.DrawPath(pen, rim);
             }
+            ProtectLabels(plane);
             opacity.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix { Matrix33 = surfaceAlpha / 255f });
             target.CompositingMode = CompositingMode.SourceCopy;
             target.DrawImage(plane, ClientRectangle, 0, 0, Width, Height, GraphicsUnit.Pixel, opacity);

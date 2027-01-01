@@ -217,6 +217,70 @@ internal static partial class OverlayUpdateTests
         }
     }
 
+    private static void CheckPublishingBlocks()
+    {
+        var song = new SyncedLyrics.Track { Title = "Paper Observatory", Artist = "Test Unit", Duration = 121 };
+        const string block = "[00:01]Publishing (BMI)\n[00:02]Crew (ASCAP)/BMG\n" +
+            "[00:03]North Arcade Music Publishing\n[00:04]Gold Songs (ASCAP)\n" +
+            "[00:05]Produced by\n[00:06]Sample Person\n[00:07]© 2026 Sample Person\n";
+        foreach (string cue in new[] { "Our crew counts paper stars", "青い紙に描く", "종이별 하나", "星光 and paper",
+            "Publishing our dreams", "My songs (again)", "I check my BMI", "All My Records", "The Copyright Dance" })
+        {
+            var middle = SyncedLyrics.Parse("[00:00]" + cue + "\n" + block + "[00:10.25]" + cue);
+            var last = middle.Last();
+            last.Words = new[] { new SyncedLyrics.Word { Start = 10.25, End = 11, Until = cue.Length } };
+            last.Chinese = "紙星";
+            var kept = SyncedLyrics.StripCredits(middle, song);
+            Assert(kept.Count == 2 && kept[0].Text == cue && kept[1] == last && last.Text == cue &&
+                last.Seconds == 10.25 && last.Words.Single().Until == cue.Length && last.Chinese == "紙星",
+                "publishing block preserves timed vocals " + cue.Length);
+        }
+        var rows = SyncedLyrics.Parse("[00:00]Test Unit - Paper Observatory\n" + block + "[00:09]青い紙\n[00:12]종이별");
+        rows.Last().Reading = "Publishing (BMI)";
+        rows.Last().Chinese = "Gold Songs (ASCAP)";
+        var engine = new SyncedLyrics((t, ct) => null, key => null) { UseDisk = true };
+        foreach (int provider in new[] { SyncedLyrics.Kugou, SyncedLyrics.NetEase })
+        {
+            engine.Provider = provider;
+            List<SyncedLyrics.Line> preview = null;
+            var batch = new SyncedLyrics.CatalogBatch((id, token, publish, skip) => { if (publish != null) publish(rows); return rows; });
+            var result = engine.Fetch(song, System.Threading.CancellationToken.None, list => preview = list, batch);
+            Assert((provider != SyncedLyrics.Kugou || (preview.Count == 2 && preview[0].Seconds == 9)) &&
+                result.Count == 2 && result[1].Seconds == 12 &&
+                result[1].Chinese == null && result[1].Reading == null, "rights preview and adoption " + provider);
+        }
+        engine.Provider = SyncedLyrics.Automatic;
+        foreach (var row in rows) row.Source = SyncedLyrics.NetEase;
+        foreach (int choice in new[]{0, 1})
+        {
+            engine.WriteStored(song, rows, choice);
+            int variant;
+            var stored = engine.ReadStored(song, out variant);
+            Assert(stored != null && stored.Count == 2 && variant == choice && stored[0].Seconds == 9 &&
+                stored[1].Text == "종이별", "rights cache " + choice);
+        }
+        Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse(block), song).All(x => x.Text == ""), "no metadata fallback");
+        foreach (var phrase in new[] { "I checked the label (BMI)", "I collect songs (ASCAP)", "Blue Moon", "We Still Dance", "Sample Person" })
+        {
+            var speech = SyncedLyrics.Parse("[00:00]One\n[00:01]Produced by\n[00:02]" + phrase + "\n[00:03]© 2026 Example\n[00:04]Two");
+            speech[2].Chinese = phrase;
+            var safe = SyncedLyrics.StripCredits(speech, song);
+            Assert(safe.Count == 3 && safe[1].Text == phrase && safe[1].Chinese == phrase && safe[1].Seconds == 2,
+                "ambiguous line between credits retained " + phrase);
+        }
+        foreach (var phrase in new[] { "Gold Songs (ASCAP)", "Produced by Test", "I checked the label (BMI)" })
+        {
+            var timed = SyncedLyrics.Parse("[00:01]" + phrase + "\n[00:03]Next");
+            var words = timed[0].Words = new[] { new SyncedLyrics.Word { Start = 1, End = 2, Until = phrase.Length } };
+            var safe = SyncedLyrics.StripCredits(timed, song);
+            Assert(safe.Count == 2 && safe[0].Text == phrase && safe[0].Words == words,
+                "word timing protects credit-like speech " + phrase);
+        }
+        var split = SyncedLyrics.Parse("[00:00]One\n[00:01]Produced by\n[00:19]Blue Moon\n[00:20]Copyright 2026\n[00:21]Two");
+        Assert(SyncedLyrics.StripCredits(split, song).Select(x => x.Text).SequenceEqual(new[]{"One","Blue Moon","Two"}),
+            "a long gap ends a byline");
+    }
+
     private static void CheckTitleHeaders()
     {
         var song = new SyncedLyrics.Track { Title = "ただ声一つ", Artist = "Rokudenashi", Duration = 90 };
@@ -355,6 +419,7 @@ internal static partial class OverlayUpdateTests
 
     private static void CheckWordSources()
     {
+        CheckPublishingBlocks();
         CheckTitleHeaders();
         CheckCaptionCredits();
         string krc = "[id:1]NL[1000,2400]<0,500,0>Hel<500,500,0>lo <1000,1400,0>worldNL[4000,900]<0,400,0>Next<400,500,0> one";
