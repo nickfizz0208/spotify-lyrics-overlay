@@ -60,6 +60,17 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: 小卡封面取色與玻璃透明度
+        if: github.event_name == 'pull_request'
+        shell: powershell
+        run: .\tests\TestCardGame.ps1 -PaletteOnly
+      - name: 小卡合成封面預覽
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: card-palette-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/card-palette.png
+          if-no-files-found: error
       - name: 隔離本機測試
         shell: powershell
         run: .\Build.ps1 -Test

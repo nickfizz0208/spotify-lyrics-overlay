@@ -504,21 +504,44 @@ internal static class CardGameTests
         ((SettingsWindow.ToggleSwitch)Find(page, "目前播放小卡")).Flip();
         var card = (PlayingCard)typeof(Overlay).GetField("playingCard", Flags).GetValue(overlay);
         Action<int> set = value => slider.GetType().GetMethod("Set", Flags).Invoke(slider, new object[]{value});
-        var colors = new[] { Color.Black, Color.FromArgb(45, 24, 19), Color.White, Color.SkyBlue, Color.DarkOrange };
-        using (var sheet = new Bitmap(940, 500))
+        var colors = new[] { Color.FromArgb(22, 49, 32), Color.FromArgb(135, 189, 226), Color.Black,
+            Color.White, Color.FromArgb(123, 123, 123), Color.FromArgb(200, 91, 28) };
+        string[] titles = { "Forest Study", "Open Water", "Night Print", "Snowline", "Graphite", "Burnt Orange" };
+        using (var sheet = new Bitmap(1060, 668))
         using (var canvas = Graphics.FromImage(sheet))
+        using (var heading = new Font("Segoe UI", 12, FontStyle.Bold))
         {
-            canvas.Clear(Color.FromArgb(115, 112, 109));
-            for (int x = 0; x < sheet.Width; x += 90) canvas.FillRectangle(Brushes.LightGray, x, 0, 36, sheet.Height);
+            canvas.Clear(Color.FromArgb(36, 38, 45));
+            canvas.DrawString("Cover", heading, Brushes.White, 21, 16);
+            canvas.DrawString("Gradient   /   21% transparent", heading, Brushes.White, 130, 16);
+            canvas.DrawString("Solid   /   21% transparent", heading, Brushes.White, 590, 16);
             for (int i = 0; i < colors.Length; i++)
             {
+                int top = i * 100 + 54;
                 var image = new Bitmap(160, 160);
                 using (var g = Graphics.FromImage(image))
                 {
                     g.Clear(colors[i]);
-                    g.FillEllipse(i == 2 ? Brushes.Black : Brushes.White, 48, 28, 64, 64);
+                    if (i == 0)
+                    {
+                        // Several dim greens surround a small vivid warm centre.
+                        for (int j = 0; j < 6; j++)
+                            using (var leaf = new SolidBrush(Color.FromArgb(14+j*4, 40+j*6, 33-j*2)))
+                                g.FillRectangle(leaf, 27*j, 0, 27, 160);
+                        g.FillEllipse(Brushes.PeachPuff, 59, 28, 42, 49);
+                        g.FillPolygon(Brushes.Coral, new[] { new Point(80, 58), new Point(45, 142), new Point(115, 142) });
+                        g.FillRectangle(Brushes.WhiteSmoke, 7, 100, 31, 13);
+                    }
+                    else if (i == 4) g.FillRectangle(Brushes.OrangeRed, 66, 66, 24, 24);
+                    else
+                    {
+                        g.FillEllipse(i == 3 ? Brushes.Black : Brushes.White, 48, 28, 64, 64);
+                        g.FillPolygon(i == 1 ? Brushes.SteelBlue : i == 5 ? Brushes.Maroon : Brushes.Gray,
+                            new[] { new Point(0, 140), new Point(160, 85), new Point(160, 160), new Point(0, 160) });
+                    }
                 }
-                var song = new SyncedLyrics.Track { Title = "Studio " + (i + 1), Artist = "色彩試驗", Duration = 150 };
+                canvas.DrawImage(image, 20, top+8, 84, 84);
+                var song = new SyncedLyrics.Track { Title = titles[i], Artist = "Synthetic cover", Duration = 150 };
                 typeof(SyncedLyrics).GetField("latestTrack", Flags).SetValue(source, song);
                 card.UpdateTrack(song, 1);
                 typeof(PlayingCard).GetMethod("ApplyCover", Flags).Invoke(card, new object[]{image, 1});
@@ -537,12 +560,16 @@ internal static class CardGameTests
                         if (tint.A != 255 - 255 * value / 100 || frame.GetPixel(frame.Width / 2, frame.Height / 2).A != tint.A ||
                             frame.GetPixel(frame.Width * 38 / 440, frame.Height / 2).A != 255 ||
                             frame.GetPixel(frame.Width * 330 / 440, frame.Height / 2).A < 250) throw new Exception("alpha " + value);
-                        if ((i == 0 || i == 2) && (tint.R != tint.B || tint.R != tint.G || (tint.R > 150) != (i == 2)))
+                        if ((i >= 2 && i <= 4) && (tint.R != tint.B || tint.R != tint.G || (tint.R > 150) != (i == 3)))
                             throw new Exception("neutral or brightness");
-                        if ((i == 1 || i == 4) && tint.R <= tint.B || i == 3 && tint.B <= tint.R)
+                        if (i == 0 && tint.G <= Math.Max(tint.R, tint.B) + 5 || i == 1 && tint.B <= tint.R || i == 5 && tint.R <= tint.G)
                             throw new Exception("hue");
                         if (mode == 1 && tint != bg.GetPixel(bg.Width / 4, bg.Height / 2)) throw new Exception("solid");
-                        if (value == 21) canvas.DrawImage(frame, 20 + mode * 460, i * 100 + 12, 440, 76);
+                        if (value == 21)
+                        {
+                            Console.WriteLine("{0} mode={1} mid=#{2:X2}{3:X2}{4:X2}", titles[i], mode, tint.R, tint.G, tint.B);
+                            canvas.DrawImage(frame, 130 + mode * 460, top + 12, 440, 76);
+                        }
                     }
                 }
                 Check(card.Visible && overlay.CardScale == 100, "surface modes and alpha " + colors[i].Name);
