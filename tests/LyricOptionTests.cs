@@ -575,8 +575,84 @@ internal static partial class OverlayUpdateTests
             "unmatched text cannot replace the selected recording");
     }
 
+    private static void CheckDiscoveryFallback()
+    {
+        const string timed = "[00:01]紙の星\n[00:04]青い窓";
+        var token = CancellationToken.None;
+        var track = new SyncedLyrics.Track { Title = "「紙の星…」", Artist = "Aotori", Duration = 180 };
+        Func<string,string,int,SyncedLyrics.Record> row = (title, artist, seconds) =>
+            new SyncedLyrics.Record { trackName = title, artistName = artist, duration = seconds, syncedLyrics = timed };
+        int searches = 0, rejected = 0;
+        var wrong = new List<SyncedLyrics.Record> { row("紙の星 TV Edit","アオトリ",180),
+            row("紙の星 Remix","アオトリ",180), row("紙の星","別人",180), row("紙の星","アオトリ",190) };
+        var result = SyncedLyrics.FindLyrics(track, token, url => null, url =>
+        {
+            if (++searches == 1) return null;
+            Assert(Uri.UnescapeDataString(url) == "/search?track_name=紙の星", "unquoted discovery without artist filter");
+            return wrong.Concat(new[]{row("紙の星","アオトリ",180)}).ToList();
+        });
+        Assert(searches == 2 && result != null && result.Count == 2, "kana identity and bounded retry");
+        searches = 0;
+        result = SyncedLyrics.FindLyrics(track, token, url => null, url => ++searches == 1 ? null : wrong,
+            rejected: () => rejected++);
+        Assert(result == null && rejected == 1, "reject other singer, edit, remix and duration");
+        searches = 0;
+        result = SyncedLyrics.FindLyrics(track, token, url => null, url => ++searches == 1 ? null :
+            new List<SyncedLyrics.Record>{ row("紙の星","アオトリ",180), row("紙の星","あおとり",180) });
+        Assert(result == null, "ambiguous artist spellings are not combined");
+        foreach (string title in new[]{"『紙の星・・・』", "“Paper Window”", "「종이별」", "《星光 Mix》", "A.P.T.", "Simple"})
+        {
+            track.Title = title;
+            searches = rejected = 0;
+            result = SyncedLyrics.FindLyrics(track, token, url => null, url => { searches++; return null; },
+                rejected: () => rejected++);
+            Assert(result == null && rejected == 0 && searches == (title == "Simple" || title == "A.P.T." ? 1 : 2),
+                "empty catalog bounded for " + title);
+        }
+        track.Title = "「Paper Window Japanese Version」";
+        foreach (string body in new[]{"[00:01]kami no hoshi\n[00:04]aoi mado", "[00:01]Blue paper\n[00:04]Tiny window"})
+        {
+            searches = 0;
+            var substitute = row("Paper Window Japanese Version", "Aotori", 180);
+            substitute.syncedLyrics = body;
+            result = SyncedLyrics.FindLyrics(track, token, url => null,
+                url => ++searches == 1 ? null : new List<SyncedLyrics.Record>{ substitute });
+            Assert(result == null && searches == 2, "no Latin substitute for explicit Japanese version");
+        }
+        track.Title = "「紙の星…」";
+        searches = 0;
+        result = SyncedLyrics.FindLyrics(track, token, url => row("紙の星", "Aotori", 180), url => { searches++; return null; });
+        Assert(result != null && searches == 0, "exact match has no discovery cost");
+        searches = 0;
+        using (var cts = new CancellationTokenSource())
+        {
+            bool cancelled = false;
+            try { SyncedLyrics.FindLyrics(track, cts.Token, url => null, url => { searches++; cts.Cancel(); return null; }); }
+            catch (OperationCanceledException) { cancelled = true; }
+            Assert(cancelled && searches == 1, "cancel before discovery");
+        }
+        searches = 0;
+        bool unavailable = false;
+        try { SyncedLyrics.FindLyrics(track, token, url => null, url => { searches++; throw new WebException(); }); }
+        catch (WebException) { unavailable = true; }
+        Assert(unavailable && searches == 1, "no discovery on service failure");
+        searches = 0;
+        result = SyncedLyrics.ProviderLyrics(SyncedLyrics.NetEase, track, token, (url, ct, referer, body) =>
+        {
+            if (++searches == 1) return Payload(new { result = new { songs = new object[0] } });
+            if (searches == 2) return Payload(new { result = new { songs = new[]{
+                new { id = 7, name = "紙の星", ar = new[]{ new { name = "アオトリ" } }, dt = 180000 },
+                new { id = 8, name = "紙の星", ar = new[]{ new { name = "サクラ" } }, dt = 180000 }
+            } } });
+            Assert(url.EndsWith("id=7"), "discovery downloads only verified identity");
+            return Payload(new { lrc = new { lyric = timed } });
+        });
+        Assert(result != null && result.Count == 2 && searches == 3, "two catalog calls plus one timed payload");
+    }
+
     private static void CheckSourceAdapters()
     {
+        CheckDiscoveryFallback();
         CheckSmartLanguageAndQuality();
         CheckLookupIsolation();
         const string original = "[00:01]Hello\n[00:05]World";

@@ -300,7 +300,7 @@ internal sealed partial class SyncedLyrics
 
     // skip > 0 asks for a later search result of the same catalog ("換一個歌詞版本").
     internal static List<Line> ProviderLyrics(int source, Track track, CancellationToken token, Request send = null,
-        int skip = 0, Action<List<Line>> preview = null, bool japaneseOriginal = false)
+        int skip = 0, Action<List<Line>> preview = null, bool japaneseOriginal = false, Action rejected = null)
     {
         token.ThrowIfCancellationRequested();
         if (source == Lrclib) return skip > 0 ? null : Download(track, token);
@@ -313,6 +313,7 @@ internal sealed partial class SyncedLyrics
         bool japaneseTitle = japaneseOriginal || JapaneseArtist(artist) || (lead == "eve" && title == "廻廻奇譚");
         if (!ContainsKana(query) && !japaneseTitle) query = Simplified(query);
         var found = SearchCatalog(source, query, token, send).ToList();
+        bool retried = false;
         string alternate = LocalArtist(lead);
         if (!found.Any(x => Matches(source, x, track, artist)) &&
             (alternate != null || (title != track.Title && japaneseTitle) ||
@@ -325,6 +326,7 @@ internal sealed partial class SyncedLyrics
             if (lead == "taeyeon" && SongKey(track.Title, artist) == "불티") retry = "Spark TAEYEON";
             if (retry != query)
             {
+                retried = true;
                 var extra = SearchCatalog(source, retry, token, send);
                 if (extra.Any(x => Matches(source, x, track, artist)))
                 {
@@ -336,6 +338,27 @@ internal sealed partial class SyncedLyrics
         var matched = found.Where(song => Matches(source, song, track, artist))
             .OrderBy(song => RecordingDistance(source, song, track)).ToList();
         if (matched.Count == 0) matched = CrossScriptMatches(source, found, track, artist);
+        // One extra catalog request at most. A title-only result cannot
+        // use the looser unique-cross-script heuristic of an artist query.
+        if (matched.Count == 0 && skip == 0 && !retried && track.Length > 0 && lead.Length > 0)
+        {
+            string relaxed = DiscoveryTitle(title);
+            if (relaxed != null)
+            {
+                token.ThrowIfCancellationRequested();
+                query = relaxed;
+                var extra = SearchCatalog(source, query, token, send).ToList();
+                token.ThrowIfCancellationRequested();
+                var eligible = extra.Where(song => SameTitle(source, song, track) &&
+                    Math.Abs(Duration(source, song) - track.Length) <= 2 &&
+                    CatalogArtists(source, song).Any(a => DiscoveryArtist(artist, a))).ToList();
+                if (eligible.Select(song => string.Join("/", CatalogArtists(source, song).Select(ArtistKey).OrderBy(a => a)))
+                    .Distinct().Count() == 1)
+                    matched = eligible.OrderBy(song => RecordingDistance(source, song, track)).ToList();
+                if (extra.Count > 0 && matched.Count == 0 && rejected != null) rejected();
+            }
+        }
+        if (matched.Count == 0 && found.Count > 0 && rejected != null) rejected();
         var candidates = matched.Skip(skip).Take(2);
         foreach (var song in candidates)
         {
@@ -853,7 +876,7 @@ internal sealed partial class SyncedLyrics
     }
 
     private List<Line> FromSource(int id, Track track, CancellationToken token, int skip = 0,
-        Action<List<Line>> preview = null, Action instrumental = null)
+        Action<List<Line>> preview = null, Action instrumental = null, Action rejected = null)
     {
 #if HOSTED_ACCEPTANCE
         if (FixtureCatalog != null) return FixtureCatalog(id, skip);
@@ -879,8 +902,8 @@ internal sealed partial class SyncedLyrics
             bool automatic = skip == 0 && DefaultOriginal(track) && VariantFor(track.Key) == 0;
             var rows = id == Lrclib && skip == 0
                 ? FindLyrics(track, token, Get<Record>, Get<List<Record>>, instrumental,
-                    automatic)
-                : ProviderLyrics(id, track, token, send, skip, preview, automatic && JapaneseOriginal(track));
+                    automatic, rejected)
+                : ProviderLyrics(id, track, token, send, skip, preview, automatic && JapaneseOriginal(track), rejected);
             token.ThrowIfCancellationRequested();
             if (rows != null) foreach (var row in rows) row.Source = id;
             if (!failed) RecordSuccess(id, elapsed.Elapsed.TotalMilliseconds,
