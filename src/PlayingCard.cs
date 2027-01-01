@@ -612,14 +612,20 @@ internal sealed class PlayingCard : Form
             }
         }
 
-        private CardPalette(double brightness, double chroma, double hue, double edge)
+#if ISOLATED_TESTS
+        internal readonly double[] Pigments;
+#endif
+        private CardPalette(double brightness, double chroma, double hue, double edge, double edgeChroma = 0)
         {
+#if ISOLATED_TESTS
+            Pigments = new[] { brightness, chroma, hue, edge };
+#endif
             bool light = brightness >= .69;
-            double shift = light ? .08 * (brightness - .82) : .16 * (brightness - .45);
-            double middleHue = hue + (edge - hue) * .4;
+            double shift = light ? .32 * (brightness - .82) : Math.Max(-.09, .41 * (brightness - .45));
+            double middleHue = hue + (edge - hue) * .10;
             Tint = Tone((light ? .87 : .33) + shift, Math.Min(chroma, .11), hue);
             Color middle = Tone((light ? .90 : .26) + shift, Math.Min(chroma * .78, .09), middleHue);
-            Color end = Tone((light ? .93 : .21) + shift, Math.Min(chroma * .60, .065), edge);
+            Color end = Tone((light ? .93 : .21) + shift, Math.Min(edgeChroma * .66, .075), edge);
             Surface = new ColorBlend { Positions = new[] { 0f, .46f, 1f }, Colors = new[] { Tint, middle, end } };
             Ink = light ? Color.FromArgb(14, 14, 14) : Color.White;
             Secondary = Mix(Ink, middle, light ? .09 : .06);
@@ -649,6 +655,7 @@ internal sealed class PlayingCard : Form
             var angle = new double[bins];
             var edge = new double[bins];
             var right = new double[bins];
+            var saturation = new double[bins];
             for (int i = 0; i < samples.Length; i++)
             {
                 var p = samples[i];
@@ -675,7 +682,7 @@ internal sealed class PlayingCard : Form
                     support[bin] += p.Alpha * (.25 * coherent);
                     chroma[bin] += vote * p.C;
                     angle[bin] += vote * d;
-                    if (x >= 22) { edge[bin] += vote * d; right[bin] += vote; }
+                    if (x >= 22) { edge[bin] += vote * d; right[bin] += vote; saturation[bin] += vote * p.C; }
                 }
             }
             int best = 0;
@@ -684,9 +691,18 @@ internal sealed class PlayingCard : Form
             double total = weights[best];
             if (total == 0 || support[best] < .055 * area) return new CardPalette(brightness, 0, 0, 0);
             double hue = best * 10 + angle[best] / total;
-            double edgeHue = right[best] > .08 * total ? best * 10 + edge[best] / right[best] : hue;
             double strength = Math.Min(1, support[best] / (.25 * area));
-            return new CardPalette(brightness, chroma[best] / total * strength, hue, edgeHue);
+            double mainC = chroma[best] / total * strength;
+            // A coherent second field can tint the far end without replacing the main hue.
+            int second = best;
+            for (int i = 0; i < bins; i++)
+                if (support[i] >= .07 * area && right[i] > right[second]) second = i;
+            double weight = right[second];
+            if (weight <= .04 * area) return new CardPalette(brightness, mainC, hue, hue, mainC);
+            double blend = Math.Min(.92, (weight / area - .04) / .16);
+            double edgeHue = hue + Delta(second * 10 + edge[second] / weight, hue) * blend;
+            double edgeC = mainC + (saturation[second] / weight - mainC) * blend;
+            return new CardPalette(brightness, mainC, hue, edgeHue, edgeC);
         }
     }
 

@@ -3,6 +3,7 @@
 #endif
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -495,6 +496,141 @@ internal static class CardGameTests
         }
     }
 
+    // Frozen v1.13.1 sampler for identical-cover visual comparisons only.
+    private sealed class LegacyPalette
+    {
+        internal readonly ColorBlend Surface;
+        internal readonly Color Ink, Secondary, Accent, Tint;
+        internal static readonly LegacyPalette Neutral = new LegacyPalette(Color.FromArgb(54, 54, 54), 48);
+
+        private static Color Mix(Color a, Color b, double t)
+        {
+            return Color.FromArgb((int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t),
+                (int)(a.B + (b.B - a.B) * t));
+        }
+
+        private LegacyPalette(Color hue, double brightness)
+        {
+            bool light = brightness >= 155;
+            int tone = (int)(light ? 223 + (brightness - 155) * 0.26 : 14 + brightness * 0.12);
+            Color baseTone = Color.FromArgb(tone, tone, tone);
+            // Limit only the luminance extremes. Mixing with neutral grey preserves hue.
+            double luma = 0.21 * hue.R + 0.72 * hue.G + 0.07 * hue.B;
+            if (!light && luma > 99) hue = Mix(Color.Black, hue, 99 / luma);
+            if (light && luma < 159) hue = Mix(Color.White, hue, 96 / (255 - luma));
+            Tint = hue;
+            double strength = light ? 0.62 : 0.56;
+            Color left = Mix(baseTone, hue, strength);
+            Color middle = Mix(baseTone, hue, strength * 0.74);
+            Color right = Mix(baseTone, hue, strength * 0.48);
+            Surface = new ColorBlend { Positions = new[] { 0f, 0.46f, 1f }, Colors = new[] {
+                left, middle, right } };
+            Ink = light ? Color.FromArgb(14, 14, 14) : Color.White;
+            Secondary = Mix(Ink, middle, light ? 0.09 : 0.06);
+            Accent = Mix(hue, light ? Color.Black : Color.White, light ? 0.68 : 0.84);
+        }
+
+        internal static LegacyPalette FromCover(Bitmap image)
+        {
+            // Whites and shadows inform surface brightness, but never dilute the winning hue.
+            var bins = new int[24, 4];
+            int count = 0, colorful = 0;
+            double brightness = 0;
+            for (int y = 0; y < 16; y++)
+                for (int x = 0; x < 16; x++)
+                {
+                    Color c = image.GetPixel((2 * x + 1) * image.Width / 32, (2 * y + 1) * image.Height / 32);
+                    if (c.A < 128) continue;
+                    double luma = 0.21 * c.R + 0.72 * c.G + 0.07 * c.B;
+                    brightness += luma;
+                    count++;
+                    int high = Math.Max(c.R, Math.Max(c.G, c.B)), low = Math.Min(c.R, Math.Min(c.G, c.B));
+                    if (high - low < 16) continue;
+                    colorful++;
+                    int bin = (int)((c.GetHue() + 7.5) / 15) % 24;
+                    int weight = (int)((high - low) * (0.5 + luma / 255));
+                    bins[bin, 0] += weight;
+                    bins[bin, 1] += weight * c.R;
+                    bins[bin, 2] += weight * c.G;
+                    bins[bin, 3] += weight * c.B;
+                }
+            int best = 0;
+            for (int i = 1; i < 24; i++)
+                if (bins[i, 0] > bins[best, 0]) best = i;
+            if (count == 0) return Neutral;
+            brightness /= count;
+            int total = bins[best, 0];
+            if (colorful * 20 < count || total == 0)
+            {
+                int grey = (int)(brightness < 155 ? 22 + brightness * 0.32 : brightness);
+                return new LegacyPalette(Color.FromArgb(grey, grey, grey), brightness);
+            }
+            return new LegacyPalette(Color.FromArgb(bins[best, 1] / total, bins[best, 2] / total,
+                bins[best, 3] / total), brightness);
+        }
+    }
+
+    static void Matrix()
+    {
+        var type = typeof(PlayingCard).GetField("palette", Flags).FieldType;
+        var sample = type.GetMethod("FromCover", BindingFlags.Static | BindingFlags.NonPublic);
+        var fields = new System.Collections.Generic.HashSet<string>();
+        using (var cover = new Bitmap(64,64))
+        using (var g = Graphics.FromImage(cover))
+        foreach (var accent in new[]{ Brushes.Coral, Brushes.DodgerBlue, Brushes.Gold, Brushes.MediumPurple })
+        for (int bias = 0; bias < 4; bias++)
+        {
+            int previous = -1;
+            for (int level = 0; level < 5; level++)
+            {
+                g.Clear(Color.FromArgb(16+level*15, 58+level*22, 18+level*15+bias*11));
+                g.FillRectangle(accent, 48, 0, 16, 64);
+                var palette = sample.Invoke(null, new object[]{cover});
+                var stops = ((ColorBlend)type.GetField("Surface",Flags).GetValue(palette)).Colors;
+                if (stops[0].G <= previous || stops[0].G <= stops[0].R) throw new Exception("green lightness");
+                previous = stops[0].G;
+                fields.Add(stops[0].Name + stops[1].Name + stops[2].Name);
+                if (accent == Brushes.Coral && stops[2].R <= stops[2].B ||
+                    accent == Brushes.DodgerBlue && stops[2].B <= stops[2].R) throw new Exception("secondary hue");
+            }
+        }
+        Check(fields.Count >= 76, "distinct gradients " + fields.Count + "/80");
+    }
+
+    static void Compare(PlayingCard card, Bitmap image, Graphics canvas, int top)
+    {
+        canvas.DrawImage(image, 20, top+8, 84, 84);
+        var field = typeof(PlayingCard).GetField("palette", Flags);
+        var type = field.FieldType;
+        var actual = field.GetValue(card);
+        var old = LegacyPalette.FromCover(image);
+        var factory = type.GetMethod("FromCover", BindingFlags.Static | BindingFlags.NonPublic);
+        var legacy = factory.Invoke(null, new object[]{image});
+        foreach (string name in new[]{"Surface","Ink","Secondary","Accent","Tint"})
+            type.GetField(name,Flags).SetValue(legacy, typeof(LegacyPalette).GetField(name,Flags).GetValue(old));
+        // Melos CapsulePalette.Tint projection only, sharing our sampled pigments and renderer.
+        var model = factory.Invoke(null, new object[]{image});
+        var p = (double[])type.GetField("Pigments",Flags).GetValue(model);
+        bool light = p[0] >= .69;
+        var tone = type.GetMethod("Tone", BindingFlags.Static | BindingFlags.NonPublic);
+        Func<double,double,double,Color> project = (l,c,h) => (Color)tone.Invoke(null,new object[]{l,c,h});
+        ((ColorBlend)type.GetField("Surface",Flags).GetValue(model)).Colors = new[]{
+            project(light ? .87 : .33, Math.Min(p[1], light ? .11 : .13), p[2]),
+            project(light ? .90 : .26, Math.Min(p[1]*.78, light ? .08 : .10), p[2]),
+            project(light ? .93 : .21, Math.Min(p[1]*.60, light ? .055 : .075), p[3]) };
+        int x = 130;
+        foreach (var variant in new[]{legacy,actual,model})
+        {
+            field.SetValue(card, variant);
+            card.Refresh();
+            var layer = typeof(PlayingCard).GetField("cardLayer", Flags).GetValue(card);
+            var frame = (Bitmap)layer.GetType().GetField("surface", Flags).GetValue(layer);
+            canvas.DrawImage(frame, x, top+12, 440, 76);
+            x += 460;
+        }
+        field.SetValue(card, actual);
+    }
+
     static void Palette(Overlay overlay, SyncedLyrics source, Control page)
     {
         var gradient = (SettingsWindow.ToggleSwitch)Find(page, "漸層背景");
@@ -505,12 +641,23 @@ internal static class CardGameTests
         var card = (PlayingCard)typeof(Overlay).GetField("playingCard", Flags).GetValue(overlay);
         Action<int> set = value => slider.GetType().GetMethod("Set", Flags).Invoke(slider, new object[]{value});
         var colors = new[] { Color.FromArgb(22, 49, 32), Color.FromArgb(135, 189, 226), Color.Black,
-            Color.White, Color.FromArgb(123, 123, 123), Color.FromArgb(200, 91, 28) };
-        string[] titles = { "Forest Study", "Open Water", "Night Print", "Snowline", "Graphite", "Burnt Orange" };
-        using (var sheet = new Bitmap(1060, 668))
+            Color.White, Color.FromArgb(123, 123, 123), Color.FromArgb(200, 91, 28),
+            Color.SeaGreen, Color.SeaGreen, Color.DarkSlateGray, Color.MediumAquamarine };
+        string[] titles = { "Forest Study", "Open Water", "Night Print", "Snowline", "Graphite", "Burnt Orange",
+            "Green / Coral", "Green / Blue", "Deep Teal", "Sea Glass" };
+        Matrix();
+        using (var compare = new Bitmap(1520, 1100))
+        using (var panel = Graphics.FromImage(compare))
+        using (var sheet = new Bitmap(1060, 1068))
         using (var canvas = Graphics.FromImage(sheet))
         using (var heading = new Font("Segoe UI", 12, FontStyle.Bold))
         {
+            panel.Clear(Color.FromArgb(36, 38, 45));
+            panel.DrawString("Cover", heading, Brushes.White, 21, 16);
+            panel.DrawString("v1.13.1", heading, Brushes.White, 130, 16);
+            panel.DrawString("PR #30", heading, Brushes.White, 590, 16);
+            panel.DrawString("Melos Tint model *", heading, Brushes.White, 1050, 16);
+            panel.DrawString("* Tint projection only, using PR pigments and WinForms controls. Synthetic covers, 21% transparency.", heading, Brushes.White, 20, 1062);
             canvas.Clear(Color.FromArgb(36, 38, 45));
             canvas.DrawString("Cover", heading, Brushes.White, 21, 16);
             canvas.DrawString("Gradient   /   21% transparent", heading, Brushes.White, 130, 16);
@@ -532,6 +679,7 @@ internal static class CardGameTests
                         g.FillPolygon(Brushes.Coral, new[] { new Point(80, 58), new Point(45, 142), new Point(115, 142) });
                         g.FillRectangle(Brushes.WhiteSmoke, 7, 100, 31, 13);
                     }
+                    else if (i >= 6) g.FillRectangle(i == 6 ? Brushes.Coral : Brushes.DodgerBlue, 120, 0, 40, 160);
                     else if (i == 4) g.FillRectangle(Brushes.OrangeRed, 66, 66, 24, 24);
                     else
                     {
@@ -569,11 +717,13 @@ internal static class CardGameTests
                         {
                             Console.WriteLine("{0} mode={1} mid=#{2:X2}{3:X2}{4:X2}", titles[i], mode, tint.R, tint.G, tint.B);
                             canvas.DrawImage(frame, 130 + mode * 460, top + 12, 440, 76);
+                            if (mode == 0) Compare(card, image, panel, top);
                         }
                     }
                 }
                 Check(card.Visible && overlay.CardScale == 100, "surface modes and alpha " + colors[i].Name);
             }
+            compare.Save("dist/card-compare.png", System.Drawing.Imaging.ImageFormat.Png);
             sheet.Save("dist/card-palette.png", System.Drawing.Imaging.ImageFormat.Png);
         }
         slider.GetType().GetMethod("OnKeyDown", Flags).Invoke(slider, new object[]{new KeyEventArgs(Keys.Right)});
