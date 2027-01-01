@@ -35,6 +35,58 @@ internal sealed partial class SyncedLyrics
         @"翻錄或使用|文曲大模型|歌词贡献者|歌詞貢獻者|纯音乐[，,]?\s*请|純音樂[，,]?\s*請|请您欣赏|請您欣賞|https?://|www\.",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    // Only an explicit legal marker or production role starts a block. Ordinary
+    // words like "songs", "crew", "rights" and "publishing" are not anchors.
+    private static readonly Regex RightsMarker = new Regex(
+        @"[\(（\[]\s*(?:BMI|ASCAP|SESAC|SOCAN|PRS|GEMA|JASRAC|KOMCA|APRA|SACEM|KODA|STIM)\s*[\)）\]]" +
+        @"(?:\s*[/&,;|]\s*[^\r\n]{0,160})?\s*[\.,;]*\s*$|" +
+        @"^\s*(?:[©℗]|copyright\s*(?:[:：©]|\d{4})|all rights reserved\b|" +
+        @"(?:music\s+)?publish(?:ing|ers?)\s*[:：]|(?:published|administered|co-?produced|produced|mixed|mastered|engineered)\s+by\b|" +
+        @"(?:音[楽樂乐]出版|版[權权]代理|저작권|음악출판|프로듀싱|プロデュース)\s*[:：])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // Wrapped company names need an adjacent anchor. A bare personal name
+    // requires an unfinished byline and another credit on the far side.
+    private static readonly Regex CompanyTail = new Regex(
+        @"(?:^|\s)(?:Music\s+Publishing|Publishing(?:\s+(?:Group|Company))?|Records|Music\s+Group|LLC|Ltd|Inc|GmbH|Inc\.,?\s+Ltd)\.?[,;/&]?\s*$",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex JoinedNames = new Regex(
+        @"^(?:[\p{Lu}][\p{L}\p{M}.'’-]*|[&/,])(?:[\s,&/]+[\p{Lu}][\p{L}\p{M}.'’-]*){1,8}[\s,/&]*$",
+        RegexOptions.CultureInvariant);
+    private static readonly Regex OpenCredit = new Regex(@"(?:\bby|[:：/,&])\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool[] RightsBlock(List<Line> lines)
+    {
+        var remove = new bool[lines.Count];
+        for (int i = 0; i < lines.Count; i++)
+            remove[i] = RightsMarker.IsMatch(lines[i].Text);
+        for (int i = 0; i < lines.Count; i++)
+        {
+            if (!remove[i]) continue;
+            int j = i + 1;
+            for (; j < lines.Count && j <= i + 3 && !remove[j]; j++)
+            {
+                string part = lines[j].Text.Trim();
+                if (part.Length == 0 || part.Length > 120 || lines[j].Words != null ||
+                    lines[j].Seconds - lines[i].Seconds > 6 ||
+                    !(CompanyTail.IsMatch(part) || JoinedNames.IsMatch(part))) break;
+            }
+            bool closed = j < lines.Count && (remove[j] || CreditLabel.IsMatch(lines[j].Text));
+            bool unfinished = OpenCredit.IsMatch(lines[i].Text);
+            for (int k = i + 1; k < j; k++)
+            {
+                string part = lines[k].Text.Trim();
+                if ((closed && (unfinished || CompanyTail.IsMatch(part) || OpenCredit.IsMatch(part))) ||
+                    (unfinished && CompanyTail.IsMatch(part))) remove[k] = true;
+                else break;
+                unfinished = OpenCredit.IsMatch(part);
+            }
+            i = j - 1;
+        }
+        return remove;
+    }
+
     internal static bool IsCreditLine(string text)
     {
         return CreditLabel.IsMatch(text) || NoticeLine.IsMatch(text);
@@ -161,7 +213,7 @@ internal sealed partial class SyncedLyrics
             if (!tail.Success) break;
             value = value.Substring(0, tail.Index);
         }
-        return string.IsNullOrWhiteSpace(value) || Byline.IsMatch(value) || NoticeLine.IsMatch(value) ? null : value;
+        return string.IsNullOrWhiteSpace(value) || Byline.IsMatch(value) || NoticeLine.IsMatch(value) || RightsMarker.IsMatch(value) ? null : value;
     }
 
     // Who sings the line, when it is one of this song's artists: "[Roy Blair] ..."
@@ -354,11 +406,13 @@ internal sealed partial class SyncedLyrics
             if (certain || roles >= 2)
                 foreach (int i in run) drop[i] = true;
         }
+        var rights = RightsBlock(lines);
+        for (int i = 0; i < lines.Count; i++) drop[i] |= rights[i];
         if (!drop.Any(x => x)) return lines;
         var kept = lines.Where((line, i) => !drop[i]).ToList();
         if (kept.Any(x => x.Text.Trim().Length > 0)) return kept;
         // A metadata-only response must not turn back into visible captions.
-        if (lines.All(x => string.IsNullOrWhiteSpace(x.Text) || ExplicitNote(x.Text) || IsTitleHeader(x.Text, track)))
+        if (lines.Select((x, i) => rights[i] || string.IsNullOrWhiteSpace(x.Text) || ExplicitNote(x.Text) || IsTitleHeader(x.Text, track)).All(x => x))
             foreach (var line in lines)
             {
                 line.Text = "";
