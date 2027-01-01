@@ -222,7 +222,7 @@ internal static partial class OverlayUpdateTests
         var song = new SyncedLyrics.Track { Title = "Paper Observatory", Artist = "Test Unit", Duration = 121 };
         const string block = "[00:01]Publishing (BMI)\n[00:02]Crew (ASCAP)/BMG\n" +
             "[00:03]North Arcade Music Publishing\n[00:04]Gold Songs (ASCAP)\n" +
-            "[00:05]Produced by\n[00:06]Sample Person\n[00:07]© 2026 Example\n";
+            "[00:05]Produced by\n[00:06]Sample Person\n[00:07]© 2026 Sample Person\n";
         foreach (string cue in new[] { "Our crew counts paper stars", "青い紙に描く", "종이별 하나", "星光 and paper",
             "Publishing our dreams", "My songs (again)", "I check my BMI", "All My Records", "The Copyright Dance" })
         {
@@ -260,6 +260,22 @@ internal static partial class OverlayUpdateTests
                 stored[1].Text == "종이별", "rights cache " + choice);
         }
         Assert(SyncedLyrics.StripCredits(SyncedLyrics.Parse(block), song).All(x => x.Text == ""), "no metadata fallback");
+        foreach (var phrase in new[] { "I checked the label (BMI)", "I collect songs (ASCAP)", "Blue Moon", "We Still Dance", "Sample Person" })
+        {
+            var speech = SyncedLyrics.Parse("[00:00]One\n[00:01]Produced by\n[00:02]" + phrase + "\n[00:03]© 2026 Example\n[00:04]Two");
+            speech[2].Chinese = phrase;
+            var safe = SyncedLyrics.StripCredits(speech, song);
+            Assert(safe.Count == 3 && safe[1].Text == phrase && safe[1].Chinese == phrase && safe[1].Seconds == 2,
+                "ambiguous line between credits retained " + phrase);
+        }
+        foreach (var phrase in new[] { "Gold Songs (ASCAP)", "Produced by Test", "I checked the label (BMI)" })
+        {
+            var timed = SyncedLyrics.Parse("[00:01]" + phrase + "\n[00:03]Next");
+            var words = timed[0].Words = new[] { new SyncedLyrics.Word { Start = 1, End = 2, Until = phrase.Length } };
+            var safe = SyncedLyrics.StripCredits(timed, song);
+            Assert(safe.Count == 2 && safe[0].Text == phrase && safe[0].Words == words,
+                "word timing protects credit-like speech " + phrase);
+        }
         var split = SyncedLyrics.Parse("[00:00]One\n[00:01]Produced by\n[00:19]Blue Moon\n[00:20]Copyright 2026\n[00:21]Two");
         Assert(SyncedLyrics.StripCredits(split, song).Select(x => x.Text).SequenceEqual(new[]{"One","Blue Moon","Two"}),
             "a long gap ends a byline");

@@ -38,6 +38,8 @@ internal sealed partial class SyncedLyrics
     // Only an explicit legal marker or production role starts a block. Ordinary
     // words like "songs", "crew", "rights" and "publishing" are not anchors.
     private static readonly Regex RightsMarker = new Regex(
+        @"^\s*(?:(?-i:(?:[\p{Lu}\d&][\p{L}\p{M}\d&.’'-]*\s+){0,6})(?:Publishing|Publishers?|Songs|Records|Music|Music Group|LLC|Ltd)|" +
+        @"[\p{L}\d.'’-]{1,32}(?=[ \t]*[(（\[][^\r\n]{1,12}[)）\]]\s*/\s*[A-Z]{2,10}\s*$))\s*" +
         @"[\(（\[]\s*(?:BMI|ASCAP|SESAC|SOCAN|PRS|GEMA|JASRAC|KOMCA|APRA|SACEM|KODA|STIM)\s*[\)）\]]" +
         @"(?:\s*[/&,;|]\s*[^\r\n]{0,160})?\s*[\.,;]*\s*$|" +
         @"^\s*(?:[©℗]|copyright\s*(?:[:：©]|\d{4})|all rights reserved\b|" +
@@ -46,7 +48,7 @@ internal sealed partial class SyncedLyrics
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // Wrapped company names need an adjacent anchor. A bare personal name
-    // requires an unfinished byline and another credit on the far side.
+    // also needs list punctuation or corroboration in the closing credit.
     private static readonly Regex CompanyTail = new Regex(
         @"(?:^|\s)(?:Music\s+Publishing|Publishing(?:\s+(?:Group|Company))?|Records|Music\s+Group|LLC|Ltd|Inc|GmbH|Inc\.,?\s+Ltd)\.?[,;/&]?\s*$",
         RegexOptions.CultureInvariant);
@@ -60,7 +62,7 @@ internal sealed partial class SyncedLyrics
     {
         var remove = new bool[lines.Count];
         for (int i = 0; i < lines.Count; i++)
-            remove[i] = RightsMarker.IsMatch(lines[i].Text);
+            remove[i] = lines[i].Words == null && RightsMarker.IsMatch(lines[i].Text);
         for (int i = 0; i < lines.Count; i++)
         {
             if (!remove[i]) continue;
@@ -72,13 +74,16 @@ internal sealed partial class SyncedLyrics
                     lines[j].Seconds - lines[i].Seconds > 6 ||
                     !(CompanyTail.IsMatch(part) || JoinedNames.IsMatch(part))) break;
             }
-            bool closed = j < lines.Count && (remove[j] || CreditLabel.IsMatch(lines[j].Text));
+            bool closed = j < lines.Count && lines[j].Words == null && lines[j].Seconds - lines[i].Seconds <= 6 &&
+                (remove[j] || CreditLabel.IsMatch(lines[j].Text));
             bool unfinished = OpenCredit.IsMatch(lines[i].Text);
             for (int k = i + 1; k < j; k++)
             {
                 string part = lines[k].Text.Trim();
-                if ((closed && (unfinished || CompanyTail.IsMatch(part) || OpenCredit.IsMatch(part))) ||
-                    (unfinished && CompanyTail.IsMatch(part))) remove[k] = true;
+                bool company = CompanyTail.IsMatch(part);
+                bool credited = closed && unfinished && (Regex.IsMatch(part, @"\p{L}\s*[/&,]\s*\p{Lu}") ||
+                    lines[j].Text.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0);
+                if (credited || (company && (closed || unfinished))) remove[k] = true;
                 else break;
                 unfinished = OpenCredit.IsMatch(part);
             }
@@ -378,7 +383,7 @@ internal sealed partial class SyncedLyrics
                 row.ReadingEnds = null;
                 if (cleaned.Length == 0) { drop[i] = true; continue; }
             }
-            if (ExplicitNote(row.Text)) drop[i] = true;
+            if (row.Words == null && ExplicitNote(row.Text)) drop[i] = true;
             else if (lines[i].Text.Trim().Length > 0) TrimAnnotations(lines[i], track);
         }
         Func<int, bool> credit = i => IsCreditLine(lines[i].Text) || IsTitleHeader(lines[i].Text, track) ||
@@ -393,6 +398,7 @@ internal sealed partial class SyncedLyrics
             {
                 int i = fromEnd ? lines.Count - 1 - k : k;
                 if (lines[i].Text.Trim().Length == 0) continue;
+                if (lines[i].Words != null) break;
                 bool known = credit(i) || (IsCreditContinuation(lines[i].Text) &&
                     (NeighbourIsCredit(lines, i, -1, credit) || NeighbourIsCredit(lines, i, 1, credit)));
                 bool role = !known && RoleLabel.IsMatch(lines[i].Text);
